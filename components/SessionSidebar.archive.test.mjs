@@ -182,7 +182,7 @@ test("relative project moves are optimistic and queued, then reconcile pending i
   const projectWriteQueue = { current: Promise.resolve() };
   const requests = [];
   const events = [];
-  const update = callback("updateProjectOrder", {
+  const update = callback("updateProjectLayout", {
     pendingProjectOps, projectWriteQueue, applyProjectOrderUpdate,
     setProjectOrder(edit) { order = edit(order); },
     fetch(url, options) {

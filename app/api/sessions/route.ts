@@ -15,15 +15,15 @@ import {
   getRpcSessionInfos,
   getRunningRpcSessionIds,
 } from "@/lib/rpc-manager";
-import { markFailedAgentsSeen, readSidebarState, updateSidebarState, updateProjectOrder, updateProjectName, SESSION_ID_PATTERN } from "@/lib/sidebar-state";
+import { markFailedAgentsSeen, readSidebarState, updateSidebarState, updateProjectOrder, updateProjectName, updateProjectPin, SESSION_ID_PATTERN } from "@/lib/sidebar-state";
 import { isProjectKey, isProjectOrderUpdate, projectDisplayName } from "@/lib/project-groups";
 import { getSessionIdsWithUnsettledSubagents } from "@/lib/subagent-runtime";
 import { listSessionFamilies, familyHasMemberIn } from "@/lib/session-family";
 
 export const dynamic = "force-dynamic";
 
-// PATCH /api/sessions: { projectKey, name } renames a project, { seenFailedAgents } marks subagent failures seen,
-// bulk archive, addProjects, or { move, before|after, addProjects? }.
+// PATCH /api/sessions: { projectKey, pinned } sets a project pin, { projectKey, name } renames a project,
+// { seenFailedAgents } marks subagent failures seen, bulk archive, addProjects, or { move, before|after, addProjects? }.
 // Project moves are relative; the locked state is never replaced with a client's whole list.
 export async function PATCH(req: Request) {
   try {
@@ -32,6 +32,16 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
     }
     const record = body as Record<string, unknown>;
+    if ("projectKey" in record && "pinned" in record) {
+      const { projectKey, pinned } = record;
+      if (Object.keys(record).length !== 2 || !isProjectKey(projectKey) || typeof pinned !== "boolean") {
+        return NextResponse.json({ error: "Send a projectKey and a pinned boolean" }, { status: 400 });
+      }
+      const { changed, stored } = await updateProjectPin({ projectKey, pinned });
+      if (!stored) return NextResponse.json({ error: "Project pins are full" }, { status: 409 });
+      if (changed) invalidateSessionListCache();
+      return NextResponse.json({ ok: true });
+    }
     if ("projectKey" in record) {
       const name = projectDisplayName(record.name);
       if (Object.keys(record).some((key) => key !== "projectKey" && key !== "name") || !isProjectKey(record.projectKey) || name === undefined) {
@@ -135,6 +145,7 @@ export async function GET(req: Request) {
         pinnedSessionIds: sidebarState.pinned,
         archivedSessionIds: sidebarState.archived,
         projectOrder: sidebarState.projectOrder ?? [],
+        pinnedProjectKeys: sidebarState.pinnedProjectKeys ?? [],
         projectNames: sidebarState.projectNames ?? {},
         subagentsActiveSessionIds: getSessionIdsWithUnsettledSubagents(),
         runningSessionIds: getRunningRpcSessionIds(),

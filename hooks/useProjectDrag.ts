@@ -12,12 +12,13 @@ export function projectDragDecision(pointerType: string, phase: Phase, distance:
   return distance > 10 ? "cancel" : phase;
 }
 
-export interface ProjectDragBlock { key: string; top: number; bottom: number }
+export interface ProjectDragBlock { key: string; top: number; bottom: number; pinned?: boolean }
 export interface ProjectDrop { anchor: string; position: "before" | "after"; lineY: number }
 
-/** Only block boundaries are drop positions, including groups outside the virtual window. */
+/** Only block boundaries in the source's pin partition are drop positions. */
 export function projectDropAt(blocks: readonly ProjectDragBlock[], key: string, y: number): ProjectDrop | null {
-  const candidates = blocks.filter((block) => block.key !== key);
+  const pinned = Boolean(blocks.find((block) => block.key === key)?.pinned);
+  const candidates = blocks.filter((block) => block.key !== key && Boolean(block.pinned) === pinned);
   if (!candidates.length) return null;
   for (const block of candidates) {
     if (y < (block.top + block.bottom) / 2) return { anchor: block.key, position: "before", lineY: block.top };

@@ -5614,6 +5614,12 @@ span.token.table {
   color: inherit;
 }
 
+.workspace-project-pin {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+
 .workspace-list-row[data-pending-delete="true"] .workspace-folder-icon {
   color: var(--danger);
 }

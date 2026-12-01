@@ -36,6 +36,20 @@ export function isProjectKey(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 4096 && value !== "__proto__";
 }
 
+export interface ProjectPinUpdate { projectKey: string; pinned: boolean }
+
+export function applyProjectPinUpdate(pins: string[], { projectKey, pinned }: ProjectPinUpdate): string[] {
+  if (pins.includes(projectKey) === pinned) return pins;
+  const next = pinned ? [...pins, projectKey] : pins.filter((key) => key !== projectKey);
+  return projectOrderFits(next) ? next : pins;
+}
+
+/** Keep the manual order within each partition, without changing the saved order. */
+export function prioritizePinnedProjects<T extends { key: string }>(projects: T[], pins: ReadonlySet<string>): T[] {
+  if (!pins.size) return projects;
+  return [...projects.filter(({ key }) => pins.has(key)), ...projects.filter(({ key }) => !pins.has(key))];
+}
+
 export function isProjectOrderUpdate(value: Record<string, unknown>): value is Record<string, unknown> & ProjectOrderUpdate {
   const keys = value.addProjects;
   if (keys !== undefined && (!Array.isArray(keys) || keys.length > 500 || !keys.every(isProjectKey))) return false;

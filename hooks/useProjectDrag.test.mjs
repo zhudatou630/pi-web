@@ -45,6 +45,17 @@ test("drop lines use whole group boundaries, not session rows or the mounted vir
   assert.deepEqual(projectDropAt(dropdown, "a", 100), { anchor: "c", position: "after", lineY: 84 });
 });
 
+test("drag destinations stay within the source pin partition", () => {
+  const blocks = ["a", "b", "c", "d"].map((key, index) => ({ key, pinned: index < 2, top: index * 32, bottom: (index + 1) * 32 }));
+  const pinnedDrop = projectDropAt(blocks, "a", 1000);
+  assert.deepEqual(pinnedDrop, { anchor: "b", position: "after", lineY: 64 });
+  assert.equal(projectTargetIndex(blocks, "a", pinnedDrop), 1);
+  const unpinnedDrop = projectDropAt(blocks, "d", -100);
+  assert.deepEqual(unpinnedDrop, { anchor: "c", position: "before", lineY: 64 });
+  assert.equal(projectTargetIndex(blocks, "d", unpinnedDrop), 2);
+  assert.equal(projectDropAt(blocks.slice(1), "b", 1000), null, "no drop when the partition has only the source");
+});
+
 test("make-room math matches the committed order for every source/target and every expanded child row", () => {
   for (const height of [26, 28]) {
     for (let sourceIndex = 0; sourceIndex < 4; sourceIndex++) {

@@ -10,7 +10,7 @@ import { dispatchSessionRowContextMenu, placeContextMenu } from "@/lib/session-r
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { getSessionDisplayTitle } from "@/lib/session-display-title";
 import { CacheKeepaliveIcon } from "./CacheKeepaliveIcon";
-import { applyProjectOrderUpdate, isProjectKey, orderProjects, getProjectActivity, getRecentProjects, projectDisplayName, type ProjectActivity, type ProjectOrderUpdate } from "@/lib/project-groups";
+import { applyProjectOrderUpdate, applyProjectPinUpdate, isProjectKey, orderProjects, prioritizePinnedProjects, getProjectActivity, getRecentProjects, projectDisplayName, type ProjectActivity, type ProjectOrderUpdate, type ProjectPinUpdate } from "@/lib/project-groups";
 import { createPortal } from "react-dom";
 import { useProjectDrag, type ProjectDragBlock } from "@/hooks/useProjectDrag";
 import { workspaceKeyOf } from "@/lib/workspace-key";
@@ -87,6 +87,7 @@ function ToolbarIconButton({
   background = "none",
   marginRight,
   ariaPressed,
+  menuExpanded,
   className,
   buttonRef,
   children,
@@ -99,6 +100,7 @@ function ToolbarIconButton({
   background?: string;
   marginRight?: number;
   ariaPressed?: boolean;
+  menuExpanded?: boolean;
   className?: string;
   buttonRef?: Ref<HTMLButtonElement>;
   children: ReactNode;
@@ -121,6 +123,8 @@ function ToolbarIconButton({
       title={title}
       aria-label={title}
       aria-pressed={ariaPressed}
+      aria-haspopup={menuExpanded === undefined ? undefined : "menu"}
+      aria-expanded={menuExpanded}
       className={className}
       style={{
         position: "relative",
@@ -150,6 +154,17 @@ function ProjectFolderIcon({ open }: { open: boolean }) {
         {open
           ? <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-1.94V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
           : <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />}
+      </svg>
+    </span>
+  );
+}
+
+function ProjectPinMark({ label }: { label: string }) {
+  return (
+    <span className="workspace-project-pin" title={label} role="img" aria-label={label}>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <line x1="12" y1="17" x2="12" y2="22" />
+        <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" />
       </svg>
     </span>
   );
@@ -380,12 +395,14 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const [archivedSessionIds, setArchivedSessionIds] = useState<Record<string, string>>({});
   const [archiveView, setArchiveView] = useState(false);
   const [projectOrder, setProjectOrder] = useState<string[]>([]);
+  const [pinnedProjectKeys, setPinnedProjectKeys] = useState<string[]>([]);
+  const pinnedProjects = useMemo(() => new Set(pinnedProjectKeys), [pinnedProjectKeys]);
   const [projectNames, setProjectNames] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [renamingProjectKey, setRenamingProjectKey] = useState<string | null>(null);
   // A poll must not drop an optimistic rename the server has not confirmed yet.
   const pendingProjectRenames = useRef(0);
   const projectRenameQueues = useRef(new Map<string, { promise: Promise<void>; confirmedName: string }>());
-  const pendingProjectOps = useRef<ProjectOrderUpdate[]>([]);
+  const pendingProjectOps = useRef<(ProjectOrderUpdate | ProjectPinUpdate)[]>([]);
   const projectWriteQueue = useRef<Promise<void>>(Promise.resolve());
   const projectAddAttempt = useRef(new Set<string>());
   const [draggedProjectKey, setDraggedProjectKey] = useState<string | null>(null);
@@ -517,7 +534,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const [listScrollTop, setListScrollTop] = useState(0);
   const [focusedSessionId, setFocusedSessionId] = useState<string | null>(null);
   const [sessionMenu, setSessionMenu] = useState<{ id: string; x: number; y: number } | null>(null);
-  const [projectMenu, setProjectMenu] = useState<{ key: string; cwd: string; x: number; y: number } | null>(null);
+  const [projectMenu, setProjectMenu] = useState<{ key: string; cwd: string; x: number; y: number; trigger?: HTMLButtonElement } | null>(null);
   const [selection, setSelection] = useState<{ projectKey: string; archiveView: boolean; ids: Set<string>; anchor: string | null } | null>(null);
   const [selectionBusy, setSelectionBusy] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<
@@ -555,6 +572,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || isImeComposing(e) || isModalDialogOpen()) return;
       e.preventDefault();
+      projectMenu?.trigger?.focus({ preventScroll: true });
       setSessionMenu(null);
       setProjectMenu(null);
       setDeleteConfirm(null);
@@ -593,6 +611,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
         pinnedSessionIds: string[];
         archivedSessionIds?: Record<string, string>;
         projectOrder?: string[];
+        pinnedProjectKeys?: string[];
         projectNames?: Record<string, string>;
         runningSessionIds?: string[];
         subagentsActiveSessionIds?: string[];
@@ -605,7 +624,10 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       setAllSessions(data.sessions);
       setPinnedSessionIds(data.pinnedSessionIds);
       setArchivedSessionIds(data.archivedSessionIds ?? {});
-      setProjectOrder(pendingProjectOps.current.reduce(applyProjectOrderUpdate, data.projectOrder ?? []));
+      setProjectOrder(pendingProjectOps.current.reduce((order, update) =>
+        "projectKey" in update ? order : applyProjectOrderUpdate(order, update), data.projectOrder ?? []));
+      setPinnedProjectKeys(pendingProjectOps.current.reduce((pins, update) =>
+        "projectKey" in update ? applyProjectPinUpdate(pins, update) : pins, data.pinnedProjectKeys ?? []));
       if (pendingProjectRenames.current === 0) setProjectNames(new Map(Object.entries(data.projectNames ?? {})));
       // Treat the fetched running set as an initial fallback only. Once the
       // lightweight poll is live, a slow session-list fetch cannot overwrite it.
@@ -639,9 +661,10 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     }
   }, []);
 
-  const updateProjectOrder = useCallback((update: ProjectOrderUpdate) => {
+  const updateProjectLayout = useCallback((update: ProjectOrderUpdate | ProjectPinUpdate) => {
     pendingProjectOps.current.push(update);
-    setProjectOrder((current) => applyProjectOrderUpdate(current, update));
+    if ("projectKey" in update) setPinnedProjectKeys((current) => applyProjectPinUpdate(current, update));
+    else setProjectOrder((current) => applyProjectOrderUpdate(current, update));
     // Serialize this browser's intentions; other browsers still write relative operations under the shared lock.
     projectWriteQueue.current = projectWriteQueue.current.then(async () => {
       let failure: string | null = null;
@@ -1256,7 +1279,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   // Empty-state CTA is only for a loaded sidebar with nothing to restore.
   // First paint has no cwd yet; treating that as "please select" flashes blue.
   const showSelectProjectPrompt = !selectedCwd && !loading && !error && recentProjects.length === 0;
-  const workspaceProjects = useMemo(() => {
+  const baseWorkspaceProjects = useMemo(() => {
     const projects: ProjectSelection[] = [];
     const seen = new Set<string>();
     const add = (project: ProjectSelection | null) => {
@@ -1273,6 +1296,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     recentProjects.forEach(add);
     return orderProjects(projects, projectOrder);
   }, [pinnedCwds, projectFor, projectOrder, recentProjects]);
+  const workspaceProjects = useMemo(() => archiveView ? baseWorkspaceProjects
+    : prioritizePinnedProjects(baseWorkspaceProjects, pinnedProjects), [archiveView, baseWorkspaceProjects, pinnedProjects]);
   // A draft may remember its cwd after the last chat is deleted; it does not own a sidebar row.
   const selectedKey = projectFor(selectedCwd)?.key;
   const selectedProject = workspaceProjects.find((project) => project.key === selectedKey);
@@ -1295,22 +1320,22 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
 
   useEffect(() => {
     if (sessionListVersion === null) return;
-    const missing = workspaceProjects.map((project) => project.key).filter((key) =>
+    const missing = baseWorkspaceProjects.map((project) => project.key).filter((key) =>
       isProjectKey(key) && !projectOrder.includes(key) && !projectAddAttempt.current.has(key));
     // At the hard cap (or after a failed write), do not retry the same unsaved keys on every poll.
     missing.forEach((key) => projectAddAttempt.current.add(key));
     // Bottom batches first: each add prepends, preserving the visible newest-first order.
     for (let end = missing.length; end > 0; end -= 500) {
-      updateProjectOrder({ addProjects: missing.slice(Math.max(0, end - 500), end) });
+      updateProjectLayout({ addProjects: missing.slice(Math.max(0, end - 500), end) });
     }
-  }, [projectOrder, sessionListVersion, updateProjectOrder, workspaceProjects]);
+  }, [baseWorkspaceProjects, projectOrder, sessionListVersion, updateProjectLayout]);
 
   const moveProject = useCallback((key: string, anchor: string, position: "before" | "after") => {
-    if (archiveView || key === anchor) return;
-    const addProjects = workspaceProjects.filter((project) => !projectOrder.includes(project.key)).map((project) => project.key).slice(-500);
-    updateProjectOrder(position === "before" ? { move: key, before: anchor, addProjects } : { move: key, after: anchor, addProjects });
+    if (archiveView || key === anchor || pinnedProjects.has(key) !== pinnedProjects.has(anchor)) return;
+    const addProjects = baseWorkspaceProjects.filter((project) => !projectOrder.includes(project.key)).map((project) => project.key).slice(-500);
+    updateProjectLayout(position === "before" ? { move: key, before: anchor, addProjects } : { move: key, after: anchor, addProjects });
     setProjectMenu(null);
-  }, [archiveView, projectOrder, updateProjectOrder, workspaceProjects]);
+  }, [archiveView, baseWorkspaceProjects, pinnedProjects, projectOrder, updateProjectLayout]);
   const defaultExpandedWorkspaceKeys = useMemo(
     () => {
       // First visit: the current project (the open session's, or the new-session page's) is open.
@@ -1584,10 +1609,10 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       if (row.kind !== "workspace") return;
       const top = index * SESSION_LIST_ITEM_HEIGHT;
       if (blocks.length) blocks[blocks.length - 1].bottom = top;
-      blocks.push({ key: row.project.key, top, bottom: workspaceRows.length * SESSION_LIST_ITEM_HEIGHT });
+      blocks.push({ key: row.project.key, pinned: pinnedProjects.has(row.project.key), top, bottom: workspaceRows.length * SESSION_LIST_ITEM_HEIGHT });
     });
     return blocks;
-  }, [workspaceRows]);
+  }, [pinnedProjects, workspaceRows]);
   const projectDrag = useProjectDrag({
     enabled: !loading && projectsOpen && !flatView,
     allowDrag: !archiveView && !singleProject && !selection,
@@ -1608,7 +1633,9 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       if (row?.kind === "workspace") setProjectMenu({ key, cwd: key === selectedProject?.key && selectedCwd ? selectedCwd : row.cwd, x, y });
     },
   });
-  const dropdownDragBlocks = workspaceProjects.map((project, index) => ({ key: project.key, top: index * MENU_ROW_HEIGHT, bottom: (index + 1) * MENU_ROW_HEIGHT }));
+  const dropdownDragBlocks = workspaceProjects.map((project, index) => ({
+    key: project.key, pinned: pinnedProjects.has(project.key), top: index * MENU_ROW_HEIGHT, bottom: (index + 1) * MENU_ROW_HEIGHT,
+  }));
   const dropdownDrag = useProjectDrag({
     enabled: !loading && dropdownOpen && singleProject && !archiveView,
     allowDrag: true,
@@ -1868,13 +1895,20 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
 
       {projectMenu && (() => {
         const olderCount = archiveOlderFamilies(projectMenu.key).length;
-        const projectIndex = workspaceProjects.findIndex((project) => project.key === projectMenu.key);
+        const pinned = pinnedProjects.has(projectMenu.key);
+        const reorderable = (singleProject ? workspaceProjects : menuProjects).filter((project) => pinnedProjects.has(project.key) === pinned);
+        const projectIndex = reorderable.findIndex((project) => project.key === projectMenu.key);
         return (
           <div
             role="menu"
             className="project-context-menu menu-surface"
             ref={(menu) => {
-              if (menu) menu.style.top = `${Math.max(4, Math.min(projectMenu.y + 2, window.innerHeight - menu.offsetHeight - 4))}px`;
+              if (!menu) return;
+              menu.style.top = `${Math.max(4, Math.min(projectMenu.y + 2, window.innerHeight - menu.offsetHeight - 4))}px`;
+              menu.style.left = `${Math.max(4, Math.min(projectMenu.x + 2, window.innerWidth - menu.offsetWidth - 4))}px`;
+              if (projectMenu.trigger && document.activeElement === projectMenu.trigger) {
+                menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+              }
             }}
             style={{
               left: Math.min(projectMenu.x + 2, window.innerWidth - 168),
@@ -1911,8 +1945,17 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                 setProjectMenu(null);
               }}>{t("sidebar.removeEmptyProject")}</button>
             )}
+            {!archiveView && (
+              <button type="button" role="menuitem" onClick={() => {
+                updateProjectLayout({ projectKey: projectMenu.key, pinned: !pinned });
+                projectMenu.trigger?.focus({ preventScroll: true });
+                setProjectMenu(null);
+              }}>
+                {t(pinned ? "sidebar.unpinProject" : "sidebar.pinProject")}
+              </button>
+            )}
             {!archiveView && (["before", "after"] as const).map((position) => {
-              const anchor = workspaceProjects[projectIndex + (position === "before" ? -1 : 1)];
+              const anchor = reorderable[projectIndex + (position === "before" ? -1 : 1)];
               return <button key={position} type="button" role="menuitem" disabled={projectIndex < 0 || !anchor}
                 onClick={() => { if (anchor) moveProject(projectMenu.key, anchor.key, position); }}>
                 {t(position === "before" ? "sidebar.moveProjectUp" : "sidebar.moveProjectDown")}
@@ -2167,6 +2210,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                     >
                       {/* Named like the project rows; the path is the tooltip. */}
                       <span className="fade-clip" style={{ flex: 1 }}>{projectNames.get(project.key) ?? getFileName(project.root)}</span>
+                      {!archiveView && pinnedProjects.has(project.key) && <ProjectPinMark label={t("sidebar.projectPinned")} />}
                       <SessionActivitySummary activity={activity} />
                       <MenuCheck checked={active} />
                     </button>
@@ -2376,10 +2420,28 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                     >
                       <ProjectFolderIcon open={singleProject ? dropdownOpen : expanded} />
                       <span className="fade-clip">{projectNames.get(row.project.key) ?? getFileName(row.project.root)}</span>
+                      {!archiveView && pinnedProjects.has(row.project.key) && <ProjectPinMark label={t("sidebar.projectPinned")} />}
                       <SessionActivitySummary activity={activity} showStatus={!singleProject && !expanded} />
                     </button>
                     )}
                     <span className="workspace-row-action">
+                      {renamingProjectKey !== row.project.key && (
+                        <ToolbarIconButton
+                          onClick={(event) => {
+                            const anchor = event.currentTarget.getBoundingClientRect();
+                            setSessionMenu(null);
+                            setDeleteConfirm(null);
+                            setProjectMenu({ key: row.project.key, cwd: workspaceCwd, x: anchor.left, y: anchor.bottom, trigger: event.currentTarget });
+                          }}
+                          title={t("sidebar.projectActions")}
+                          color="var(--text-muted)"
+                          menuExpanded={projectMenu?.key === row.project.key}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <circle cx="5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="19" cy="12" r="1.7" />
+                          </svg>
+                        </ToolbarIconButton>
+                      )}
                       <ToolbarIconButton
                         onClick={() => {
                           setSelectedCwd(workspaceCwd);

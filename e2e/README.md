@@ -35,6 +35,10 @@ Coverage:
 - A local extension checks dialog keyboard navigation, Esc cancellation,
   collapse/expand draft preservation, countdown display, and server-side expiry.
 
+Run `node e2e/project-pins.mjs` for the standalone sidebar regression:
+project pins sync across browser contexts, survive reload, and sort the
+single-project switcher; unpinning restores the manual order.
+
 Model prompts, live model streaming, and agent execution are outside this suite.
 Failures save a screenshot, Playwright trace, and server log under
 `test-results/e2e/`; CI uploads that directory. Open a trace with

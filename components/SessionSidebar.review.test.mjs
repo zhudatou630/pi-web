@@ -150,13 +150,14 @@ test("project menus clamp using their measured height on desktop, phone, and in 
         projectFor: (cwd) => ({ key: cwd.slice(1) }), onUpdatePinnedCwds: (update) => { savedPaths = update(savedPaths); },
         React, projectMenu, archiveView, window: { innerWidth: 390, innerHeight },
         projectActivity: new Map(), archiveOlderFamilies: () => [], archivedFamilies: [],
-        workspaceProjects: [{ key: "p" }], workspaceKeyOf: (session) => session.projectKey,
+        workspaceProjects: [{ key: "p" }], menuProjects: [{ key: "p" }], singleProject: false, pinnedProjects: new Set(),
+        workspaceKeyOf: (session) => session.projectKey,
         selectionBusy: false, beginSelection: noop, t: (key) => key, ArchiveIcon: noop,
         setProjectMenu: noop, setSelectedCwd: noop, setExplorerOpen: noop, saveExplorerOpen: noop,
         setRenamingProjectKey: noop, moveProject: noop, updateSessionSidebarState: noop, setDeleteConfirm: noop,
       });
       const items = menu.props.children.flat(Infinity).filter((child) => child?.props?.role === "menuitem");
-      assert.equal(items.length, archiveView ? 3 : 7, "includes all disabled items");
+      assert.equal(items.length, archiveView ? 3 : 8, "includes all disabled items");
       const remove = items.find((item) => item.props.children === "sidebar.removeEmptyProject");
       if (archiveView) assert.equal(remove, undefined, "a project with history cannot be forgotten");
       else {
@@ -164,9 +165,10 @@ test("project menus clamp using their measured height on desktop, phone, and in 
         assert.deepEqual(savedPaths, ["/keep"], "forget only the empty project, without accessing its directory");
       }
       // Supply the DOM measurement including the actual row count, padding and borders.
-      const element = { offsetHeight: items.length * rowHeight + 10, style: {} };
+      const element = { offsetHeight: items.length * rowHeight + 10, offsetWidth: 180, style: {} };
       menu.props.ref(element);
       const top = Number.parseFloat(element.style.top);
+      assert.equal(element.style.left, "32px");
       assert.ok(top >= 4);
       assert.equal(top + element.offsetHeight, innerHeight - 4);
       assert.equal(menu.props.style.overflowY, "auto", "short viewports can still reach every item");

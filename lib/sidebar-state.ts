@@ -4,13 +4,14 @@ import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import lockfile from "proper-lockfile";
 import { writePrivateFileAtomicSync } from "./atomic-file";
-import { applyProjectOrderUpdate, isProjectKey, isProjectNames, isProjectOrderUpdate, projectDisplayName, projectNamesFit, projectOrderFits, type ProjectOrderUpdate } from "./project-groups";
+import { applyProjectOrderUpdate, applyProjectPinUpdate, isProjectKey, isProjectNames, isProjectOrderUpdate, projectDisplayName, projectNamesFit, projectOrderFits, type ProjectOrderUpdate, type ProjectPinUpdate } from "./project-groups";
 
 export interface SidebarState {
   version: 1;
   pinned: string[];
   archived: Record<string, string>;
   projectOrder?: string[];
+  pinnedProjectKeys?: string[];
   /** Project display names keyed by project key; an absent key means no name. */
   projectNames?: Record<string, string>;
   readAt?: Record<string, number>;
@@ -40,6 +41,11 @@ function readJson(path: string): unknown {
   catch { throw new Error(`Corrupt sidebar state: ${path}; refusing to overwrite`); }
 }
 
+function isProjectKeyList(value: unknown): value is string[] {
+  return Array.isArray(value) && projectOrderFits(value) && value.every(isProjectKey)
+    && new Set(value).size === value.length;
+}
+
 function loadState(path: string): SidebarState {
   const value = readJson(path);
   if (value === undefined) {
@@ -50,9 +56,8 @@ function loadState(path: string): SidebarState {
     }
   } else if (isRecord(value) && value.version === 1
     && Array.isArray(value.pinned) && value.pinned.every((id) => typeof id === "string" && SESSION_ID_PATTERN.test(id))
-    && (value.projectOrder === undefined || (Array.isArray(value.projectOrder)
-      && value.projectOrder.every(isProjectKey) && new Set(value.projectOrder).size === value.projectOrder.length
-      && projectOrderFits(value.projectOrder)))
+    && (value.projectOrder === undefined || isProjectKeyList(value.projectOrder))
+    && (value.pinnedProjectKeys === undefined || isProjectKeyList(value.pinnedProjectKeys))
     && (value.projectNames === undefined || isProjectNames(value.projectNames))
     && (value.readAt === undefined || (isRecord(value.readAt) && Object.entries(value.readAt).every(([id, at]) =>
       SESSION_ID_PATTERN.test(id) && typeof at === "number" && Number.isFinite(at) && at >= 0)))
@@ -128,6 +133,18 @@ export async function updateProjectOrder(update: ProjectOrderUpdate, path = getS
     state.projectOrder = next;
     return true;
   }, path);
+}
+
+export async function updateProjectPin(update: ProjectPinUpdate, path = getSidebarStatePath()) {
+  if (!isProjectKey(update.projectKey) || typeof update.pinned !== "boolean") throw new Error("Invalid project pin update");
+  const { state, changed } = await mutateSidebarState((state) => {
+    const pins = state.pinnedProjectKeys ?? [];
+    const next = applyProjectPinUpdate(pins, update);
+    if (next === pins) return false;
+    state.pinnedProjectKeys = next;
+    return true;
+  }, path);
+  return { changed, stored: (state.pinnedProjectKeys ?? []).includes(update.projectKey) === update.pinned };
 }
 
 /** Sets a project's display name, or clears it when name is "". False (nothing written) when the store has no room. */

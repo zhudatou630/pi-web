@@ -65,6 +65,53 @@ test("project ordering PATCH validates relative operations and refreshes other b
   assert.equal(await readFile(path, "utf8"), "{corrupt");
 });
 
+test("project pin PATCH is validated, idempotent and shared across clients, independently of project order", async (t) => {
+  const agentDir = await mkdtemp(join(tmpdir(), "project-pin-api-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousRegistry = globalThis.__piSessions;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  globalThis.__piSessions = new Map();
+  invalidateSessionListCache();
+  t.after(async () => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    globalThis.__piSessions = previousRegistry;
+    invalidateSessionListCache();
+    await rm(agentDir, { recursive: true, force: true });
+  });
+  const url = "http://localhost/api/sessions";
+  const patch = (body) => bulkPatch(new Request(url, { method: "PATCH", body: JSON.stringify(body) }));
+  const list = async () => (await GET(new Request(url))).json();
+  const path = join(agentDir, "pi-web", "sidebar-state.json");
+  for (const body of [
+    { projectKey: "", pinned: true }, { projectKey: "__proto__", pinned: true },
+    { projectKey: "a", pinned: "true" }, { projectKey: "a", pinned: true, name: "Alpha" },
+  ]) assert.equal((await patch(body)).status, 400, JSON.stringify(body));
+  await assert.rejects(readFile(path), { code: "ENOENT" });
+  assert.equal((await patch({ addProjects: ["a", "b"] })).status, 200);
+  const initial = await list();
+  assert.deepEqual(initial.pinnedProjectKeys, [], "older state without project pins remains valid");
+  const [first, second] = await Promise.all([patch({ projectKey: "b", pinned: true }), patch({ projectKey: "a", pinned: true })]);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  const saved = await list();
+  assert.deepEqual(new Set(saved.pinnedProjectKeys), new Set(["a", "b"]));
+  assert.deepEqual(saved.projectOrder, initial.projectOrder);
+  assert.deepEqual(saved.pinnedSessionIds, initial.pinnedSessionIds);
+  assert.ok(saved.sessionListVersion > initial.sessionListVersion);
+  assert.equal((await patch({ projectKey: "b", pinned: true })).status, 200);
+  assert.equal((await list()).sessionListVersion, saved.sessionListVersion);
+  assert.equal((await patch({ projectKey: "b", pinned: false })).status, 200);
+  assert.deepEqual((await list()).pinnedProjectKeys, ["a"]);
+  const full = { version: 1, pinned: [], archived: {}, pinnedProjectKeys: Array.from({ length: 1000 }, (_, i) => `/p/${i}`) };
+  const bytes = JSON.stringify(full);
+  await writeFile(path, bytes);
+  assert.equal((await patch({ projectKey: "c", pinned: true })).status, 409);
+  assert.equal(await readFile(path, "utf8"), bytes);
+  assert.equal((await patch({ projectKey: "/p/0", pinned: false })).status, 200);
+  assert.equal((await list()).pinnedProjectKeys.length, 999);
+});
+
 test("project display name PATCH validates, stores in the sidebar file, reports full stores with 409, and GET carries the names", async (t) => {
   const agentDir = await mkdtemp(join(tmpdir(), "project-name-api-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
