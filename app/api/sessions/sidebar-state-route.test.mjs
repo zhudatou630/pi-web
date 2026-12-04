@@ -234,3 +234,53 @@ test("sidebar PATCH normalizes to family roots, syncs via list versions, never w
     assert.equal([...routeSource.matchAll(/listSessionFamilies\(sessions\)/g)].length, 1);
   });
 });
+
+test("folder group PATCH validates paths, reports full stores with 409, and GET carries sidebarFolderGroups", async (t) => {
+  const agentDir = await mkdtemp(join(tmpdir(), "folder-group-api-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousRegistry = globalThis.__piSessions;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  globalThis.__piSessions = new Map();
+  invalidateSessionListCache();
+  t.after(async () => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    globalThis.__piSessions = previousRegistry;
+    invalidateSessionListCache();
+    await rm(agentDir, { recursive: true, force: true });
+  });
+  const patch = (body) => bulkPatch(new Request("http://localhost/api/sessions", { method: "PATCH", body: JSON.stringify(body) }));
+  const list = async () => (await GET(new Request("http://localhost/api/sessions"))).json();
+  const initial = await list();
+  assert.deepEqual(initial.sidebarFolderGroups, []);
+
+  const root = join(agentDir, "runs", "batch-a");
+  for (const body of [
+    { folderGroupRoot: root },
+    { folderGroupRoot: root, grouped: "yes" },
+    { folderGroupRoot: "relative/dir", grouped: true },
+    { folderGroupRoot: "/", grouped: true },
+    { folderGroupRoot: root, grouped: true, extra: 1 },
+  ]) assert.equal((await patch(body)).status, 400, JSON.stringify(body));
+
+  assert.equal((await patch({ folderGroupRoot: join(root, "."), grouped: true })).status, 200);
+  const added = await list();
+  assert.deepEqual(added.sidebarFolderGroups.map((group) => group.root), [root]);
+  assert.ok(added.sessionListVersion > initial.sessionListVersion);
+
+  assert.equal((await patch({ folderGroupRoot: root, grouped: true })).status, 200);
+  assert.equal((await list()).sessionListVersion, added.sessionListVersion, "idempotent add keeps sessionListVersion");
+
+  assert.equal((await patch({ folderGroupRoot: root, grouped: false })).status, 200);
+  assert.deepEqual((await list()).sidebarFolderGroups, []);
+
+  const statePath = join(agentDir, "pi-web", "sidebar-state.json");
+  await mkdir(join(agentDir, "pi-web"), { recursive: true });
+  const capped = Array.from({ length: 64 }, (_, i) => {
+    const dir = join(agentDir, `group-${i}`);
+    return { root: dir, key: process.platform === "win32" ? dir.toLowerCase() : dir };
+  });
+  await writeFile(statePath, JSON.stringify({ version: 1, pinned: [], archived: {}, sidebarFolderGroups: capped }));
+  assert.equal((await patch({ folderGroupRoot: join(agentDir, "overflow"), grouped: true })).status, 409);
+  assert.equal((await list()).sidebarFolderGroups.length, 64);
+});

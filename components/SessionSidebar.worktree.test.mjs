@@ -36,7 +36,7 @@ test("projects section owns workspace sessions and new-session actions", () => {
   assert.doesNotMatch(source, /dropdownProjectRows/);
   assert.match(source, /const \[projectsOpen, setProjectsOpen\]/);
   assert.doesNotMatch(source, /chatsOpen|setChatsOpen/);
-  assert.match(source, /indent=\{14\}/);
+  assert.match(source, /indent=\{14\b/);
   assert.doesNotMatch(source, /depth=\{1\}/);
   assert.doesNotMatch(source, /SidebarChevron/);
   assert.match(source, /<ProjectFolderIcon open=\{singleProject \? dropdownOpen : expanded\} pinnedLabel=/);

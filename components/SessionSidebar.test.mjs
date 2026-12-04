@@ -455,7 +455,7 @@ test("limits recent sessions per project and loads more without marking them as 
   assert.match(source, /sidebar\.showMoreSessions/);
   // No counts on the right: section titles and show more carry the number only in their accessible name.
   assert.doesNotMatch(source, /workspace-show-more-count|sidebar-section-count/);
-  assert.match(source, /indent=\{14\}/);
+  assert.match(source, /indent=\{14\b/);
   assert.doesNotMatch(source, /depth=\{1\}/);
 });
 

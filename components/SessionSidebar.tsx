@@ -14,7 +14,7 @@ import { applyProjectOrderUpdate, applyProjectPin, isProjectKey, orderProjects, 
 import { createPortal } from "react-dom";
 import { useProjectDrag, type ProjectDragBlock } from "@/hooks/useProjectDrag";
 import { workspaceKeyOf } from "@/lib/workspace-key";
-import { folderGroupRowKey, groupSidebarProjects, type SidebarFolderGroup } from "@/lib/sidebar-folder-groups";
+import { folderGroupDisplayLabels, folderGroupRowKey, groupSidebarProjects, type SidebarFolderGroup } from "@/lib/sidebar-folder-groups";
 import { SidebarFolderGroupsDialog } from "./SidebarFolderGroupsDialog";
 import { shouldAdoptSessionCwd } from "@/lib/explorer-cwd";
 import { isSidebarSingleProject, SIDEBAR_SINGLE_PROJECT_EVENT } from "@/lib/sidebar-single-project-preference";
@@ -175,17 +175,38 @@ function ProjectFolderIcon({ open, pinnedLabel }: { open: boolean; pinnedLabel?:
   );
 }
 
+// Stacked folder glyph so folder groups read as containers above single project folders.
+function FolderGroupIcon({ open }: { open: boolean }) {
+  return (
+    <span className="sidebar-section-gutter workspace-folder-icon">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {open ? (
+          <>
+            <path d="M2 9v10a2 2 0 0 0 2 2h13" />
+            <path d="m7.5 14 1.3-2.5A1.6 1.6 0 0 1 10.2 10.5h10.3a1.5 1.5 0 0 1 1.45 1.9l-1.2 4.4A1.6 1.6 0 0 1 19.2 18H6.5A1.5 1.5 0 0 1 5 16.5v-11A1.5 1.5 0 0 1 6.5 4h3.2a1.5 1.5 0 0 1 1.3.75l.6 1a1.5 1.5 0 0 0 1.3.75H18a1.5 1.5 0 0 1 1.5 1.5v2.5" />
+          </>
+        ) : (
+          <>
+            <path d="M20 17a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3.9a2 2 0 0 1-1.69-.9l-.81-1.2a2 2 0 0 0-1.67-.9H8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2Z" />
+            <path d="M2 8v11a2 2 0 0 0 2 2h14" />
+          </>
+        )}
+      </svg>
+    </span>
+  );
+}
+
 // The ghost copies its row: folder + name in the list, the path label in the switcher.
 // The landing spot is the gap the other rows open; no extra marker (it read as an input box).
-function ProjectDragGhost({ drag, label, dropdown = false }: {
-  drag: ReturnType<typeof useProjectDrag>; label?: ReactNode; dropdown?: boolean;
+function ProjectDragGhost({ drag, label, dropdown = false, indent = 0 }: {
+  drag: ReturnType<typeof useProjectDrag>; label?: ReactNode; dropdown?: boolean; indent?: number;
 }) {
   const view = drag.view;
   if (!view || !label) return null;
   return createPortal(<div aria-hidden="true" className={`project-drag-ghost${dropdown ? " is-dropdown" : ""}`}
     data-settling={view.phase !== "dragging" ? "true" : undefined}
     onTransitionEnd={(event) => { if (event.propertyName === "transform") drag.onGhostTransitionEnd(); }}
-    style={{ left: view.ghost.left, top: 0, width: view.ghost.width, height: view.ghost.height, transform: `translateY(${view.ghost.top}px)` }}>
+    style={{ left: view.ghost.left, top: 0, width: view.ghost.width, height: view.ghost.height, paddingLeft: indent ? 5 + indent : undefined, transform: `translateY(${view.ghost.top}px)` }}>
     {label}
   </div>, document.body);
 }
@@ -1362,13 +1383,6 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     }
   }, [projectOrder, savedOrderProjects, sessionListVersion, updateProjectOrder]);
 
-  const moveProject = useCallback((key: string, anchor: string, position: "before" | "after") => {
-    // Moves stay inside the pinned or unpinned group; only the menu's Pin changes a group.
-    if (archiveView || key === anchor || pinnedProjects.includes(key) !== pinnedProjects.includes(anchor)) return;
-    const addProjects = savedOrderProjects.filter((project) => !projectOrder.includes(project.key)).map((project) => project.key).slice(-500);
-    updateProjectOrder(position === "before" ? { move: key, before: anchor, addProjects } : { move: key, after: anchor, addProjects });
-    setProjectMenu(null);
-  }, [archiveView, pinnedProjects, projectOrder, savedOrderProjects, updateProjectOrder]);
   const defaultExpandedWorkspaceKeys = useMemo(
     () => {
       // First visit: the current project (the open session's, or the new-session page's) is open.
@@ -1428,6 +1442,16 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   [archiveView, flatView, menuProjects, pinnedProjects, sidebarFolderGroups, singleProject]);
   const folderKeyByProject = useMemo(() => new Map(sidebarProjectEntries.flatMap((entry) => entry.group
     ? entry.projects.map((project) => [project.key, folderGroupRowKey(entry.group.key)] as const) : [])), [sidebarProjectEntries]);
+  const folderGroupLabels = useMemo(() => folderGroupDisplayLabels(sidebarFolderGroups), [sidebarFolderGroups]);
+  const moveProject = useCallback((key: string, anchor: string, position: "before" | "after") => {
+    // Moves stay inside the pinned/unpinned section and within the same folder group.
+    if (archiveView || key === anchor
+      || pinnedProjects.includes(key) !== pinnedProjects.includes(anchor)
+      || folderKeyByProject.get(key) !== folderKeyByProject.get(anchor)) return;
+    const addProjects = savedOrderProjects.filter((project) => !projectOrder.includes(project.key)).map((project) => project.key).slice(-500);
+    updateProjectOrder(position === "before" ? { move: key, before: anchor, addProjects } : { move: key, after: anchor, addProjects });
+    setProjectMenu(null);
+  }, [archiveView, folderKeyByProject, pinnedProjects, projectOrder, savedOrderProjects, updateProjectOrder]);
   const archivedCount = singleProject
     ? archivedFamilies.filter((family) => workspaceKeyOf(family.root) === (selectedProject ?? workspaceProjects[0])?.key).length
     : archivedFamilies.length;
@@ -1878,7 +1902,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     toggleFamilyReadRef.current(family);
   }, [readToggleRequest, allFamilies]);
 
-  const renderSessionFamily = (family: SessionFamily, showProject = false, projectLabel?: string) => {
+  const renderSessionFamily = (family: SessionFamily, showProject = false, projectLabel?: string, extraIndent = 0) => {
     const familySessions = [family.root, ...family.subagents];
     // The row shows the time it is ordered by: creation, else the family's latest activity.
     const shownTime = ordering === "created" ? family.root.created : family.latestModified;
@@ -1893,7 +1917,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
             onToggle: (range) => toggleSelection(family.root.id, range),
           } : undefined}
           session={displaySession}
-          indent={14}
+          indent={14 + extraIndent}
           // The Routines page is the current row while it shows: one selection in the list.
           isSelected={!routinesOpen && familySessions.some((session) => session.id === selectedSessionId)}
           isRunning={familySessions.some((session) => activeSessionIds.has(session.id))}
@@ -1946,7 +1970,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
         />
       )}
 
-      {folderGroupsOpen && <SidebarFolderGroupsDialog groups={sidebarFolderGroups}
+      {folderGroupsOpen && <SidebarFolderGroupsDialog groups={sidebarFolderGroups} homeDir={homeDir}
         onClose={() => setFolderGroupsOpen(false)} onChanged={loadSessions} />}
 
       {projectMenu && (() => {
@@ -2067,12 +2091,6 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                   <MenuCheck checked={grouping === value} />
                 </button>
               ))}
-              {!archiveView && !singleProject && !flatView && (
-                <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => {
-                  setFilterOpen(false);
-                  setFolderGroupsOpen(true);
-                }}>{t("sidebar.folderGroups")}</button>
-              )}
               <div role="separator" className="menu-surface-divider" />
               <div className="menu-surface-label">{t("sidebar.orderBy")}</div>
               {([["updated", "sidebar.orderUpdated"], ["created", "sidebar.orderCreated"], ["status", "sidebar.orderStatus"]] as const).map(([value, label]) => (
@@ -2098,6 +2116,12 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                 <MenuCheck checked={archiveView} />
               </button>
               <div role="separator" className="menu-surface-divider" />
+              {!archiveView && !singleProject && !flatView && (
+                <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => {
+                  setFilterOpen(false);
+                  setFolderGroupsOpen(true);
+                }}>{t("sidebar.folderGroupsMenu")}</button>
+              )}
               {!flatView && <button
                 type="button"
                 role="menuitem"
@@ -2405,7 +2429,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
         )}
         {workspaceRows.length > 0 && (
           <div ref={listInnerRef} style={{ position: "relative", height: workspaceRows.length * SESSION_LIST_ITEM_HEIGHT }}>
-            <ProjectDragGhost drag={projectDrag} label={(() => {
+            <ProjectDragGhost drag={projectDrag} indent={projectDrag.view && folderKeyByProject.has(projectDrag.view.key) ? 14 : 0} label={(() => {
               const root = workspaceProjects.find((project) => project.key === projectDrag.view?.key)?.root;
               return root && <><ProjectFolderIcon open={false} pinnedLabel={pinnedProjects.includes(projectDrag.view?.key ?? "") ? t("sidebar.pinnedProject") : undefined} /><span>{projectNames.get(projectDrag.view?.key ?? "") ?? getFileName(root)}</span></>;
             })()} />
@@ -2439,8 +2463,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                       });
                     }}
                     style={{ top: index * SESSION_LIST_ITEM_HEIGHT, height: SESSION_LIST_ITEM_HEIGHT, ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}>
-                    <ProjectFolderIcon open={row.open} />
-                    <span className="fade-clip">{getFileName(row.group.root)}</span>
+                    <FolderGroupIcon open={row.open} />
+                    <span className="fade-clip">{folderGroupLabels.get(row.group.key) ?? getFileName(row.group.root)}</span>
                     {!row.open && <SessionActivitySummary activity={activity} />}
                   </button>
                 );
@@ -2464,11 +2488,12 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                       event.stopPropagation();
                       setProjectMenu({ key: row.project.key, cwd: workspaceCwd, x: event.clientX, y: event.clientY });
                     }}
-                    style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, insetInlineStart: inset, insetInlineEnd: 0, height: SESSION_LIST_ITEM_HEIGHT, display: "flex", alignItems: "center", WebkitTouchCallout: "none", userSelect: "none", ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}
+                    style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, left: 0, right: 0, height: SESSION_LIST_ITEM_HEIGHT, display: "flex", alignItems: "center", WebkitTouchCallout: "none", userSelect: "none", ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}
                   >
                     {renamingProjectKey === row.project.key ? (
                       <ProjectNameInput
                         open={singleProject ? dropdownOpen : expanded}
+                        indent={inset}
                         initial={projectNames.get(row.project.key) ?? getFileName(row.project.root)}
                         onCommit={(value) => commitProjectRename(row.project.key, value, getFileName(row.project.root))}
                         onCancel={() => setRenamingProjectKey(null)}
@@ -2506,7 +2531,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                         });
                       }}
                       title={row.project.root}
-                      style={{ display: "flex", alignItems: "center", gap: 7, flex: "1 1 auto", minWidth: 0, height: "100%", padding: "0 4px 0 5px", border: "none", background: "none", color: "inherit", cursor: "pointer", textAlign: "left", fontSize: 13 }}
+                      style={{ display: "flex", alignItems: "center", gap: 7, flex: "1 1 auto", minWidth: 0, height: "100%", padding: `0 4px 0 ${5 + inset}px`, border: "none", background: "none", color: "inherit", cursor: "pointer", textAlign: "left", fontSize: 13 }}
                     >
                       <ProjectFolderIcon open={singleProject ? dropdownOpen : expanded} pinnedLabel={pinnedProjects.includes(row.project.key) ? t("sidebar.pinnedProject") : undefined} />
                       <span className="fade-clip">{projectNames.get(row.project.key) ?? getFileName(row.project.root)}</span>
@@ -2517,7 +2542,12 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                       <ToolbarIconButton
                         onClick={() => {
                           setSelectedCwd(workspaceCwd);
-                          setExpandedWorkspaceKeys((current) => new Set([...(current ?? defaultExpandedWorkspaceKeys), row.project.key]));
+                          setExpandedWorkspaceKeys((current) => {
+                            const next = new Set(current ?? defaultExpandedWorkspaceKeys);
+                            next.add(row.project.key);
+                            if (row.folderKey) next.add(row.folderKey);
+                            return next;
+                          });
                           createSessionForCwd(workspaceCwd);
                         }}
                         title={t("sidebar.newSessionTitle", { path: workspaceCwd })}
@@ -2541,7 +2571,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                     onClick={() => setWorkspaceSessionLimits((current) => ({ ...current, [row.limitKey]: row.nextLimit }))}
                     style={{
                       position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT,
-                      insetInlineStart: inset, insetInlineEnd: 0, height: SESSION_LIST_ITEM_HEIGHT,
+                      left: 0, right: 0, width: "100%", height: SESSION_LIST_ITEM_HEIGHT,
+                      paddingLeft: inset ? 32 + inset : undefined,
                       ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT),
                     }}
                   >
@@ -2555,13 +2586,13 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                   type="button"
                   className={`workspace-show-more-button${projectDrag.view ? " project-drag-row" : ""}`}
                   onClick={() => setWorkspaceSessionLimits((current) => ({ ...current, [row.limitKey]: WORKSPACE_SESSION_PREVIEW_LIMIT }))}
-                  style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, insetInlineStart: inset, insetInlineEnd: 0, height: SESSION_LIST_ITEM_HEIGHT, ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}
+                  style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, left: 0, right: 0, width: "100%", height: SESSION_LIST_ITEM_HEIGHT, paddingLeft: inset ? 32 + inset : undefined, ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}
                 >{t("sidebar.showLessSessions")}</button>;
               }
               return (
                 <div key={row.family.root.id} className={projectDrag.view ? "project-drag-row" : undefined}
-                  style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, insetInlineStart: inset, insetInlineEnd: 0, ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}>
-                  {renderSessionFamily(row.family)}
+                  style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, left: 0, right: 0, ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}>
+                  {renderSessionFamily(row.family, false, undefined, inset)}
                 </div>
               );
             })}
@@ -2606,8 +2637,9 @@ const RENAME_INPUT_STYLE: CSSProperties = {
 };
 
 /** A project header turned into the session row's rename field: Enter or blur saves, Escape cancels. */
-function ProjectNameInput({ open, initial, onCommit, onCancel }: {
+function ProjectNameInput({ open, indent = 0, initial, onCommit, onCancel }: {
   open: boolean;
+  indent?: number;
   initial: string;
   onCommit: (value: string) => void;
   onCancel: () => void;
@@ -2627,7 +2659,7 @@ function ProjectNameInput({ open, initial, onCommit, onCancel }: {
   return (
     // The row's drag gesture and its context menu must not start from the field.
     <div onPointerDown={(event) => event.stopPropagation()} onContextMenu={(event) => event.stopPropagation()}
-      style={{ display: "flex", alignItems: "center", gap: 4, flex: "1 1 auto", minWidth: 0, height: "100%", padding: "0 4px 0 2px" }}>
+      style={{ display: "flex", alignItems: "center", gap: 4, flex: "1 1 auto", minWidth: 0, height: "100%", padding: `0 4px 0 ${5 + indent}px` }}>
       <ProjectFolderIcon open={open} />
       <input
         ref={inputRef}
@@ -2653,6 +2685,7 @@ export function SessionActivitySummary({ activity, showStatus = true }: { activi
   const { t } = useI18n();
   if (!activity) return null;
   const status = showStatus ? sessionStatus({ awaiting: activity.awaiting > 0, error: activity.error > 0, unread: activity.unread > 0, running: activity.running > 0 }) : null;
+  if (!status && activity.keepalive <= 0 && !activity.routines?.length) return null;
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: 6, marginLeft: 4, fontFamily: "var(--font-ui)" }}>
       {status && <SessionStatusDot status={status} />}
@@ -2972,7 +3005,7 @@ export function SessionItem({
         /* ── Normal view ── */
         <>
           {selection && (
-            <span className="session-selection-checkbox" title={selection.disabled ? t(isRunning ? "sidebar.runningNotSelectable" : "sidebar.sessionNotSelectable") : undefined}>
+            <span className="session-selection-checkbox" style={{ left: indent - 9 }} title={selection.disabled ? t(isRunning ? "sidebar.runningNotSelectable" : "sidebar.sessionNotSelectable") : undefined}>
               <input type="checkbox" className="sidebar-session-checkbox" checked={selection.checked} disabled={selection.disabled}
                 aria-label={t("sidebar.selectSession", { title })}
                 onChange={() => {}}

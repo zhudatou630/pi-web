@@ -23,7 +23,7 @@ export async function checkSidebarFolderGroups(browser, base, agentDir, writeTas
     const group = (tab, expanded) => tab.locator(".sidebar-folder-group").and(tab.getByRole("button", { name: "batch-a", expanded }));
     const manage = async (tab) => {
       await tab.getByRole("button", { name: "Group and filter" }).click();
-      await tab.getByRole("menuitem", { name: "Folder groups" }).click();
+      await tab.getByRole("menuitem", { name: "Folder groups…" }).click();
     };
     await project(peer, taskA).waitFor();
     await manage(page);

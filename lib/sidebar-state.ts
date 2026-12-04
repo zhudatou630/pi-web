@@ -5,7 +5,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import lockfile from "proper-lockfile";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { applyProjectOrderUpdate, applyProjectPin, isProjectKey, isProjectNames, isProjectOrderUpdate, projectDisplayName, projectNamesFit, projectOrderFits, type ProjectOrderUpdate } from "./project-groups";
-import { folderGroupPathKey, isSidebarFolderGroups, MAX_SIDEBAR_FOLDER_GROUPS } from "./sidebar-folder-group-path";
+import { folderGroupPathKey, isSidebarFolderGroups, MAX_SIDEBAR_FOLDER_GROUPS, normalizeFolderGroupRoot } from "./sidebar-folder-group-path";
 import type { SidebarFolderGroup } from "./sidebar-folder-groups";
 
 export interface SidebarState {
@@ -158,8 +158,9 @@ export async function updateProjectPinned(projectKey: string, pinned: boolean, p
 
 /** Change one rule under the existing sidebar state lock without overwriting concurrent edits. */
 export async function updateSidebarFolderGroup(root: string, enabled: boolean, path = getSidebarStatePath()) {
-  const key = folderGroupPathKey(root);
-  if (!key || typeof enabled !== "boolean") throw new Error("Invalid folder group update");
+  const cleanRoot = normalizeFolderGroupRoot(root);
+  const key = cleanRoot ? folderGroupPathKey(cleanRoot) : undefined;
+  if (!cleanRoot || !key || typeof enabled !== "boolean") throw new Error("Invalid folder group update");
   let full = false;
   const { changed } = await mutateSidebarState((state) => {
     const groups = state.sidebarFolderGroups ?? [];
@@ -169,7 +170,7 @@ export async function updateSidebarFolderGroup(root: string, enabled: boolean, p
       full = true;
       return false;
     }
-    state.sidebarFolderGroups = enabled ? [...groups, { root, key }] : groups.filter((group) => group.key !== key);
+    state.sidebarFolderGroups = enabled ? [...groups, { root: cleanRoot, key }] : groups.filter((group) => group.key !== key);
     return true;
   }, path);
   return { changed, full };
