@@ -1,5 +1,6 @@
 "use client";
 
+import type { Translate } from "@/lib/i18n/types";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { isImeComposing } from "@/lib/ime";
 import { Select } from "./Select";
@@ -459,7 +460,7 @@ function ModelPicker({
 }: {
   value: string;
   onChange: (value: string) => void;
-  t: (key: string) => string;
+  t: Translate;
 }) {
   const known = IMAGE_CUSTOM_MODEL_PRESETS.some((item) => item.model === value);
   const [manual, setManual] = useState(!known);

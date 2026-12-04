@@ -1,12 +1,13 @@
 "use client";
 
+import type { MessageKey, Translate } from "@/lib/i18n/types";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
 import type { McpCheckResponse, McpConfigValue, McpServerView, McpSettingsResponse, ProjectFeatureState } from "@/lib/api-types";
 import { formatRelativeTime } from "@/lib/i18n/format";
 import { parseMcpDraft } from "@/lib/mcp-draft";
-import { mcpLogRecords, mcpNeedsCodemode, toolExposureOf } from "@/lib/mcp-view";
+import { mcpBuiltinLabel, mcpLogRecords, mcpNeedsCodemode, toolExposureOf } from "@/lib/mcp-view";
 import { getJson, peekJson, settingsUrls } from "@/lib/settings-cache";
 import { SettingsScopeRow } from "./SettingsScope";
 import { ProjectOverrideTag } from "./ProjectOverride";
@@ -17,13 +18,18 @@ import {
   SettingsGroup, SettingsLinkRow, SettingsLoading, SettingsProperties, SettingsProperty, SettingsRow, SettingsSegmented,
 } from "./SettingsUi";
 
-const EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
+const EXPOSURE_KEYS: ReadonlyMap<string, MessageKey> = new Map([
+  ["codemode", "mcp.exposure.codemode"],
+  ["deferred", "mcp.exposure.deferred"],
+  ["direct", "mcp.exposure.direct"],
+  ["hidden", "mcp.exposure.hidden"],
+]);
 
 type Scope = McpServerView["scope"];
 type Draft = { name: string; scope: Scope; json: string; notes?: string[]; previous?: { name: string; scope: Scope } };
 type CheckReport = McpCheckResponse["servers"][number];
 type View = { kind: "list" } | { kind: "detail"; key: string } | { kind: "add" } | { kind: "edit"; back: View };
-type Translate = ReturnType<typeof useI18n>["t"];
+
 /** `codemode` in pi's `defaultTools` (/api/tools/codemode). */
 type CodemodeDefault = { enabled: boolean; project?: ProjectFeatureState };
 
@@ -319,12 +325,12 @@ export function McpConfig({ cwd = null, sessionId = null, onReloaded, onChanged 
         <SettingsGroup title={t("mcp.builtins")}>
           {settings.builtins.map((builtin) => (
             <Fragment key={builtin.name}>
-              <SettingsRow label={t(`mcp.builtin.${builtin.name}`)}>
+              <SettingsRow label={mcpBuiltinLabel(builtin.name, t)}>
                 <ProjectOverrideTag value={builtin.enabled === builtin.globalEnabled ? "inherit" : builtin.enabled ? "load" : "unload"} />
                 <ConfigSwitch
                   checked={builtin.globalEnabled}
                   disabled={saving}
-                  label={t(`mcp.builtin.${builtin.name}`)}
+                  label={mcpBuiltinLabel(builtin.name, t)}
                   onChange={(enabled) => void run(async () => {
                     await request("PATCH", { builtin: builtin.name, enabled });
                   })}
@@ -413,7 +419,7 @@ function McpServerDetail({ server, settings, cwd, report, testing, saving, needs
   const canOverride = server.scope === "global" && !server.overridden && settings.project?.trusted === true;
   const state = server.overridden ? { text: t("mcp.overridden") } : stateText(server, report, t) ?? { text: t("mcp.state.untested") };
   const valueLines = (values: McpConfigValue[]) => values.map((value) => <div key={value.name}>{describeValue(value, t)}</div>);
-  const exposureOptions = EXPOSURES.map((value) => ({ value, label: t(`mcp.exposure.${value}`) }));
+  const exposureOptions = Array.from(EXPOSURE_KEYS, ([value, key]) => ({ value, label: t(key) }));
   // Rules no listed tool name matches exactly: patterns, or tools the server no longer offers.
   const otherRules = Object.entries(server.toolExposure).filter(([rule]) => !report?.tools.some((tool) => tool.name === rule));
   const log = settings.logTail ? mcpLogRecords(settings.logTail, server.name) : "";
@@ -483,6 +489,7 @@ function McpServerDetail({ server, settings, cwd, report, testing, saving, needs
           const exact = Object.hasOwn(server.toolExposure, tool.name) ? server.toolExposure[tool.name]! : "";
           const others = Object.fromEntries(Object.entries(server.toolExposure).filter(([rule]) => rule !== tool.name));
           const inherited = toolExposureOf(others, server.exposure, tool.name);
+          const inheritedKey = EXPOSURE_KEYS.get(inherited);
           return (
             <SettingsRow
               key={tool.name}
@@ -502,7 +509,7 @@ function McpServerDetail({ server, settings, cwd, report, testing, saving, needs
                 value={exact}
                 disabled={saving || server.overridden}
                 onChange={(exposure) => onPatch({ ...toolTarget, toolExposure: { [tool.name]: exposure || null } })}
-                options={[{ value: "", label: t("mcp.toolDefault", { exposure: t(`mcp.exposure.${inherited}`) }) }, ...exposureOptions]}
+                options={[{ value: "", label: t("mcp.toolDefault", { exposure: inheritedKey ? t(inheritedKey) : inherited }) }, ...exposureOptions]}
               />
             </SettingsRow>
           );

@@ -2,6 +2,7 @@
 
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, Fragment } from "react";
 import { isImeComposing } from "@/lib/ime";
+import { errorMessage } from "@/lib/errors";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { deleteRefusalText, SessionSidebar } from "./SessionSidebar";
@@ -31,6 +32,7 @@ import {
 import type { ChatScrollPosition } from "@/lib/chat-scroll-position";
 import type { ContextBreakdown } from "@/lib/context-breakdown";
 import { FileViewer, type FileReveal, type FileSelectionAttachment } from "./FileViewer";
+import { DirectoryPicker } from "./DirectoryPicker";
 import { TabBar, type Tab } from "./TabBar";
 import { FILE_TABS_KEY, fileTabChanges, getAdjacentTabId, mergeFileViewerStates, movePanelTab, openFileTab, orderPanelTabs, PANEL_TAB_ORDER_KEY, pinFileTab, replacePanelTabId, restoreFileTabs, restorePanelTabOrder, serializeFileTabs, saveFileViewerState } from "./file-tab-state";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
@@ -75,6 +77,7 @@ const TerminalPanel = dynamic(() => import("./TerminalPanel").then((module) => m
 import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
+import { dropFileDrafts, endFileDraft, getFileDraft, isFileDraftDirty, moveFileDrafts } from "@/lib/file-drafts";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useTheme } from "@/hooks/useTheme";
 import { useViewportHeight } from "@/hooks/useViewportHeight";
@@ -107,7 +110,9 @@ function pathForChatMention(path: string, sourceCwd?: string, targetCwd?: string
   if (source === target || path.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(path)) return path;
   return joinFilePath(sourceCwd, path);
 }
-import { getInitialNavigation } from "@/lib/initial-navigation";
+import { getInitialNavigation, withoutCwdParameter } from "@/lib/initial-navigation";
+import { missingCwdFromBody } from "@/lib/missing-cwd";
+import type { MessageKey } from "@/lib/i18n/types";
 import { clearDraft, discardSessionDraft, getDraft, rekeyDraft } from "@/lib/draft-store";
 import { workspaceKeyOf } from "@/lib/workspace-key";
 import { shouldAdoptSessionCwd } from "@/lib/explorer-cwd";
@@ -199,6 +204,12 @@ const subscribePanelOverlay = (onChange: () => void) => {
 const getPanelOverlay = () => window.matchMedia(PANEL_OVERLAY_QUERY).matches;
 const getServerPanelOverlay = () => false;
 
+const PANEL_VIEW_KEYS: Record<PanelView, MessageKey> = {
+  changes: "panel.changes",
+  files: "panel.files",
+  notes: "panel.notes",
+};
+
 const AGENT_PANEL_WIDTH = 420;
 // Built-in and mirrored tools that never change a file; any other tool may (#1144).
 const READ_ONLY_TOOL_NAMES = new Set([...PRESET_READ_ONLY, "agy_read", "agy_todo"]);
@@ -225,10 +236,18 @@ function parkedNewSessionDraftKey(cwd: string): string {
   return `parked-new:${cwd}`;
 }
 
+function forgetRequestedCwd(router: ReturnType<typeof useRouter>): void {
+  const search = window.location.search.replace(/^\?/, "");
+  const next = withoutCwdParameter(search);
+  if (next !== search) router.replace(`${window.location.pathname}${next ? `?${next}` : ""}`, { scroll: false });
+}
+
 export function AppShell() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [initialNavigation] = useState(() => getInitialNavigation(searchParams));
+  const [requestedCwdDismissed, setRequestedCwdDismissed] = useState(false);
+  const openRecoveryComposerRef = useRef(false);
   const { locale, t: translate } = useI18n();
   const confirm = useConfirm();
   const isMobile = useIsMobile();
@@ -365,6 +384,9 @@ export function AppShell() {
     () => initialNavigation.requestedCwd ? "validating" : "idle",
   );
   const [initialCwdError, setInitialCwdError] = useState<string | null>(null);
+  const [recoveryPickerOpen, setRecoveryPickerOpen] = useState(false);
+  const [recoveryPickerBusy, setRecoveryPickerBusy] = useState(false);
+  const [recoveryPickerError, setRecoveryPickerError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   // A worktree created or removed on the new-session page: the sidebar reloads its worktree list.
   const bumpSidebarRefresh = useCallback(() => setRefreshKey((key) => key + 1), []);
@@ -1324,12 +1346,13 @@ export function AppShell() {
 
   useEffect(() => {
     const requestedCwd = initialNavigation.requestedCwd;
-    if (!requestedCwd) return;
+    if (!requestedCwd || requestedCwdDismissed) return;
 
     const controller = new AbortController();
     setInitialCwdStatus("validating");
     setInitialCwdError(null);
 
+    let missing = false;
     void fetch("/api/cwd/validate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1339,6 +1362,7 @@ export function AppShell() {
       .then(async (response) => {
         const data = await response.json().catch(() => ({})) as { cwd?: string; error?: string };
         if (!response.ok || !data.cwd) {
+          missing = missingCwdFromBody(data) !== null;
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
 
@@ -1353,12 +1377,13 @@ export function AppShell() {
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
+        if (missing) forgetRequestedCwd(router);
         setInitialCwdError(error instanceof Error ? error.message : String(error));
         setInitialCwdStatus("error");
       });
 
     return () => controller.abort();
-  }, [initialNavigation]);
+  }, [initialNavigation.requestedCwd, requestedCwdDismissed, router]);
 
   // The file panel and sidebar follow the shown session or draft, whichever path showed it (tab
   // switch, sidebar click, open in new tab, routine/subagent link); browsing another project in the
@@ -1396,6 +1421,17 @@ export function AppShell() {
     const currentProject = activeProjectKeyRef.current
       ?? (selectedSession ? workspaceKeyOf(selectedSession) : null);
     activeProjectKeyRef.current = newProject;
+
+    if (openRecoveryComposerRef.current) {
+      openRecoveryComposerRef.current = false;
+      const draftId = crypto.randomUUID?.() ?? `recovery-${Date.now()}`;
+      const draftKey = `new:${draftId}:${cwd}`;
+      setNewSessionDraftId(draftId);
+      setNewSessionCwd(cwd);
+      setChatTabs((tabs) => openDraftInTabs(tabs, cwd, draftKey, translate("i18n.newSession")).tabs);
+      setActiveChatTabId(`draft:${draftKey}`);
+      return;
+    }
 
     // Keep the project identity in sync during the initial URL restore without
     // remounting the just-created or restored chat.
@@ -1445,7 +1481,7 @@ export function AppShell() {
     setSystemInfoLoading(false);
     setActiveTopPanel(null);
     router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false });
-  }, [activeCwd, newSessionCwd, router, selectedSession]);
+  }, [activeCwd, newSessionCwd, router, selectedSession, translate]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number, pinned = false, inPlace = false) => {
     setMainView("chat");
@@ -2395,19 +2431,23 @@ export function AppShell() {
     // Resolved now, not inside the queued updater, which may run after a later cwd change.
     const cwd = options?.cwd ?? activeCwdRef.current ?? undefined;
     const currentTabs = filePersistenceRef.current.tabs;
+    const isReplaceablePreview = (tab: Tab) => Boolean(tab.preview && (!tab.filePath || !getFileDraft(tab.filePath)));
     const replacedPreviewId = options?.preview && !currentTabs.some((tab) => tab.id === tabId)
-      ? currentTabs.find((tab) => tab.preview)?.id : undefined;
+      ? currentTabs.find(isReplaceablePreview)?.id : undefined;
     if (replacedPreviewId) setPanelTabOrder((order) => replacePanelTabId(order, replacedPreviewId, tabId));
-    setFileTabs((prev) => openFileTab(prev, {
-      fileName,
-      filePath,
-      cwd,
-      modeHint,
-      sourceSessionId,
-      preview: options?.preview,
-      ...(options?.page !== undefined ? { page: options.page } : {}),
-      tabId,
-    }));
+    setFileTabs((prev) => openFileTab(
+      prev.map((tab) => tab.preview && tab.filePath && getFileDraft(tab.filePath) ? { ...tab, preview: false } : tab),
+      {
+        fileName,
+        filePath,
+        cwd,
+        modeHint,
+        sourceSessionId,
+        preview: options?.preview,
+        ...(options?.page !== undefined ? { page: options.page } : {}),
+        tabId,
+      },
+    ));
     setActiveFileTabId(tabId);
     openRightPanelAfterRender();
     // On mobile the file panel is full-screen; close the drawer so it shows.
@@ -2464,11 +2504,34 @@ export function AppShell() {
     setActiveFileTabId((current) => current !== tab.id ? current : replacement?.id ?? adjacentTabId);
   };
 
-  const handleCloseFileTab = useCallback((tabId: string) => {
+  const discardClosingFileDrafts = useCallback(async (closing: Set<string>) => {
+    const drafts = filePersistenceRef.current.tabs.flatMap((tab) => {
+      if (!closing.has(tab.id) || !tab.filePath) return [];
+      const draft = getFileDraft(tab.filePath);
+      return [{ filePath: tab.filePath, revision: draft?.revision, text: draft?.text, dirty: isFileDraftDirty(draft) }];
+    });
+    const dirty = drafts.filter((draft) => draft.dirty);
+    if (dirty.length) {
+      const message = dirty.length === 1
+        ? translate("files.discardEdit", { file: getFileName(dirty[0].filePath) })
+        : translate("files.discardEdits");
+      if (!(await confirm(message, { danger: true, confirmLabel: translate("files.discardChanges") }))) return false;
+      // A newer unsaved edit was not part of this confirmation.
+      if (drafts.some(({ filePath, revision, text }) => {
+        const draft = getFileDraft(filePath);
+        return isFileDraftDirty(draft) && (draft?.revision !== revision || draft?.text !== text);
+      })) return false;
+    }
+    for (const { filePath } of drafts) endFileDraft(filePath);
+    return true;
+  }, [confirm, translate]);
+
+  const handleCloseFileTab = useCallback(async (tabId: string) => {
     if (terminalTabs.some((tab) => tab.id === tabId)) {
       setTerminalTabs((tabs) => tabs.map((tab) => tab.id === tabId && !tab.closing ? { ...tab, closing: "close" } : tab));
       return;
     }
+    if (!(await discardClosingFileDrafts(new Set([tabId])))) return;
     const adjacentTabId = getAdjacentTabId(panelTabs, tabId);
     if (tabId === BROWSER_TAB_ID) setBrowserPage(null);
     // The last closed tab leaves the panel open on its fixed view (adjacentTabId null).
@@ -2477,18 +2540,21 @@ export function AppShell() {
       if (cur !== tabId) return cur;
       return adjacentTabId;
     });
-  }, [panelTabs, terminalTabs]);
+  }, [discardClosingFileDrafts, panelTabs, terminalTabs]);
 
   // `keepId` stays open, so the panel never empties here. Terminals close through their own flow.
-  const handleCloseFileTabs = useCallback((tabIds: string[], keepId: string) => {
+  const handleCloseFileTabs = useCallback(async (tabIds: string[], keepId: string) => {
     const closing = new Set(tabIds);
+    if (!(await discardClosingFileDrafts(closing))) return;
     setTerminalTabs((tabs) => tabs.map((tab) => closing.has(tab.id) && !tab.closing ? { ...tab, closing: "close" } : tab));
     setFileTabs((tabs) => tabs.filter((tab) => !closing.has(tab.id)));
     if (closing.has(BROWSER_TAB_ID)) setBrowserPage(null);
     setActiveFileTabId((current) => current && closing.has(current) ? keepId : current);
-  }, []);
+  }, [discardClosingFileDrafts]);
 
   const handleFileMutation = useCallback((from: string, to?: string) => {
+    if (to !== undefined) moveFileDrafts(from, to);
+    else dropFileDrafts(from);
     const tabs = mergeFileViewerStates(filePersistenceRef.current.tabs, latestFileViewerStatesRef.current);
     const changes = fileTabChanges(tabs, from, to);
     if (!changes.size) return;
@@ -3136,7 +3202,7 @@ export function AppShell() {
         forking={sessionForking}
         onNewSession={handleNewSession}
         initialSessionId={initialSessionId}
-        skipInitialProjectSelection={initialNavigation.requestedCwd !== null}
+        skipInitialProjectSelection={!requestedCwdDismissed && initialNavigation.requestedCwd !== null}
         refreshKey={refreshKey}
         onSessionDeleted={handleSessionDeleted}
         selectedCwd={panelCwd}
@@ -3786,7 +3852,7 @@ export function AppShell() {
                     };
                     const totalActiveMs = sessionStats.totalActiveMs ?? 0;
 
-                    const copyTitleKey: Record<SessionCopyField, string> = {
+                    const copyTitleKey: Record<SessionCopyField, MessageKey> = {
                       file: "session.copyFile",
                       id: "session.copyId",
                       projectDir: "session.copyProjectDir",
@@ -4231,6 +4297,38 @@ export function AppShell() {
                 {initialNavigation.requestedCwd}
               </div>
               <div style={{ maxWidth: 720, fontSize: 12 }}>{initialCwdError}</div>
+              <button
+                type="button"
+                onClick={() => {
+                  forgetRequestedCwd(router);
+                  if (activeCwd) {
+                    setRequestedCwdDismissed(true);
+                    setInitialCwdError(null);
+                    setInitialCwdStatus("idle");
+                    handleNewSession(`recovery-${Date.now()}`, activeCwd);
+                    return;
+                  }
+                  if (sessionCatalog.length === 0 && projectPaths.length === 0) {
+                    setRecoveryPickerError(null);
+                    setRecoveryPickerOpen(true);
+                    return;
+                  }
+                  openRecoveryComposerRef.current = true;
+                  setRequestedCwdDismissed(true);
+                  setInitialCwdError(null);
+                  setInitialCwdStatus("idle");
+                }}
+                style={{
+                  padding: "6px 12px",
+                  border: "1px solid var(--border)",
+                  borderRadius: "var(--ui-radius-md)",
+                  background: "transparent",
+                  color: "var(--text)",
+                  cursor: "pointer",
+                }}
+              >
+                {translate("workspace.startNewSession")}
+              </button>
             </div>
           ) : null}
           </div>
@@ -4326,7 +4424,7 @@ export function AppShell() {
                   (event.currentTarget.parentElement?.children[nextIndex] as HTMLElement | undefined)?.focus();
                 }}
               >
-                {translate(`panel.${view}`)}
+                {translate(PANEL_VIEW_KEYS[view])}
               </button>
             ))}
           </div>
@@ -4420,6 +4518,7 @@ export function AppShell() {
                   onRevealed={() => setFileReveal(null)}
                   onAtMention={handleAtMention}
                   onOpenFile={handleActiveFileOpen}
+                  onStartEditing={() => setFileTabs((tabs) => pinFileTab(tabs, tab.id))}
                 />
               </div>
             );
@@ -4552,6 +4651,44 @@ export function AppShell() {
           if (!projectTrustBusy) setProjectTrustDialogOpen(false);
         }}
         onConfirm={() => void handleTrustProject()}
+      />
+    )}
+    {recoveryPickerOpen && (
+      <DirectoryPicker
+        busy={recoveryPickerBusy}
+        error={recoveryPickerError}
+        onCancel={() => {
+          if (!recoveryPickerBusy) {
+            setRecoveryPickerOpen(false);
+            setRecoveryPickerError(null);
+          }
+        }}
+        onSelect={async (pickedPath) => {
+          setRecoveryPickerBusy(true);
+          setRecoveryPickerError(null);
+          try {
+            const response = await fetch("/api/cwd/validate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ cwd: pickedPath }),
+            });
+            const data = await response.json().catch(() => ({})) as { cwd?: string; error?: string };
+            if (!response.ok || !data.cwd) {
+              setRecoveryPickerError(data.error ?? `HTTP ${response.status}`);
+              return;
+            }
+            setRecoveryPickerOpen(false);
+            setRequestedCwdDismissed(true);
+            setInitialCwdError(null);
+            setInitialCwdStatus("idle");
+            setActiveCwd(data.cwd);
+            handleNewSession(`recovery-${Date.now()}`, data.cwd);
+          } catch (error) {
+            setRecoveryPickerError(errorMessage(error));
+          } finally {
+            setRecoveryPickerBusy(false);
+          }
+        }}
       />
     )}
     </>

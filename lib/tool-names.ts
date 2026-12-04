@@ -6,7 +6,7 @@
  * accepts the common decorated forms.
  */
 
-import type { TranslationParams } from "./i18n/types";
+import type { Translate } from "./i18n/types";
 import type { ToolResultMessage } from "./types";
 
 export function isWriteToolName(toolName: string): boolean {
@@ -108,7 +108,7 @@ export function agyDelegationLabel(
   toolName: string,
   title: unknown,
   result: ToolOutcome | undefined,
-  t: (key: string, params?: TranslationParams) => string,
+  t: Translate,
 ): string | null {
   if (toolName !== "agy_tool") return null;
   // Before the result arrives, the mirror call identifies delegation by its title.

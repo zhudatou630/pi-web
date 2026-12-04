@@ -1,5 +1,6 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { FitAddon } from "@xterm/addon-fit";
@@ -17,6 +18,15 @@ import type { TerminalEvent } from "@/lib/terminal-manager";
 import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } from "./TerminalExtraKeys";
 import type { TerminalTab } from "./terminal-tab-state";
 import { isTerminalLight, setTerminalLight, subscribeTerminalTheme, TERMINAL_THEMES } from "./terminal-theme";
+
+type TerminalStatus = "connecting" | "ready" | "exited" | "error";
+
+const STATUS_KEYS: Record<TerminalStatus, MessageKey> = {
+  connecting: "terminal.connecting",
+  ready: "terminal.ready",
+  exited: "terminal.exited",
+  error: "terminal.error",
+};
 
 interface Props {
   tab: TerminalTab;
@@ -72,7 +82,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onRestart, onClosed, o
   const writerRef = useRef<ReturnType<typeof createTerminalWriter> | null>(null);
   const callbacksRef = useRef({ onClosed, onCloseError });
   callbacksRef.current = { onClosed, onCloseError };
-  const [status, setStatus] = useState<"connecting" | "ready" | "exited" | "error">("connecting");
+  const [status, setStatus] = useState<TerminalStatus>("connecting");
   const [error, setError] = useState<string | null>(null);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [reconnectKey, setReconnectKey] = useState(0);
@@ -290,7 +300,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onRestart, onClosed, o
       {actionsSlot && createPortal(
         <>
           {status !== "ready" && (
-            <span className="terminal-header-status" role="img" title={t(`terminal.${status}`)} aria-label={t(`terminal.${status}`)}>
+            <span className="terminal-header-status" role="img" title={t(STATUS_KEYS[status])} aria-label={t(STATUS_KEYS[status])}>
               <span className={`terminal-status-dot is-${status}`} />
             </span>
           )}

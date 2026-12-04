@@ -1,4 +1,4 @@
-import type { Locale, TranslationParams } from "./types";
+import type { Locale, Translate, TranslationParams } from "./types";
 
 type MessagesByLocale = Record<string, Record<string, string>>;
 
@@ -76,7 +76,7 @@ export function formatRelativeTime(date: Date | string, locale: Locale, now = ne
  * @param seconds Whole elapsed seconds
  * @param t Translator providing chat.decodeSeconds / decodeMinutes / decodeHours
  */
-export function formatDuration(seconds: number, t: (key: string, params?: TranslationParams) => string): string {
+export function formatDuration(seconds: number, t: Translate): string {
   if (seconds < 60) return t("chat.decodeSeconds", { seconds });
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return t("chat.decodeMinutes", { minutes, seconds: seconds % 60 });

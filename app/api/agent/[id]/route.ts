@@ -1,5 +1,6 @@
 import { EXTENSION_REPORTED_CODE } from "@/lib/agent-client";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
+import { errorCode, errorMessage, httpErrorStatus, refusal } from "@/lib/errors";
 import { NextResponse } from "next/server";
 import { getSessionEntries, resolveSessionPath } from "@/lib/session-reader";
 import { readCacheKeepalive } from "@/lib/cache-keepalive";
@@ -15,14 +16,15 @@ export async function POST(
   let promptAccepted = false;
 
   try {
-    const body = await req.json() as { type: string; [key: string]: unknown };
+    const body = await req.json().catch(() => { throw refusal("Request body must be JSON", 400); }) as { type: string; [key: string]: unknown };
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw refusal("Request body must be a JSON object", 400);
     commandType = typeof body.type === "string" ? body.type : undefined;
     const requestedToolNames = body.toolNames;
     if (
       requestedToolNames !== undefined
       && (!Array.isArray(requestedToolNames) || requestedToolNames.some((name) => typeof name !== "string"))
     ) {
-      throw new Error("toolNames must be an array of strings");
+      throw refusal("toolNames must be an array of strings", 400);
     }
     const toolNames = requestedToolNames as string[] | undefined;
     if (isSubagentQueued(id) && body.type === "abort") {
@@ -30,7 +32,7 @@ export async function POST(
       return NextResponse.json({ success: true, data: null });
     }
     if (isSubagentQueued(id)) {
-      return NextResponse.json({ error: "Subagent is queued" }, { status: 409 });
+      throw refusal("Subagent is queued", 409);
     }
 
     if (body.type === "prompt" || body.type === "abort") {
@@ -98,15 +100,15 @@ export async function POST(
 
     return NextResponse.json({ success: true, data: result });
   } catch (error) {
+    const code = errorCode(error);
     return NextResponse.json({
-      error: error instanceof Error ? error.message : String(error),
+      error: errorMessage(error),
       ...missingCwdFromBody(error),
-      ...([EXTENSION_REPORTED_CODE, "bash_busy"].includes((error as { code?: string } | null)?.code ?? "")
-        ? { code: (error as { code: string }).code } : {}),
+      ...(code === EXTENSION_REPORTED_CODE || code === "bash_busy" ? { code } : {}),
       ...(commandType === "prompt" && !promptAccepted
         ? { code: "prompt_rejected", accepted: false }
         : {}),
-    }, { status: (error as { status?: unknown })?.status === 404 ? 404 : 500 });
+    }, { status: httpErrorStatus(error) });
   }
 }
 
@@ -130,6 +132,6 @@ export async function GET(
     if (new URL(req.url).searchParams.get("systemPrompt") === "0") delete state.systemPrompt;
     return NextResponse.json({ running: true, state });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return NextResponse.json({ error: errorMessage(error) }, { status: httpErrorStatus(error) });
   }
 }

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { existsSync } from "fs";
 import { addWorktree, findCurrentWorktreePath, listWorktrees, removeWorktree, resolveProject } from "@/lib/worktree";
-import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
+import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed, isMissingFilePathAllowed } from "@/lib/file-access";
 import { projectIdentityKey } from "@/lib/project-identity";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { seedWorktreeOverrides } from "@/lib/project-override-sync";
@@ -16,12 +16,23 @@ async function checkCwdAllowed(cwd: string): Promise<NextResponse | null> {
   return null;
 }
 
+async function isRemovedFrom(repoRoot: string, cwd: string): Promise<boolean> {
+  try {
+    return findCurrentWorktreePath(await listWorktrees(repoRoot), cwd) === null;
+  } catch {
+    return false;
+  }
+}
+
 // GET /api/worktrees?cwd=  →  { projectRoot, projectKey, isGit, isTopLevel, currentWorktreePath, worktrees }
 export async function GET(req: Request) {
   try {
     const cwd = new URL(req.url).searchParams.get("cwd");
     if (!cwd) {
       return NextResponse.json({ error: "cwd is required" }, { status: 400 });
+    }
+    if (!existsSync(cwd) && isMissingFilePathAllowed(cwd, await getAllowedFileRoots())) {
+      return NextResponse.json({ error: `Directory does not exist: ${cwd}`, reason: "cwd-missing", cwd }, { status: 400 });
     }
     const denied = await checkCwdAllowed(cwd);
     if (denied) return denied;
@@ -30,13 +41,13 @@ export async function GET(req: Request) {
     let worktrees: Awaited<ReturnType<typeof listWorktrees>> = [];
     let currentWorktreePath: string | null = null;
     let isGit = true;
+    let removedWorktree = false;
     try {
-      // For a removed-worktree cwd (session of a deleted worktree), fall back
-      // to the inferred project root so the switcher still shows the project.
-      worktrees = await listWorktrees(existsSync(cwd) ? cwd : project.projectRoot);
+      worktrees = await listWorktrees(cwd);
       currentWorktreePath = findCurrentWorktreePath(worktrees, cwd);
     } catch {
       isGit = false;
+      removedWorktree = project.isWorktree && await isRemovedFrom(project.projectRoot, cwd);
     }
     // Every listed path is a git-verified worktree of this project; allow the
     // file explorer to browse them even before they have any session (the
@@ -46,6 +57,7 @@ export async function GET(req: Request) {
       projectRoot: project.projectRoot,
       projectKey: projectIdentityKey(project.projectRoot),
       isGit,
+      ...(removedWorktree ? { removedWorktree: true } : {}),
       isTopLevel: project.isTopLevel,
       currentWorktreePath,
       worktrees,

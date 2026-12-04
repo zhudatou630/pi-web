@@ -1,5 +1,6 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
 import { useMemo } from "react";
 import { unnamedSideChatNumbers } from "@/lib/session-family";
 import { useI18n } from "@/hooks/useI18n";
@@ -9,6 +10,16 @@ import { LivePulseBeacon } from "./LivePulseBeacon";
 import { SubagentIcon } from "./SubagentIcon";
 import { MenuCheck } from "./MenuCheck";
 import { iconStroke } from "./iconStroke";
+
+const STATUS_KEYS: Record<SubagentSessionStatus, MessageKey> = {
+  starting: "agentSwitcher.status.starting",
+  running: "agentSwitcher.status.running",
+  queued: "agentSwitcher.status.queued",
+  completed: "agentSwitcher.status.completed",
+  failed: "agentSwitcher.status.failed",
+  aborted: "agentSwitcher.status.aborted",
+  interrupted: "agentSwitcher.status.interrupted",
+};
 
 interface Props {
   rootSession: SessionInfo;
@@ -162,7 +173,7 @@ function AgentRow({
         {status !== "completed" && (
           <span style={{ display: "flex", alignItems: "center", gap: 6, color: statusColor(status) }}>
             <StatusIcon status={status} />
-            <span>{t(`agentSwitcher.status.${status}`)}</span>
+            <span>{t(STATUS_KEYS[status])}</span>
           </span>
         )}
         {/* With side chats the check moves to the row's trailing slot, shared with Delete. */}

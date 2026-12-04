@@ -4682,6 +4682,61 @@ html.dark ::highlight(file-find-current) {
   color: var(--text-dim);
 }
 
+.file-editor-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg);
+}
+
+.file-text-editor {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  padding: 8px 12px;
+  resize: none;
+  border: 0;
+  border-radius: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: calc(13px + var(--chat-font-size-offset, 0px)) / 1.6 var(--font-mono);
+  tab-size: 4;
+}
+
+.file-text-editor:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.file-editor-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--warning);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.file-editor-save[data-dirty="true"]:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.file-editor-edit[aria-disabled="true"],
+.file-editor-edit[aria-disabled="true"]:hover,
+.file-editor-save:disabled {
+  background: transparent;
+  color: var(--text-dim);
+  cursor: not-allowed;
+}
+
 .file-viewer-mode-button:focus-visible,
 .file-viewer-icon-button:focus-visible {
   outline: 2px solid var(--accent);

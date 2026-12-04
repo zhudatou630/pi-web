@@ -1,5 +1,6 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
 import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo, useId, type CSSProperties, type ReactNode } from "react";
 import { parseStreamingJson } from "@earendil-works/pi-ai";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
@@ -65,6 +66,12 @@ import type {
   NestedToolCalls,
 } from "@/lib/types";
 import { CopyGlyph } from "./CopyGlyph";
+
+const PLAN_STATUS_KEYS: Record<Exclude<AgyTodoPlan["steps"][number]["status"], "unknown">, MessageKey> = {
+  completed: "chat.planStatus.completed",
+  inProgress: "chat.planStatus.inProgress",
+  pending: "chat.planStatus.pending",
+};
 
 const MAX_THINKING_CACHE_ENTRIES = 100;
 const thinkingContentCache = new Map<string, Promise<string>>();
@@ -1703,7 +1710,7 @@ export function AgyTodoChecklist({ plan }: { plan: AgyTodoPlan }) {
           : <><circle cx="5" cy="5" r="3.5" />{(isCurrent || step.status === "inProgress") && <circle cx="5" cy="5" r="1.2" fill="currentColor" stroke="none" />}</>;
         return (
           <li key={index} title={step.content} aria-current={isCurrent ? "step" : undefined}>
-            <span role={mark ? "img" : undefined} aria-label={mark ? t(`chat.planStatus.${step.status}`) : undefined}>
+            <span role={mark ? "img" : undefined} aria-label={step.status !== "unknown" ? t(PLAN_STATUS_KEYS[step.status]) : undefined}>
               {mark && <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{mark}</svg>}
             </span>
             <span>{step.content}</span>

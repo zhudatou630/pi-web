@@ -1,5 +1,8 @@
+import { existsSync } from "fs";
+import path from "path";
 import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
 import { isExistingPathWithinRoots, isPathWithinRoots } from "./path-security";
+import { samePath } from "./paths";
 import { listAllSessions } from "./session-reader";
 export { allowFileRoot, normalizeSlashes } from "./allowed-roots";
 export { isWindowsAbsolutePath } from "./paths";
@@ -42,4 +45,25 @@ export function isFilePathAllowed(target: string, allowedRoots: Set<string>): bo
 /** Authorize an existing path after resolving symbolic links. */
 export function isExistingFilePathAllowed(target: string, allowedRoots: Set<string>): boolean {
   return isExistingPathWithinRoots(target, allowedRoots);
+}
+
+/**
+ * Authorize a non-existent path without following outward directory links.
+ * Exact registered roots (e.g. a deleted session cwd or removed worktree) stay
+ * allowed; any descendant must resolve its deepest existing ancestor inside
+ * the allowed roots so a symlink pointing outside cannot probe external paths.
+ */
+export function isMissingFilePathAllowed(target: string, allowedRoots: Set<string>): boolean {
+  if (!isPathWithinRoots(target, allowedRoots)) return false;
+  const normalized = normalizeSlashes(target);
+  for (const root of allowedRoots) {
+    if (samePath(normalized, root)) return true;
+  }
+  let ancestor = path.dirname(target);
+  while (ancestor && !existsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) return false;
+    ancestor = parent;
+  }
+  return Boolean(ancestor) && isExistingPathWithinRoots(ancestor, allowedRoots);
 }

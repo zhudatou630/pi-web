@@ -1,4 +1,5 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { errorMessage, refusal } from "./errors";
 import { THINKING_LEVELS as VALID_THINKING_LEVELS, THINKING_SUFFIX } from "./thinking-levels";
 import {
   createAgentSessionFromServices,
@@ -316,12 +317,13 @@ export function parseSubagentModel<T extends { provider: string; id: string }>(
       : [];
     const matches = exact.length ? exact : models.filter((model) => model.id === requested);
     if (matches.length === 1) return { model: matches[0], ...(thinking ? { thinking } : {}) };
-    if (matches.length > 1) throw new Error(`Subagent model is ambiguous: ${requested}. Use one of: ${modelRefs(matches)}`);
+    if (matches.length > 1) throw refusal(`Subagent model is ambiguous: ${requested}. Use one of: ${modelRefs(matches)}`, 400);
   }
-  throw new Error(
+  throw refusal(
     `Subagent model not found: ${full}. Use an exact provider/modelId`
     + (choices.length > 0 ? ` from: ${modelRefs(choices)}` : "")
     + ". Pass reasoning effort with the thinking parameter, not inside the model name.",
+    400,
   );
 }
 
@@ -733,10 +735,6 @@ interface EnqueueSubagentOptions {
   execute: (stored: StoredSubagentExecution, context: SubagentRunContext) => Promise<SubagentRunInfo>;
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function failedRun(run: SubagentRunInfo, error: unknown): SubagentRunInfo {
   return {
     ...run,
@@ -1065,24 +1063,24 @@ export function createSubagentController(
   async function assertSubagentsEnabled(cwd: string): Promise<void> {
     const enabled = dependencies.isSubagentsEnabled
       ?? (async (dir: string) => isSubagentsEnabledForProject((await resolveProject(dir)).projectRoot));
-    if (!await enabled(cwd)) throw new Error("Pi Web built-in sub-agents are disabled for this project");
+    if (!await enabled(cwd)) throw refusal("Pi Web built-in sub-agents are disabled for this project", 409);
   }
 
   async function start(request: StartSubagentRequest): Promise<SubagentExecution> {
     const parentSessionId = request.parentContext.sessionManager.getSessionId();
     const parent = dependencies.getSession(parentSessionId);
-    if (!parent?.isAlive()) throw new Error("Parent session is no longer available");
+    if (!parent?.isAlive()) throw refusal("Parent session is no longer available", 409);
     await assertSubagentsEnabled(parent.cwd);
-    if (!parent.sessionFile) throw new Error("Parent session must be persisted before starting a subagent");
+    if (!parent.sessionFile) throw refusal("Parent session must be persisted before starting a subagent", 409);
 
     const profile = resolveSubagentProfile(parent.cwd, request.profile);
-    if (!profile) throw new Error(`Unknown or disabled subagent profile: ${request.profile}`);
+    if (!profile) throw refusal(`Unknown or disabled subagent profile: ${request.profile}`, 400);
     const mcpServers = profile.mcpServers ?? [];
     if (
       isReadOnlyParent(request.parentContext, parent)
       && hasUnsafeReadOnlyDelegation({ tools: profile.tools, mcpServers, loadExtensions: profile.loadExtensions })
     ) {
-      throw new Error(`This read-only session cannot start the write-capable subagent "${profile.name}". Use a read-only profile such as "explore".`);
+      throw refusal(`This read-only session cannot start the write-capable subagent "${profile.name}". Use a read-only profile such as "explore".`, 409);
     }
 
     const runInBackground = request.runInBackground ?? profile.runInBackground;
@@ -1094,7 +1092,7 @@ export function createSubagentController(
       && !profile.extensionTools?.length
       && !profile.disallowedExtensionTools?.length;
     if (maxTurns !== undefined && (!Number.isFinite(maxTurns) || maxTurns < 0)) {
-      throw new Error("max_turns must be a non-negative number");
+      throw refusal("max_turns must be a non-negative number", 400);
     }
     const turnLimit = maxTurns && maxTurns > 0 ? Math.floor(maxTurns) : undefined;
     const parentModelRuntime = (parent.inner as unknown as { modelRuntime: ModelRuntime }).modelRuntime;
@@ -1113,7 +1111,7 @@ export function createSubagentController(
     // and input_files were sized for this model.
     const childModel = (requestedModel.model ?? parent.inner.model) as ReturnType<ModelRuntime["getModel"]>;
     if (thinking && !THINKING_LEVELS.has(thinking as ThinkingLevel)) {
-      throw new Error(`Invalid subagent thinking level: ${thinking}. Use one of: ${VALID_THINKING_LEVELS.join(", ")}`);
+      throw refusal(`Invalid subagent thinking level: ${thinking}. Use one of: ${VALID_THINKING_LEVELS.join(", ")}`, 400);
     }
 
     const agentDir = getAgentDir();
@@ -1345,24 +1343,24 @@ export function createSubagentController(
     const existing = await get(request.sessionId);
     if (!existing) {
       const entries = request.parentContext.sessionManager.getEntries() as unknown as SessionEntry[];
-      throw new Error(subagentNotFoundMessage(entries, request.sessionId));
+      throw refusal(subagentNotFoundMessage(entries, request.sessionId), 404);
     }
-    if (existing.parentSessionId !== parentSessionId) throw new Error("Subagent does not belong to this parent session");
-    if (existing.status === "running" || existing.status === "queued") throw new Error("Subagent is already running");
+    if (existing.parentSessionId !== parentSessionId) throw refusal("Subagent does not belong to this parent session", 400);
+    if (existing.status === "running" || existing.status === "queued") throw refusal("Subagent is already running", 409);
     const parent = dependencies.getSession(parentSessionId);
-    if (!parent?.isAlive()) throw new Error("Parent session is no longer available");
+    if (!parent?.isAlive()) throw refusal("Parent session is no longer available", 409);
     await assertSubagentsEnabled(parent.cwd);
     if (dependencies.isSessionFileMutationReserved?.(request.sessionId)) {
-      throw new Error("Session file is being modified");
+      throw refusal("Session file is being modified", 409);
     }
     let sessionPath = existing.sessionPath || await dependencies.resolveSessionPath(request.sessionId);
     if (!sessionPath || !existsSync(sessionPath)) {
       sessionPath = await dependencies.resolveSessionPath(request.sessionId) || "";
     }
-    if (!sessionPath || !existsSync(sessionPath)) throw new Error(`Subagent session file not found: ${request.sessionId}`);
+    if (!sessionPath || !existsSync(sessionPath)) throw refusal(`Subagent session file not found: ${request.sessionId}`, 404);
     let wrapper = dependencies.getSession(request.sessionId);
     if (wrapper?.isClosing()) wrapper = undefined;
-    if (wrapper?.isAlive() && wrapper.isRunning()) throw new Error("Subagent is already running");
+    if (wrapper?.isAlive() && wrapper.isRunning()) throw refusal("Subagent is already running", 409);
 
     const runInBackground = request.runInBackground ?? existing.runInBackground;
     const maxTurns = existing.maxTurns;
@@ -1389,7 +1387,7 @@ export function createSubagentController(
     };
     const claims = getSubagentResumeClaims();
     if (claims.has(request.sessionId) || getSubagentRuns().has(request.sessionId)) {
-      throw new Error("Subagent is already running");
+      throw refusal("Subagent is already running", 409);
     }
     claims.add(request.sessionId);
     try {
@@ -1406,7 +1404,7 @@ export function createSubagentController(
         const resources = readSubagentSessionResources(entries);
         const liveWrapper = wrapper?.isAlive() && !wrapper.isClosing() ? wrapper : undefined;
         if (liveWrapper && hasUnsafeReadOnlyDelegation({ tools: liveWrapper.inner.getActiveToolNames() })) {
-          throw new Error(readOnlyRefusal);
+          throw refusal(readOnlyRefusal, 409);
         }
         // Check snapshot scope cheaply before queueing (cold reopen stays inside queue ownership below).
         if (!resources || hasUnsafeReadOnlyDelegation({
@@ -1414,7 +1412,7 @@ export function createSubagentController(
           mcpServers: resources.mcpServers,
           loadExtensions: resources.loadExtensions,
         })) {
-          throw new Error(readOnlyRefusal);
+          throw refusal(readOnlyRefusal, 409);
         }
       }
       const resumedMetadata: SubagentMetadata = {
@@ -1455,7 +1453,7 @@ export function createSubagentController(
               wrapper = undefined;
             }
             if (!wrapper?.isAlive() || wrapper.isClosing()) {
-              if (!dependencies.reopenSession) throw new Error("Subagent session is no longer available");
+              if (!dependencies.reopenSession) throw refusal("Subagent session is no longer available", 409);
               wrapper = await dependencies.reopenSession(
                 request.sessionId,
                 sessionPath,
@@ -1464,16 +1462,16 @@ export function createSubagentController(
               );
               reopened = true;
             }
-            if (!wrapper.isAlive()) throw new Error("Subagent session is no longer available");
+            if (!wrapper.isAlive()) throw refusal("Subagent session is no longer available", 409);
             await wrapper.waitUntilReady();
             if (readOnlyParent && hasUnsafeReadOnlyDelegation({ tools: wrapper.inner.getActiveToolNames() })) {
-              throw new Error(readOnlyRefusal);
+              throw refusal(readOnlyRefusal, 409);
             }
             context.manager = wrapper.inner.sessionManager;
             // As AgentSessionWrapper's prompt check: tools would fail there and write would recreate the folder.
             // Isolated runs just got a fresh worktree.
             if (!isolated && !existsSync(wrapper.cwd)) {
-              throw new Error(`Subagent directory does not exist: ${wrapper.cwd}. Restore it or start a new subagent.`);
+              throw refusal(`Subagent directory does not exist: ${wrapper.cwd}. Restore it or start a new subagent.`, 409);
             }
             if (isolated) {
               context.manager.appendCustomEntry(SUBAGENT_META_TYPE, currentMetadata);
@@ -1550,18 +1548,18 @@ export function createSubagentController(
   async function getForParent(parentSessionId: string, sessionId: string): Promise<SubagentRunInfo | null> {
     const run = await get(sessionId);
     if (run && run.parentSessionId !== parentSessionId) {
-      throw new Error("Subagent does not belong to this parent session");
+      throw refusal("Subagent does not belong to this parent session", 400);
     }
     return run;
   }
 
   async function steer(sessionId: string, message: string): Promise<void> {
     const wrapper = dependencies.getSession(sessionId);
-    if (!wrapper?.isAlive() || !wrapper.isRunning()) throw new Error("Subagent is not running");
+    if (!wrapper?.isAlive() || !wrapper.isRunning()) throw refusal("Subagent is not running", 409);
     if (getSubagentRuns().get(sessionId)?.turnLimitReached) {
-      throw new Error("Subagent reached its turn limit and is stopping; resume it to continue");
+      throw refusal("Subagent reached its turn limit and is stopping; resume it to continue", 409);
     }
-    if (!message.trim()) throw new Error("Steering message is required");
+    if (!message.trim()) throw refusal("Steering message is required", 400);
     await wrapper.inner.steer(message.trim());
   }
 
@@ -1569,14 +1567,14 @@ export function createSubagentController(
     const run = await getForParent(parentSessionId, sessionId);
     if (!run) {
       const entries = dependencies.getSession(parentSessionId)?.inner.sessionManager.getEntries() ?? [];
-      throw new Error(subagentNotFoundMessage(entries as unknown as SessionEntry[], sessionId));
+      throw refusal(subagentNotFoundMessage(entries as unknown as SessionEntry[], sessionId), 404);
     }
     // Steering reaches only a live run; say why it did not, and what still works.
     if (run.status === "queued") {
-      throw new Error(`Subagent ${sessionId} is queued and has not started, so the message was not delivered. Steer it after it starts running.`);
+      throw refusal(`Subagent ${sessionId} is queued and has not started, so the message was not delivered. Steer it after it starts running.`, 409);
     }
     if (run.status !== "starting" && run.status !== "running") {
-      throw new Error(`Subagent ${sessionId} already finished (${run.status}), so the message was not delivered. Read its result with get_subagent_result, or continue it with Agent resume.`);
+      throw refusal(`Subagent ${sessionId} already finished (${run.status}), so the message was not delivered. Read its result with get_subagent_result, or continue it with Agent resume.`, 409);
     }
     await steer(sessionId, message);
   }
@@ -1586,7 +1584,7 @@ export function createSubagentController(
     if (stored) {
       stored.abortRequested = true;
       if (stored.run.status === "queued") {
-        if (!stored.cancelQueued?.()) throw new Error("Subagent is no longer queued");
+        if (!stored.cancelQueued?.()) throw refusal("Subagent is no longer queued", 409);
         return;
       }
       const wrapper = dependencies.getSession(sessionId);
@@ -1594,7 +1592,7 @@ export function createSubagentController(
       return;
     }
     const wrapper = dependencies.getSession(sessionId);
-    if (!wrapper?.isAlive() || !wrapper.isRunning()) throw new Error("Subagent is not running");
+    if (!wrapper?.isAlive() || !wrapper.isRunning()) throw refusal("Subagent is not running", 409);
     await wrapper.inner.abort();
   }
 
@@ -1603,14 +1601,14 @@ export function createSubagentController(
     const run = await getForParent(parentSessionId, sessionId);
     if (!run) {
       const entries = dependencies.getSession(parentSessionId)?.inner.sessionManager.getEntries() ?? [];
-      throw new Error(subagentNotFoundMessage(entries as unknown as SessionEntry[], sessionId));
+      throw refusal(subagentNotFoundMessage(entries as unknown as SessionEntry[], sessionId), 404);
     }
     if (!isActive(run)) return { run, alreadySettled: true };
     const completion = getSubagentRuns().get(sessionId)?.completion;
     // The SDK's abort() waits for the child to go idle, so the deadline covers the stop itself too.
     const stop = (async () => {
       await abort(sessionId);
-      return completion ? await completion.catch(() => undefined) : undefined;
+      return completion ? completion.catch(() => undefined) : undefined;
     })();
     stop.catch(() => undefined); // a rejection after the deadline has nobody waiting for it
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1636,10 +1634,10 @@ export function createSubagentController(
     run: SubagentRunInfo;
   }> {
     const task = message.trim();
-    if (!task) throw new Error("Subagent message is required");
+    if (!task) throw refusal("Subagent message is required", 400);
     const existing = await get(sessionId);
-    if (!existing) throw new Error(`Subagent not found: ${sessionId}`);
-    if (existing.status === "queued") throw new Error("Subagent is queued");
+    if (!existing) throw refusal(`Subagent not found: ${sessionId}`, 404);
+    if (existing.status === "queued") throw refusal("Subagent is queued", 409);
     if (existing.status === "starting" || existing.status === "running") {
       await steer(sessionId, task);
       return { action: "steered", run: existing };
@@ -1649,7 +1647,7 @@ export function createSubagentController(
     if (!parent?.isAlive() || parent.isClosing()) {
       const parentPath = await dependencies.resolveSessionPath(existing.parentSessionId);
       if (!parentPath || !dependencies.reopenSession) {
-        throw new Error("Parent session is no longer available");
+        throw refusal("Parent session is no longer available", 409);
       }
       parent = await dependencies.reopenSession(existing.parentSessionId, parentPath);
     }

@@ -66,6 +66,20 @@ function entryName(name: unknown): string {
   return name;
 }
 
+/** Authorize the real parent and inspect the named entry without following its final link. */
+export function resolveManagedEntry(target: string, roots: Set<string>, realRoots?: Set<string>) {
+  checkRequestedPath(target, roots);
+  realRoots ??= realRootsOf(roots);
+  const parent = resolveMutationDirectory(path.dirname(target), roots, realRoots);
+  const source = path.join(parent, entryName(path.basename(target)));
+  checkGit(source);
+  const stat = fs.lstatSync(source);
+  const canonical = stat.isSymbolicLink() ? source : fs.realpathSync(source);
+  checkGit(canonical);
+  if (!isPathWithinRoots(canonical, realRoots)) throw new FileMutationError("Access denied", 403);
+  return { parent, source, stat, canonical };
+}
+
 // A checkout (its own `.git`) or a folder directly holding one, e.g. our `<repo>-worktrees/<branch>` layout.
 // One level only: a recursive walk blocks the event loop on big trees; sessions' checkouts are roots anyway.
 function holdsCheckout(directory: string): boolean {
@@ -108,12 +122,7 @@ export async function manageFile(target: string, operation: Operation, roots: Se
   if (protectedPath(target, roots)) refuseProtected();
   const originalName = entryName(path.basename(target));
   const name = operation.type === "rename" ? entryName(operation.name) : originalName;
-  const parent = resolveMutationDirectory(path.dirname(target), roots, realRoots);
-  const source = path.join(parent, originalName);
-  checkGit(source);
-  const stat = fs.lstatSync(source);
-  const canonical = stat.isSymbolicLink() ? source : fs.realpathSync(source);
-  checkGit(canonical);
+  const { parent, source, stat, canonical } = resolveManagedEntry(target, roots, realRoots);
   if (protectedPath(canonical, realRoots)) refuseProtected();
 
   const destination = operation.type === "move" ? operation.directory : path.dirname(target);

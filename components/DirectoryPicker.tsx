@@ -69,14 +69,18 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
   const [loading, setLoading] = useState(true);
   // Only the latest navigation lands: an earlier one resolving late must not show its folder as selectable.
   const navigationRef = useRef(0);
+  const editRef = useRef(0);
+  const selectNavigationRef = useRef<number | null>(null);
   const pathInputRef = useRef<HTMLInputElement>(null);
   const cancel = () => {
     navigationRef.current += 1;
     onCancel();
   };
 
-  const navigateTo = useCallback(async (directory?: string): Promise<string | null> => {
+  const navigateTo = useCallback(async (directory?: string, forSelection = false): Promise<string | null> => {
     const navigation = ++navigationRef.current;
+    const edit = editRef.current;
+    selectNavigationRef.current = forSelection ? navigation : null;
     setLoading(true);
     setLoadError(null);
     try {
@@ -85,7 +89,7 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
       const nextPath = data.path ?? directory ?? "/";
       setCurrentPath(nextPath);
       setParentDirectory(data.parentPath ?? null);
-      setPathInput(nextPath);
+      if (edit === editRef.current) setPathInput(nextPath);
       setDirectories(data.directories ?? []);
       setDrives(data.drives ?? null);
       return nextPath;
@@ -93,7 +97,10 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
       if (navigation === navigationRef.current) setLoadError(cause instanceof Error ? cause.message : String(cause));
       return null;
     } finally {
-      if (navigation === navigationRef.current) setLoading(false);
+      if (navigation === navigationRef.current) {
+        selectNavigationRef.current = null;
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -118,8 +125,9 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
   const handleSelect = async () => {
     if (!canSelect) return;
     // Browse resolves links, .. and trailing separators exactly like Enter + Select.
-    const path = hasUncommittedPath ? await navigateTo(typedPath) : currentPath;
-    if (path) onSelect(path);
+    const edit = editRef.current;
+    const path = hasUncommittedPath ? await navigateTo(typedPath, true) : currentPath;
+    if (path && edit === editRef.current) onSelect(path);
   };
   const canNavigateUp = Boolean(parentDirectory) || isWindowsDriveRoot(currentPath);
 
@@ -162,8 +170,13 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
               autoComplete="off"
               spellCheck={false}
               onChange={(event) => {
-                navigationRef.current += 1;
-                setLoading(false);
+                editRef.current += 1;
+                // Typing supersedes a pending Select, but not a plain listing.
+                if (selectNavigationRef.current === navigationRef.current) {
+                  navigationRef.current += 1;
+                  selectNavigationRef.current = null;
+                  setLoading(false);
+                }
                 setPathInput(event.target.value);
                 setLoadError(null);
               }}

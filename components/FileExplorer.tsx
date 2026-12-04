@@ -1,5 +1,6 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
 import { forwardRef, memo, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { iconStroke } from "./iconStroke";
@@ -123,7 +124,7 @@ async function fetchGitStatus(cwd: string, signal: AbortSignal): Promise<GitStat
   return res.json() as Promise<GitStatusResponse>;
 }
 
-export const GIT_STATUS_KEYS: Record<GitFileStatusKind, string> = {
+export const GIT_STATUS_KEYS: Record<GitFileStatusKind, MessageKey> = {
   modified: "files.modified",
   added: "files.added",
   deleted: "files.deleted",

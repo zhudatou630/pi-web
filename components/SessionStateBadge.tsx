@@ -1,9 +1,10 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
 import { useI18n } from "@/hooks/useI18n";
 import type { SessionStatus } from "@/lib/session-status";
 
-const LABEL_KEYS: Record<SessionStatus, string> = {
+const LABEL_KEYS: Record<SessionStatus, MessageKey> = {
   awaiting: "sidebar.awaitingInput",
   error: "sidebar.sessionError",
   unread: "sidebar.newSessionActivity",

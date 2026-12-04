@@ -74,7 +74,8 @@ test("list rows keep to a name, one clamped line, and inline controls", () => {
 test("skill and plugin group titles are human labels, not scope ids", () => {
   const sources = Object.fromEntries(configSources);
   assert.match(sources.SkillsConfig, /t\("skills\.group\.package", \{ name: group\.name \?\? "" \}\)/);
-  assert.match(sources.PluginsConfig, /t\(`skills\.group\.\$\{group\.scope\}`\)/);
+  assert.match(sources.PluginsConfig, /global: "skills\.group\.global"[\s\S]*project: "skills\.group\.project"/);
+  assert.match(sources.PluginsConfig, /t\(SCOPE_KEYS\[group\.scope\]\)/);
   for (const scope of ["global", "project", "mine", "projectFiles", "package"]) {
     assert.match(enSource, new RegExp(`"skills\\.group\\.${scope}":`));
     assert.match(zhSource, new RegExp(`"skills\\.group\\.${scope}":`));

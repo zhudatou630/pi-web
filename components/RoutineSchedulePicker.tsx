@@ -2,16 +2,37 @@
 
 import type { ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { draftFromSchedule, LAST_DAY, normalizeExpr, REPEAT_UNITS, SCHEDULE_PRESETS, scheduleFromDraft, type RepeatUnit, type ScheduleDraft } from "@/lib/routine-schedule";
+import { draftFromSchedule, LAST_DAY, normalizeExpr, REPEAT_UNITS, SCHEDULE_PRESETS, scheduleFromDraft, type RepeatUnit, type ScheduleDraft, type SchedulePreset } from "@/lib/routine-schedule";
 import { Select } from "./Select";
 import { SettingsSegmented } from "./SettingsUi";
 import { TimePicker } from "./TimePicker";
+import type { MessageKey } from "@/lib/i18n/types";
 import { isDateKey, monthDayList, WEEK, weekdayList, weekdayName } from "@/lib/routine-summary";
 
 const MINUTES = Array.from({ length: 60 }, (_, i) => i);
 const MONTH_DAYS = [...Array.from({ length: 31 }, (_, i) => i + 1), LAST_DAY];
 const MAX_TIMES = 8;
 const pad = (value: number) => String(value).padStart(2, "0");
+
+const UNIT_KEYS: Record<RepeatUnit, readonly [MessageKey, MessageKey]> = {
+  minute: ["routines.unit.minute", "routines.unit.minutes"],
+  hour: ["routines.unit.hour", "routines.unit.hours"],
+  day: ["routines.unit.day", "routines.unit.days"],
+  week: ["routines.unit.week", "routines.unit.weeks"],
+  month: ["routines.unit.month", "routines.unit.months"],
+};
+
+const PRESET_KEYS: Record<SchedulePreset, MessageKey> = {
+  manual: "routines.schedule.manual",
+  once: "routines.schedule.once",
+  hourly: "routines.schedule.hourly",
+  daily: "routines.schedule.daily",
+  weekdays: "routines.schedule.weekdays",
+  weekly: "routines.schedule.weekly",
+  monthly: "routines.schedule.monthly",
+  custom: "routines.schedule.custom",
+  cron: "routines.schedule.cron",
+};
 
 /** What the form cannot save as is; null when the draft is complete. */
 export function scheduleDraftProblem(draft: ScheduleDraft): "noDays" | "noMonthDays" | "noCron" | "badEnd" | "badDate" | null {
@@ -214,7 +235,7 @@ export function RoutineSchedulePicker({ draft, onChange }: {
         ariaLabel={t("routines.schedule.unit")}
         value={draft.unit}
         // The trigger reads with the count ("1 hour", "2 hours"); the menu lists units in one form.
-        label={t(`routines.unit.${draft.unit}${draft.every === 1 ? "" : "s"}`)}
+        label={t(UNIT_KEYS[draft.unit][draft.every === 1 ? 0 : 1])}
         onChange={(value) => {
           const next = value as RepeatUnit;
           onChange({
@@ -227,7 +248,7 @@ export function RoutineSchedulePicker({ draft, onChange }: {
             ...(next === "month" && draft.monthDays.length === 0 ? { monthDays: [1] } : {}),
           });
         }}
-        options={REPEAT_UNITS.map((entry) => ({ value: entry, label: t(`routines.unit.${entry}s`) }))}
+        options={REPEAT_UNITS.map((entry) => ({ value: entry, label: t(UNIT_KEYS[entry][1]) }))}
       />
     </>
   ));
@@ -261,7 +282,7 @@ export function RoutineSchedulePicker({ draft, onChange }: {
         label={t("routines.frequency")}
         value={draft.preset}
         onChange={choosePreset}
-        options={SCHEDULE_PRESETS.map((preset) => ({ value: preset, label: t(`routines.schedule.${preset}`) }))}
+        options={SCHEDULE_PRESETS.map((preset) => ({ value: preset, label: t(PRESET_KEYS[preset]) }))}
       />
       {draft.preset === "cron" ? (
         <>

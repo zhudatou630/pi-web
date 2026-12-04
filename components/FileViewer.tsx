@@ -46,6 +46,15 @@ import type { GitFileDiffResponse } from "@/lib/git-types";
 import { readTextChunks, type TextChunk } from "@/lib/text-chunk-reader";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
+import { copyText } from "@/lib/clipboard";
+import {
+  endFileDraft, fileDraftAfterSave, findFileDraft, getFileDraft, isFileDraftDirty, markFileDraftConflict,
+  rebaseFileDraft, setFileDraftSaving, startFileDraft, useFileDraft,
+} from "@/lib/file-drafts";
+import { saveTextFile } from "@/lib/file-edit-client";
+import type { TextEditBlockReason, TextEditInfo } from "@/lib/text-edit";
+import { editableText } from "@/lib/text-editor";
+import { FileTextEditor } from "./FileTextEditor";
 import { placeSelectionToolbar, prefersToolbarBelow, selectionAnchor, visibleBounds, type SelectionAnchor } from "@/lib/selection-toolbar";
 import {
   defaultWrapLines,
@@ -86,6 +95,8 @@ interface Props {
   watchEnabled?: boolean;
   /** PDF page to open, from a `#page=` link fragment. */
   pdfPage?: number;
+  /** Called when in-place editing starts so preview tabs can be pinned. */
+  onStartEditing?: () => void;
 }
 
 export type FileReveal = { start: number; end: number } | { text: string };
@@ -101,7 +112,15 @@ export interface FileSelectionAttachment {
 interface FileData extends TextChunk {
   language: string;
   size: number;
+  edit?: TextEditInfo;
 }
+
+const NOT_EDITABLE_KEYS = {
+  size: "files.notEditableSize",
+  encoding: "files.notEditableEncoding",
+  lineEndings: "files.notEditableLineEndings",
+  access: "files.notEditableAccess",
+} as const satisfies Record<TextEditBlockReason, string>;
 
 const PREVIEW_AUTOLOAD_MAX_BYTES = 4 * 1024 * 1024;
 // A larger HTML file (a standalone Plotly report) stays chunked in Source; its
@@ -1158,6 +1177,7 @@ export function FileViewer({
   onStateChange,
   watchEnabled = true,
   pdfPage,
+  onStartEditing,
 }: Props) {
   // A mounted viewer reports its state back as `initialState`; read it once so the echo never reloads or re-lays out.
   const [mountState] = useState(initialState);
@@ -1189,6 +1209,7 @@ export function FileViewer({
       initialState={mountState}
       onStateChange={onStateChange}
       watchEnabled={watchEnabled}
+      onStartEditing={onStartEditing}
     />
   );
 }
@@ -1347,11 +1368,16 @@ function TextFileViewer({
   initialState,
   onStateChange,
   watchEnabled = true,
+  onStartEditing,
 }: Props) {
   const { isDark } = useTheme();
   const { t } = useI18n();
   const confirm = useConfirm();
   const [data, setData] = useState<FileData | null>(null);
+  const draft = useFileDraft(filePath);
+  const editing = draft !== undefined;
+  const [focusRevision, setFocusRevision] = useState<number>();
+  const [copyStatus, setCopyStatus] = useState<{ revision: number; ok: boolean } | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
   const [gitDiffLoading, setGitDiffLoading] = useState(false);
   const [gitDiffResolved, setGitDiffResolved] = useState(false);
@@ -1458,9 +1484,12 @@ function TextFileViewer({
   // Source and render it twice. A newer request supersedes this one (returns null).
   const readContent = useCallback(async (filePath: string, startOffset: number, minBytes: number, lines?: { completed: number; target: number }) => {
     const requestId = ++contentRequestRef.current;
+    let firstEdit: TextEditInfo | undefined;
     const readAt = async (nextOffset: number) => {
       const response = await fetch(getFileApiUrl(filePath, "read", sourceSessionId, { offset: nextOffset || undefined }));
-      return response.json() as Promise<FileData>;
+      const chunk = await response.json() as FileData;
+      if (nextOffset === 0) firstEdit = chunk.edit;
+      return chunk;
     };
 
     try {
@@ -1482,8 +1511,11 @@ function TextFileViewer({
       contentVersionRef.current = chunk.version;
       contentNextOffsetRef.current = chunk.nextOffset;
       viewerStateRef.current.loadedBytes = chunk.nextOffset;
-      setData((current) => append && current ? { ...chunk, content: current.content + chunk.content } : chunk);
-      return chunk;
+      const loaded = { ...chunk, edit: firstEdit };
+      setData((current) => append && current
+        ? { ...loaded, content: current.content + loaded.content, edit: current.edit }
+        : loaded);
+      return loaded;
     } catch (nextError) {
       if (requestId !== contentRequestRef.current) return null;
       setError(String(nextError));
@@ -1534,6 +1566,98 @@ function TextFileViewer({
       }
     }
   }, [cwd]);
+
+  const changedOnDisk = draft && (
+    draft.conflict || error === BINARY_FILE_ERROR
+    || (data?.edit !== undefined && (!data.edit.editable || data.edit.sha256 !== draft.base))
+  );
+
+  const editFrom = (fresh: FileData, returnMode: DisplayMode) => {
+    if (!fresh.edit?.editable) return;
+    startFileDraft(filePath, { text: editableText(fresh.content), base: fresh.edit.sha256, returnMode });
+    setFocusRevision(getFileDraft(filePath)?.revision);
+  };
+
+  const startEditing = () => {
+    if (!data?.edit?.editable || getFileDraft(filePath)) return;
+    setFindOpen(false);
+    setAttachAnchor(null);
+    onStartEditing?.();
+    editFrom(data, displayMode);
+  };
+
+  const finishEditing = (nextMode: DisplayMode) => {
+    endFileDraft(filePath);
+    updateDisplayMode(nextMode);
+  };
+
+  const confirmDiscard = async () => {
+    const current = getFileDraft(filePath);
+    if (!current) return;
+    const { revision, text } = current;
+    if (isFileDraftDirty(current) && !(await confirm(t("files.discardEdit", { file: getFileName(filePath) }), {
+      danger: true, confirmLabel: t("files.discardChanges"),
+    }))) return;
+    return { revision, text };
+  };
+
+  const cancelEditing = async () => {
+    const confirmed = await confirmDiscard();
+    const current = getFileDraft(filePath);
+    if (confirmed && current?.revision === confirmed.revision && current.text === confirmed.text) {
+      finishEditing(current.returnMode);
+    }
+  };
+
+  const saveDraft = async () => {
+    const current = getFileDraft(filePath);
+    if (!current || current.saving || current.conflict || changedOnDisk) return;
+    if (!isFileDraftDirty(current)) {
+      finishEditing(current.returnMode);
+      return;
+    }
+    const { revision, text, base } = current;
+    setFileDraftSaving(revision, true);
+    let saveError: string | null = null;
+    try {
+      const result = await saveTextFile(filePath, text, base);
+      if (result.kind === "conflict") {
+        markFileDraftConflict(revision);
+      } else if (result.kind === "error") {
+        saveError = result.error;
+      } else {
+        // A renamed tab loads the new path itself. Otherwise refresh even when the watch is paused.
+        const sent = findFileDraft(revision);
+        if (!sent || sent.filePath === filePath) await loadContent(filePath, 0);
+        const after = fileDraftAfterSave(revision, text);
+        if (after.kind === "typed") rebaseFileDraft(revision, text, result.sha256);
+        if (after.kind === "done") {
+          if (after.filePath === filePath) finishEditing(current.returnMode);
+          else endFileDraft(after.filePath);
+        }
+      }
+    } finally {
+      setFileDraftSaving(revision, false, saveError);
+    }
+  };
+
+  const reloadDraft = async () => {
+    const confirmed = await confirmDiscard();
+    if (!confirmed) return;
+    const fresh = await loadContent(filePath, 0);
+    const current = getFileDraft(filePath);
+    // Don't discard typing that happened after confirmation, or discard on a failed read.
+    if (!fresh || current?.revision !== confirmed.revision || current.text !== confirmed.text) return;
+    if (fresh.edit?.editable) editFrom(fresh, current.returnMode);
+    else finishEditing(current.returnMode);
+  };
+
+  const copyDraft = async () => {
+    const current = getFileDraft(filePath);
+    if (!current) return;
+    const ok = await copyText(current.text).then(() => true, () => false);
+    setCopyStatus({ revision: current.revision, ok });
+  };
 
   // Reset and load the file itself when its identity changes. Live watching is
   // managed separately so pausing it never clears the displayed content.
@@ -1652,7 +1776,7 @@ function TextFileViewer({
   // Files the server will not serve (reachable only as a session reference, or
   // over its cap once fully loaded) preview inline from their text, without those files.
   const htmlOverServeCap = data?.language === "html" && data.size > HTML_PREVIEW_MAX_BYTES;
-  const wantsHtmlServed = displayMode === "preview" && data?.language === "html" && !htmlOverServeCap;
+  const wantsHtmlServed = !editing && displayMode === "preview" && data?.language === "html" && !htmlOverServeCap;
   useEffect(() => {
     if (!wantsHtmlServed) return;
     const controller = new AbortController();
@@ -1674,8 +1798,8 @@ function TextFileViewer({
 
   // Source and small inline fallbacks use the decoded chunks (including UTF-16).
   // Served previews never need this prefix.
-  const needsHtmlSource = displayMode === "source" || htmlOverServeCap
-    || (displayMode === "preview" && htmlInline && data && data.size <= PREVIEW_AUTOLOAD_MAX_BYTES);
+  const needsHtmlSource = !editing && (displayMode === "source" || htmlOverServeCap
+    || (displayMode === "preview" && htmlInline && data && data.size <= PREVIEW_AUTOLOAD_MAX_BYTES));
   useEffect(() => {
     if (needsHtmlSource && data?.language === "html" && data.truncated && data.nextOffset < PREVIEW_AUTOLOAD_MAX_BYTES) {
       void readContent(filePath, data.nextOffset, PREVIEW_AUTOLOAD_MAX_BYTES);
@@ -1683,7 +1807,7 @@ function TextFileViewer({
   }, [needsHtmlSource, data, filePath, readContent]);
 
   // Larger inline previews fetch the whole document once per version while Source stays chunked.
-  const needsHtmlFull = htmlInline
+  const needsHtmlFull = !editing && htmlInline
     && displayMode === "preview"
     && data?.language === "html"
     && data.truncated
@@ -1915,7 +2039,7 @@ function TextFileViewer({
   const attemptedLineLoad = useRef<FileReveal | undefined>(undefined);
   const revealHighlightTimerRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!reveal || !data || loading || !contentRef.current) return;
+    if (editing || !reveal || !data || loading || !contentRef.current) return;
     if ("start" in reveal && !isDeletedDiff) {
       if (displayMode !== "source") {
         // A target still waiting past the bounded read gives way when the reader picks another mode.
@@ -1983,7 +2107,7 @@ function TextFileViewer({
     // Past the bounded read: keep the target, so Load more or Load all still lands on it.
     if (!ranges.length && "start" in reveal && data.truncated) return;
     onRevealed?.();
-  }, [data, displayMode, effectiveDisplayMode, filePath, hasPreview, highlightedSource, isDeletedDiff, isMarkdown, lightweightSourceLines, loading, loadingMore, markdownPreview, onRevealed, readContent, reveal, sourceLines.length, updateDisplayMode]);
+  }, [data, displayMode, editing, effectiveDisplayMode, filePath, hasPreview, highlightedSource, isDeletedDiff, isMarkdown, lightweightSourceLines, loading, loadingMore, markdownPreview, onRevealed, readContent, reveal, sourceLines.length, updateDisplayMode]);
 
   // Cmd/Ctrl+F opens the in-file find once the viewer was last clicked or holds focus;
   // anywhere else the browser's own find stays.
@@ -1995,6 +2119,7 @@ function TextFileViewer({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== "f" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       const shell = shellRef.current;
+      if (editing) return;
       if (!shell || shell.closest("[inert]")) return;
       if (!engaged && !shell.contains(document.activeElement)) return;
       event.preventDefault();
@@ -2008,10 +2133,10 @@ function TextFileViewer({
       window.removeEventListener("pointerdown", handlePointerDown, true);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, []);
+  }, [editing]);
 
   useEffect(() => {
-    if (!scrollRestorePendingRef.current || loading) return;
+    if (editing || !scrollRestorePendingRef.current || loading) return;
     if (error && !isDeletedDiff) return;
     if (requestedInitialDisplayMode === "diff" && !gitDiffResolved) return;
     if (requestedInitialDisplayMode === "diff" && hasGitDiff && displayMode !== "diff") return;
@@ -2028,6 +2153,7 @@ function TextFileViewer({
   }, [
     data?.content,
     displayMode,
+    editing,
     error,
     gitDiffResolved,
     hasGitDiff,
@@ -2037,15 +2163,15 @@ function TextFileViewer({
   ]);
 
   useLayoutEffect(() => {
-    if (scrollRestorePendingRef.current) return;
+    if (editing || scrollRestorePendingRef.current) return;
     const content = contentRef.current;
     if (!content) return;
     const position = viewerStateRef.current.scrollByMode?.[effectiveDisplayMode];
     content.scrollTop = position?.scrollTop ?? 0;
     content.scrollLeft = position?.scrollLeft ?? 0;
-  }, [effectiveDisplayMode]);
+  }, [editing, effectiveDisplayMode]);
 
-  if (loading || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !gitDiffResolved)) {
+  if (!editing && (loading || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !gitDiffResolved))) {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: 12 }}>
         {t("i18n.loading")}
@@ -2053,7 +2179,7 @@ function TextFileViewer({
     );
   }
 
-  if (requestedInitialDisplayMode === "diff" && gitDiffResolved && gitDiffError && !hasGitDiff) {
+  if (!editing && requestedInitialDisplayMode === "diff" && gitDiffResolved && gitDiffError && !hasGitDiff) {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, color: "var(--danger)", fontSize: 12, textAlign: "center" }}>
         {gitDiffError}
@@ -2062,7 +2188,7 @@ function TextFileViewer({
   }
 
   // A failed refresh or Load more keeps the loaded content and shows a retry bar instead.
-  if (error && !data && !(effectiveDisplayMode === "diff" && hasGitDiff)) {
+  if (!editing && error && !data && !(effectiveDisplayMode === "diff" && hasGitDiff)) {
     return (
       <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, color: "var(--danger)", fontSize: 12 }}>
         {error}
@@ -2076,7 +2202,7 @@ function TextFileViewer({
     );
   }
 
-  if (!data && !(effectiveDisplayMode === "diff" && hasGitDiff)) return null;
+  if (!editing && !data && !(effectiveDisplayMode === "diff" && hasGitDiff)) return null;
 
   const content = viewerContent;
   const markdownDirectory = getFileDirectory(filePath);
@@ -2122,7 +2248,16 @@ function TextFileViewer({
         )}
 
         <div className="file-viewer-controls">
-          {displayModes.length > 1 && (
+          {draft && (
+            <div className="file-viewer-mode-switch">
+              <button type="button" className="file-viewer-mode-button" onClick={cancelEditing}>{t("files.cancelEdit")}</button>
+              <button type="button" className="file-viewer-mode-button file-editor-save"
+                data-dirty={isFileDraftDirty(draft)} disabled={draft.saving || changedOnDisk} onClick={saveDraft}>
+                {draft.saving ? t("files.saving") : t("files.save")}
+              </button>
+            </div>
+          )}
+          {!editing && displayModes.length > 1 && (
             <div className="file-viewer-mode-switch" aria-label={t("i18n.fileViewMode")}>
               {displayModes.map((mode) => {
                 const active = effectiveDisplayMode === mode;
@@ -2143,7 +2278,21 @@ function TextFileViewer({
           )}
 
           <div className="file-viewer-actions">
-            <button
+            {!editing && !isDeletedDiff && data?.edit && (
+              <button
+                type="button"
+                onClick={startEditing}
+                aria-disabled={!data.edit.editable}
+                title={data.edit.editable ? t("files.edit") : t(NOT_EDITABLE_KEYS[data.edit.reason])}
+                aria-label={data.edit.editable ? t("files.edit") : t(NOT_EDITABLE_KEYS[data.edit.reason])}
+                className="file-viewer-icon-button file-editor-edit"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                </svg>
+              </button>
+            )}
+            {!editing && <button
               type="button"
               ref={findButtonRef}
               onClick={() => setFindOpen((open) => !open)}
@@ -2156,11 +2305,11 @@ function TextFileViewer({
                 <circle cx="11" cy="11" r="7" />
                 <path d="m20 20-3.5-3.5" />
               </svg>
-            </button>
-            {isMarkdown && effectiveDisplayMode === "preview" && (
+            </button>}
+            {!editing && isMarkdown && effectiveDisplayMode === "preview" && (
               <MarkdownOutlineMenu items={outlineItems} scrollRoot={contentRef} />
             )}
-            {(onAtMention || onAttachSelection) && (
+            {!editing && (onAtMention || onAttachSelection) && (
               <button
                 type="button"
                 onPointerDown={(event) => event.preventDefault()}
@@ -2186,7 +2335,7 @@ function TextFileViewer({
                 <MentionIcon />
               </button>
             )}
-            {!isSplitDiff && (effectiveDisplayMode === "source" || effectiveDisplayMode === "diff") && (
+            {(editing || (!isSplitDiff && (effectiveDisplayMode === "source" || effectiveDisplayMode === "diff"))) && (
               <>
                 <button
                   type="button"
@@ -2204,11 +2353,11 @@ function TextFileViewer({
             )}
           </div>
 
-          {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
+          {!editing && !isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
         </div>
       </div>
 
-      {findOpen && (
+      {!editing && findOpen && (
         <div style={{ position: "relative", height: 0, zIndex: 3 }}>
           <FileFindBar
             scrollerRef={contentRef}
@@ -2226,7 +2375,7 @@ function TextFileViewer({
           />
         </div>
       )}
-      {refreshError ? (
+      {!editing && refreshError ? (
         <div className="file-viewer-load-more" role="alert">
           <span style={{ color: "var(--danger)" }}>{refreshError}</span>
           <button
@@ -2242,7 +2391,7 @@ function TextFileViewer({
         </div>
       ) : null}
       {/* A chunked HTML preview shows the whole file, so Load more belongs to Source. */}
-      {!refreshError && data?.truncated && !(isHtml && effectiveDisplayMode === "preview") && (
+      {!editing && !refreshError && data?.truncated && !(isHtml && effectiveDisplayMode === "preview") && (
         <div className="file-viewer-load-more">
           <span>{formatSize(data.nextOffset)} / {formatSize(data.size)}</span>
           <button
@@ -2260,8 +2409,32 @@ function TextFileViewer({
         </div>
       )}
 
-      {/* Content area */}
-      <div
+      {draft ? (
+        <div className="file-editor-panel">
+          {(changedOnDisk || draft.saveError || error) && (
+            <div className="file-editor-notice" role="status">
+              <span>{changedOnDisk ? t("files.changedOnDisk") : draft.saveError ? t("files.saveFailed", { error: draft.saveError }) : error}</span>
+              <div className="file-viewer-mode-switch">
+                <button type="button" className="file-viewer-mode-button" disabled={draft.saving} onClick={reloadDraft}>
+                  {t("files.reloadFromDisk")}
+                </button>
+                <button type="button" className="file-viewer-mode-button" onClick={copyDraft}>
+                  {copyStatus?.revision !== draft.revision ? t("files.copyText") : copyStatus.ok ? t("files.copied") : t("files.copyFailed")}
+                </button>
+              </div>
+            </div>
+          )}
+          <FileTextEditor
+            filePath={filePath}
+            draft={draft}
+            label={getFileName(filePath)}
+            keyboardHint={t("files.editorKeyboardHint")}
+            wrapLines={wrapLines}
+            focusOnMount={focusRevision === draft.revision}
+            onSave={saveDraft}
+          />
+        </div>
+      ) : <div
         ref={contentRef}
         className={offscreenSkipFromStart ? "file-viewer-content is-laid-out" : "file-viewer-content"}
         onPointerUp={showAttachButton}
@@ -2334,8 +2507,8 @@ function TextFileViewer({
         ) : (
           highlightedSource
         )}
-      </div>
-      {attachAnchor && selectionAttachment && createPortal(
+      </div>}
+      {!editing && attachAnchor && selectionAttachment && createPortal(
         <div ref={attachToolbarRef} role="toolbar" aria-label={t("i18n.mentionSelectedLines")} className="popover-surface" style={{ position: "fixed", top: 0, left: 0, zIndex: 130, padding: 2 }}>
           <button
             type="button"

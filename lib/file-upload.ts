@@ -97,6 +97,61 @@ function replaceableUploadStat(destination: string): fs.Stats {
   return stat;
 }
 
+/** Replace only an existing regular file, without yielding between checks and rename. */
+export function replaceFileContentsSync(
+  destination: string,
+  bytes: Buffer,
+  beforeRename?: () => void,
+  verifyParent?: () => void,
+): void {
+  const mode = replaceableUploadStat(destination).mode & 0o7777;
+  const stagingFile = path.join(path.dirname(destination), `.pi-upload-${randomUUID()}`);
+  const fd = fs.openSync(stagingFile, "wx", 0o600);
+  let stagedStat: fs.Stats;
+  let renamed = false;
+  try {
+    try {
+      fs.writeFileSync(fd, bytes);
+      fs.fchmodSync(fd, mode);
+      stagedStat = fs.fstatSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    beforeRename?.();
+    const currentMode = replaceableUploadStat(destination).mode & 0o7777;
+    if (currentMode !== mode) {
+      const chmodFd = fs.openSync(stagingFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+      try {
+        const reopened = fs.fstatSync(chmodFd);
+        if (reopened.dev !== stagedStat.dev || reopened.ino !== stagedStat.ino) {
+          throw new FileMutationError("Staging file changed before rename", 409);
+        }
+        fs.fchmodSync(chmodFd, currentMode);
+      } finally {
+        fs.closeSync(chmodFd);
+      }
+    }
+    fs.renameSync(stagingFile, destination);
+    renamed = true;
+  } finally {
+    if (!renamed) {
+      // Never touch a swapped parent or a file we did not create.
+      let safe = true;
+      try {
+        verifyParent?.();
+        const current = fs.lstatSync(stagingFile);
+        safe = current.isFile() && !current.isSymbolicLink()
+          && current.dev === stagedStat!.dev && current.ino === stagedStat!.ino;
+      } catch {
+        safe = false;
+      }
+      if (safe) {
+        try { fs.unlinkSync(stagingFile); } catch { /* already gone */ }
+      }
+    }
+  }
+}
+
 const writeFile = promisify(fs.writeFile);
 
 export async function writeUploadFile(destination: string, bytes: Buffer, overwrite: boolean, recheck?: () => void): Promise<void> {

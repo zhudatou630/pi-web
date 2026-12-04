@@ -59,8 +59,10 @@ import {
   loadModelsWithClientCache,
   peekModelsClientCache,
   type ModelEntry,
-  type ModelsResponse,
+  type ModelsResponse as CachedModelsResponse,
 } from "@/lib/models-client-cache";
+
+type ModelsResponse = CachedModelsResponse & { missingCwd?: string };
 
 export interface SessionData {
   sessionId: string;
@@ -2706,7 +2708,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       throw e;
     }
-    setModelsMissingCwd(null);
+    setModelsMissingCwd(typeof d.missingCwd === "string" && d.missingCwd ? d.missingCwd : null);
     setModelNames(d.models);
     setModelError(d.modelError ?? null);
     setModelScopeWarnings(d.modelScopeWarnings ?? []);

@@ -1,4 +1,5 @@
-import { missingCwdFromBody } from "@/lib/missing-cwd";
+import { cwdMissingError, missingCwdFromBody } from "@/lib/missing-cwd";
+import { errorMessage, httpErrorStatus, refusal } from "@/lib/errors";
 import { NextResponse } from "next/server";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { existsSync } from "fs";
@@ -14,7 +15,7 @@ function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
   if (typeof value === "string" && THINKING_LEVELS.has(value as ThinkingLevel)) {
     return value as ThinkingLevel;
   }
-  throw new Error(`Invalid thinking level: ${String(value)}`);
+  throw refusal(`Invalid thinking level: ${String(value)}`, 400);
 }
 // POST /api/agent/new  body: { cwd: string; type: string; message?: string; ... }
 // Spawns a brand-new pi session. Most calls immediately send the first command;
@@ -24,7 +25,8 @@ export async function POST(req: Request) {
   let commandType: string | undefined;
   let promptAccepted = false;
   try {
-    const body = await req.json() as { cwd?: string; [key: string]: unknown };
+    const body = await req.json().catch(() => { throw refusal("Request body must be JSON", 400); }) as { cwd?: string; [key: string]: unknown };
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw refusal("Request body must be a JSON object", 400);
     const { cwd, ...command } = body;
     commandType = typeof command.type === "string" ? command.type : undefined;
 
@@ -36,20 +38,12 @@ export async function POST(req: Request) {
           : {}),
       }, { status: 400 });
     }
-    if (!existsSync(cwd)) {
-      return NextResponse.json({
-        error: `Directory does not exist: ${cwd}`,
-        reason: "cwd-missing", cwd,
-        ...(commandType === "prompt"
-          ? { code: "prompt_rejected", accepted: false }
-          : {}),
-      }, { status: 400 });
-    }
+    if (!existsSync(cwd)) throw cwdMissingError(cwd);
 
     // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
     const { provider, modelId, toolNames, thinkingLevel, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; [key: string]: unknown };
     if ((provider && !modelId) || (!provider && modelId)) {
-      throw new Error("provider and modelId must be provided together");
+      throw refusal("provider and modelId must be provided together", 400);
     }
     const explicitThinkingLevel = parseThinkingLevel(thinkingLevel);
 
@@ -58,7 +52,7 @@ export async function POST(req: Request) {
     // requests in the same millisecond, merging two new sessions into one.
     const tempKey = `__new__${randomUUID()}`;
     const { session, realSessionId } = await startRpcSession(tempKey, "", cwd, {
-      ...(toolNames ? { toolNames } : {}),
+      ...(toolNames !== undefined ? { toolNames } : {}),
       ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
       ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
     });
@@ -102,11 +96,11 @@ export async function POST(req: Request) {
     });
   } catch (error) {
     return NextResponse.json({
-      error: error instanceof Error ? error.message : String(error),
+      error: errorMessage(error),
       ...missingCwdFromBody(error),
       ...(commandType === "prompt" && !promptAccepted
         ? { code: "prompt_rejected", accepted: false }
         : {}),
-    }, { status: 500 });
+    }, { status: httpErrorStatus(error) });
   }
 }

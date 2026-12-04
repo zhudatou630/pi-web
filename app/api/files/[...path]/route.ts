@@ -29,10 +29,12 @@ import {
   validateUploadPaths,
   writeUploadFile,
 } from "@/lib/file-upload";
-import { parseFormDataWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
+import { parseFormDataWithinLimit, parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { filePathFromApiSegments, samePath } from "@/lib/paths";
 import { hasParentDirectorySegment } from "@/lib/path-security";
 import { readTextPreviewChunk } from "@/lib/text-preview";
+import { MAX_TEXT_EDIT_REQUEST_BYTES, TextEditError } from "@/lib/text-edit";
+import { isEditableFile, writeEditedTextFile } from "@/lib/text-edit-write";
 import { streamFile } from "@/lib/file-stream";
 import { FileMutationError, fileMutationError, manageFile, resolveMutationDirectory } from "@/lib/file-manage";
 
@@ -56,6 +58,25 @@ function mutationResponse(error: unknown, fallback: string) {
   return NextResponse.json({ error: failure.message }, { status: failure.status });
 }
 
+async function writeText(request: NextRequest, target: string, roots: Set<string>) {
+  if (!request.headers.get("content-type")?.toLowerCase().includes("application/json")) {
+    return NextResponse.json({ error: "Expected application/json" }, { status: 415 });
+  }
+  try {
+    const body = await parseJsonWithinLimit(request, MAX_TEXT_EDIT_REQUEST_BYTES);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
+    }
+    const { text, base } = body as { text?: unknown; base?: unknown };
+    return NextResponse.json(await writeEditedTextFile(target, text, base, roots));
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) return NextResponse.json({ error: error.message }, { status: 413 });
+    if (error instanceof SyntaxError) return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+    if (error instanceof TextEditError) return NextResponse.json({ error: error.message }, { status: error.status });
+    return mutationResponse(error, "Could not save file");
+  }
+}
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
@@ -68,6 +89,7 @@ export async function POST(
     const target = filePathFromApiSegments((await params).path);
     const type = request.nextUrl.searchParams.get("type") ?? "upload";
     const roots = await getAllowedFileRoots();
+    if (type === "write") return await writeText(request, target, roots);
     if (type === "mkdir" || type === "rename" || type === "move") {
       const body = await request.json().catch(() => null) as { name?: unknown; directory?: unknown } | null;
       if (type === "move") {
@@ -345,6 +367,9 @@ export async function GET(
       const chunk = readTextPreviewChunk(filePath, stat.size, offset);
       if (offset === 0 && chunk.content.slice(0, 8000).includes("\0")) {
         return NextResponse.json({ error: BINARY_FILE_ERROR }, { status: 415 });
+      }
+      if (chunk.edit?.editable && !isEditableFile(filePath, allowedRoots)) {
+        chunk.edit = { editable: false, reason: "access" };
       }
       const language = getLanguage(filePath);
       return NextResponse.json({

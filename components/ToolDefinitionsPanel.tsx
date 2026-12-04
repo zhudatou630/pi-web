@@ -1,10 +1,10 @@
 "use client";
 
+import type { Translate } from "@/lib/i18n/types";
 import { useEffect, useMemo, useState } from "react";
 import type { ModelToolEntry as ToolEntry } from "@/lib/tool-declarations";
 import { InfoDialog } from "./InfoDialog";
 
-type Translate = (key: string, params?: Record<string, string | number>) => string;
 
 interface Props {
   loading: boolean;

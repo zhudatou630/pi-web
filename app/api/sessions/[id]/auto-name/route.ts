@@ -1,3 +1,4 @@
+import { errorMessage, httpErrorStatus } from "@/lib/errors";
 import { NextResponse } from "next/server";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { generateSessionTitle } from "@/lib/session-title";
@@ -42,8 +43,8 @@ export async function POST(
     return NextResponse.json({ title: result.title, usage: result.usage ?? null });
   } catch (error) {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : String(error) },
-      { status: 500 },
+      { error: errorMessage(error) },
+      { status: httpErrorStatus(error) },
     );
   }
 }

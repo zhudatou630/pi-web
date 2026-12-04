@@ -26,11 +26,21 @@ function inputChange(context) {
   visit(source);
   return new Script(ts.transpileModule(`(${found.getText(source)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInNewContext(context);
 }
+let canSelect;
+function findCanSelect(node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === "canSelect") {
+    canSelect = new Script(node.initializer.getText(source));
+  }
+  ts.forEachChild(node, findCanSelect);
+}
+findCanSelect(source);
+
 function fixture(loadDirectories) {
   const state = {};
-  const context = { Error, loadDirectories, navigationRef: { current: 0 }, onCancel() {}, onSelect: (path) => { state.selected = path; }, canSelect: true, hasUncommittedPath: true, typedPath: "/alias/../link/", currentPath: "/old" };
+  const context = { Error, loadDirectories, navigationRef: { current: 0 }, editRef: { current: 0 }, selectNavigationRef: { current: null }, onCancel() {}, onSelect: (path) => { state.selected = path; }, hasUncommittedPath: true, typedPath: "/alias/../link/", currentPath: "/old" };
   for (const key of ["Loading", "LoadError", "CurrentPath", "ParentDirectory", "PathInput", "Directories", "Drives"]) context[`set${key}`] = (value) => { state[key] = value; };
   context.navigateTo = callback("navigateTo", context);
+  Object.defineProperty(context, "canSelect", { get: () => canSelect.runInNewContext({ typedPath: context.typedPath, busy: false, loading: state.Loading }) });
   return { state, context, select: callback("handleSelect", context), cancel: callback("cancel", context), editPath: inputChange(context) };
 }
 test("Select browses typed input and chooses the canonical folder", async () => {
@@ -57,22 +67,39 @@ test("refused, superseded and cancelled Select never select a stale folder", asy
   }
 });
 
+test("typing during the opening browse preserves input and still populates the listing", async () => {
+  const listing = Promise.withResolvers();
+  const f = fixture(() => listing.promise);
+  const opening = f.context.navigateTo();
+  f.editPath({ target: { value: "/typed" } });
+  const directories = [{ name: "subdir", path: "/opened/subdir" }];
+  listing.resolve({ path: "/opened", parentPath: "/", directories });
+  await opening;
+  assert.equal(f.state.PathInput, "/typed");
+  assert.equal(f.state.CurrentPath, "/opened");
+  assert.equal(f.state.ParentDirectory, "/");
+  assert.deepEqual(f.state.Directories, directories);
+  assert.equal(f.state.Loading, false);
+});
+
 for (const refusal of [false, true]) {
   test(`editing the bound path input cancels a pending Select (${refusal ? "late error" : "late success"})`, async () => {
-    let resolve, reject;
-    const f = fixture(() => new Promise((yes, no) => { resolve = yes; reject = no; }));
+    const old = Promise.withResolvers();
+    const next = Promise.withResolvers();
+    const f = fixture((path) => path === "/new-choice" ? next.promise : old.promise);
     const selecting = f.select();
     assert.equal(f.state.Loading, true);
     f.editPath({ target: { value: "/new-choice" } });
     assert.equal(f.state.Loading, false, "editing must make the new path selectable without waiting");
-    if (refusal) reject(new Error("old path failed")); else resolve({ path: "/old-choice-realpath" });
+    f.context.typedPath = f.state.PathInput;
+    const fresh = f.select();
+    assert.equal(f.state.Loading, true, "the next Select starts while the original browse is pending");
+    if (refusal) old.reject(new Error("old path failed")); else old.resolve({ path: "/old-choice-realpath" });
     await selecting;
     assert.equal(f.state.selected, undefined);
     assert.equal(f.state.PathInput, "/new-choice");
     assert.equal(f.state.LoadError, null);
-    f.context.typedPath = f.state.PathInput;
-    const fresh = f.select();
-    resolve({ path: "/new-choice-realpath" });
+    next.resolve({ path: "/new-choice-realpath" });
     await fresh;
     assert.equal(f.state.selected, "/new-choice-realpath");
   });

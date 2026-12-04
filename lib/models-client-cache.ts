@@ -19,6 +19,8 @@ export type ModelsResponse = {
   modelError?: string;
   modelScopeWarnings?: string[];
   allModelList?: ModelEntry[];
+  /** Asked folder was missing and models fell back to its repository root. */
+  missingCwd?: string;
 };
 
 type CacheEntry = {
@@ -95,7 +97,11 @@ export function loadModelsWithClientCache(
     .then(loader)
     .then((data) => {
       if (data.modelError && (data.modelList?.length ?? 0) === 0) {
-        throw new Error(data.modelError);
+        const error = new Error(data.modelError);
+        if (typeof data.missingCwd === "string" && data.missingCwd) {
+          Object.assign(error, { reason: "cwd-missing", cwd: data.missingCwd });
+        }
+        throw error;
       }
       entries.delete(key);
       entries.set(key, { data, loadedAt: Date.now() });

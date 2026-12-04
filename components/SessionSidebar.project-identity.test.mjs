@@ -20,5 +20,5 @@ test("custom cwd selection installs validated identity before changing cwd", () 
 
 test("custom cwd selection remembers the last validated path for the picker", () => {
   assert.match(customPathSource, /saveLastCustomCwd\(data\.cwd\)/);
-  assert.match(source, /initialPath=\{customPathValue\}/);
+  assert.match(source, /initialPath=\{customPathMode === "new-session" && customPathValue === removedCwd \? undefined : customPathValue\}/);
 });

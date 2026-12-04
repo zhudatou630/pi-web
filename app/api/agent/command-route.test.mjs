@@ -127,3 +127,25 @@ test("direct prompts to a running subagent are routed as steering", async (t) =>
   assert.equal(stored.abortRequested, true);
   assert.equal(aborted, 1);
 });
+
+test("POST /api/agent/[id] marks queued subagent prompt refusals as prompt_rejected", async (t) => {
+  const id = "subagent-queued-1";
+  const previousRuns = globalThis.__piSubagentRuns;
+  globalThis.__piSubagentRuns = new Map([[id, {
+    run: { sessionId: id, status: "queued" },
+  }]]);
+  t.after(() => {
+    globalThis.__piSubagentRuns = previousRuns;
+  });
+
+  const promptResponse = await POST(new Request(`http://localhost/api/agent/${id}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "prompt", message: "hello" }),
+  }), { params: Promise.resolve({ id }) });
+  const promptBody = await promptResponse.json();
+  assert.equal(promptResponse.status, 409);
+  assert.equal(promptBody.error, "Subagent is queued");
+  assert.equal(promptBody.code, "prompt_rejected");
+  assert.equal(promptBody.accepted, false);
+});

@@ -26,6 +26,7 @@ function installRunningSubagent(t) {
   let running = true;
   const steered = [];
   let aborts = 0;
+  let steerError;
   const entries = [{
     type: "custom",
     customType: "pi-web:subagent",
@@ -51,7 +52,10 @@ function installRunningSubagent(t) {
     sessionFile: `/tmp/${id}.jsonl`,
     inner: {
       sessionManager: { getEntries: () => entries },
-      steer: async (message) => { steered.push(message); },
+      steer: async (message) => {
+        if (steerError) throw steerError;
+        steered.push(message);
+      },
       abort: async () => { aborts += 1; },
     },
   }]]);
@@ -63,6 +67,7 @@ function installRunningSubagent(t) {
     steered,
     get aborts() { return aborts; },
     stop() { running = false; },
+    failSteering(error) { steerError = error; },
   };
 }
 
@@ -91,6 +96,15 @@ test("subagent route validates actions and rejects commands after completion", a
   assert.equal(response.status, 400);
   response = await POST(request({ action: "unknown" }), context);
   assert.equal(response.status, 400);
+
+  response = await POST(new Request(request({}).url, { method: "POST", body: "{" }), context);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "Request body must be JSON" });
+
+  state.failSteering(Object.assign(new Error("Upstream worker is not running"), { status: 409 }));
+  response = await POST(request({ action: "steer", message: "continue" }), context);
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: "Upstream worker is not running" });
 
   state.stop();
   response = await POST(request({ action: "abort" }), context);

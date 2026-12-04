@@ -4,12 +4,19 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { formatRelativeTime } from "@/lib/i18n/format";
 import type { Routine, RoutineRun } from "@/lib/routines";
-import { describeSchedule } from "@/lib/routine-summary";
+import type { MessageKey } from "@/lib/i18n/types";
+import { describeSchedule, ROUTINE_SKIP_KEYS, ROUTINE_STATUS_KEYS } from "@/lib/routine-summary";
 import { THINKING_LEVEL_LABELS } from "@/lib/thinking-levels";
 import { exactToolPreset } from "@/lib/tool-presets";
 import type { SessionInfo } from "@/lib/types";
 import { CollapsibleQuote } from "./CollapsibleQuote";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
+
+const TRIGGER_KEYS: Record<RoutineRun["trigger"], MessageKey> = {
+  schedule: "routines.trigger.schedule",
+  catch_up: "routines.trigger.catch_up",
+  manual: "routines.trigger.manual",
+};
 
 type RoutineView = Routine & { nextRunAt: string | null };
 
@@ -241,9 +248,9 @@ export function RoutineOverview({
                 {routine.runs.map((run) => {
                   const bad = run.status === "failed" || run.status === "timed_out" || run.status === "aborted";
                   const note = [
-                    run.status === "succeeded" ? null : t(`routines.status.${run.status}`),
-                    run.skipReason && t(`routines.skip.${run.skipReason}`),
-                    run.trigger !== "schedule" && t(`routines.trigger.${run.trigger}`),
+                    run.status === "succeeded" ? null : t(ROUTINE_STATUS_KEYS[run.status]),
+                    run.skipReason && t(ROUTINE_SKIP_KEYS[run.skipReason]),
+                    run.trigger !== "schedule" && t(TRIGGER_KEYS[run.trigger]),
                     run.branch && t("routines.overview.branch", { branch: run.branch }),
                   ].filter(Boolean).join(" · ");
                   const content = (

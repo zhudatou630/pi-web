@@ -32,7 +32,16 @@ import { shortenPath, useModelOptions } from "./AgentEditor";
 import { NewSessionCwdControl } from "./ChatWindow";
 import { RoutineSchedulePicker, scheduleDraftProblem } from "./RoutineSchedulePicker";
 import { RoutineOverview } from "./RoutineOverview";
-import { describeSchedule, listJoin } from "@/lib/routine-summary";
+import type { MessageKey } from "@/lib/i18n/types";
+import { describeSchedule, listJoin, ROUTINE_STATUS_KEYS } from "@/lib/routine-summary";
+
+const SCHEDULE_PROBLEM_KEYS: Record<NonNullable<ReturnType<typeof scheduleDraftProblem>>, MessageKey> = {
+  noDays: "routines.schedule.noDays",
+  noMonthDays: "routines.schedule.noMonthDays",
+  noCron: "routines.schedule.noCron",
+  badEnd: "routines.schedule.badEnd",
+  badDate: "routines.schedule.badDate",
+};
 
 type WorktreeInfo = Parameters<typeof NewSessionCwdControl>[0]["worktreeInfo"];
 
@@ -377,7 +386,7 @@ export function RoutinesView({ active, cwd, projectPaths, projectNameByRoot, wor
                           <span className={`routine-card-state${running ? " is-running" : routine.enabled ? "" : " is-paused"}`}>{state}</span>
                           {last && !running && (
                             <span className={last.status === "failed" || last.status === "timed_out" ? "is-bad" : undefined}>
-                              {t("routines.lastRun", { status: t(`routines.status.${last.status}`), when: formatWhen(last.startedAt, locale, timeZone) })}
+                              {t("routines.lastRun", { status: t(ROUTINE_STATUS_KEYS[last.status]), when: formatWhen(last.startedAt, locale, timeZone) })}
                             </span>
                           )}
                         </span>
@@ -580,7 +589,7 @@ function RoutineDetail({ routine, timeZone, defaultCwd, projectPaths, projectNam
   };
   const toolPreset = presetFromToolNames(draft.toolNames);
   const problem = scheduleDraftProblem(draft.schedule);
-  const scheduleIssue = problem ? t(`routines.schedule.${problem}`)
+  const scheduleIssue = problem ? t(SCHEDULE_PROBLEM_KEYS[problem])
     : preview.error ?? (schedule.kind !== "manual" && preview.runs.length === 0 && draft.enabled ? t("routines.schedule.neverRuns")
       : preview.tooOften ? t("routines.schedule.tooOften", { minutes: minGap / 60_000 }) : null);
   const canSave = !saving && (routine === null || dirty) && Boolean(draft.name.trim() && draft.prompt.trim() && draft.cwd) && !scheduleIssue;

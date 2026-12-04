@@ -1,5 +1,6 @@
 "use client";
 
+import type { MessageKey, Translate } from "@/lib/i18n/types";
 import React, { useRef, useState, useCallback, useEffect, useId, useLayoutEffect, useImperativeHandle, useMemo, useSyncExternalStore, forwardRef, KeyboardEvent } from "react";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
@@ -139,7 +140,7 @@ export interface ChatInputHandle {
 const TOOL_PRESETS = ["configured", "chat-only", "read-only", "default", "full"] as const;
 type ToolPresetLabel = typeof TOOL_PRESETS[number];
 // The ids above stay as the toolbar's lowercase state label (docs/ui.md); menu rows show these.
-const TOOL_PRESET_NAME_KEYS: Record<ToolPresetLabel, string> = {
+const TOOL_PRESET_NAME_KEYS: Record<ToolPresetLabel, MessageKey> = {
   configured: "chat.toolPresetConfigured",
   "chat-only": "chat.chatOnly",
   "read-only": "chat.toolPresetReadOnly",
@@ -275,7 +276,7 @@ function formatTokenCount(tokens: number): string {
 
 type BuiltinSlashCommand = {
   name: string;
-  description: string;
+  description: MessageKey;
   source: "builtin";
   availableWhileStreaming?: boolean;
 };
@@ -352,7 +353,7 @@ export function prependImageMentions(message: string, paths: string[]): string {
 
 const SLASH_SOURCES: SlashCommandSource[] = ["builtin", "extension", "prompt", "skill"];
 
-const SLASH_SOURCE_GROUP_LABEL_KEYS: Record<SlashCommandSource, string> = {
+const SLASH_SOURCE_GROUP_LABEL_KEYS: Record<SlashCommandSource, MessageKey> = {
   builtin: "chat.builtIn",
   extension: "chat.extensions",
   prompt: "chat.prompts",
@@ -366,7 +367,7 @@ const SLASH_SOURCE_ORDER: Record<SlashCommandSource, number> = {
   skill: 3,
 };
 
-function slashMatchRank(command: SlashCommandPaletteItem, query: string, t: (key: string) => string): number {
+function slashMatchRank(command: SlashCommandPaletteItem, query: string, t: Translate): number {
   const fullName = command.name.toLowerCase();
   // Rank by the bare skill name, but keep the full name so a typed `/skill:…` prefix still matches.
   const nameRank = Math.min(...[fullName.replace(/^skill:/, ""), fullName].map((name) =>
@@ -375,7 +376,7 @@ function slashMatchRank(command: SlashCommandPaletteItem, query: string, t: (key
   return getSlashDescription(command, t).toLowerCase().includes(query) ? 3 : 4;
 }
 
-export function filterSlashCommands(commands: SlashCommandPaletteItem[], query: string, t: (key: string) => string): SlashCommandPaletteItem[] {
+export function filterSlashCommands(commands: SlashCommandPaletteItem[], query: string, t: Translate): SlashCommandPaletteItem[] {
   const nameMatches = commands.filter((command) => slashMatchRank(command, query, t) < 3);
   const matches = nameMatches.length ? nameMatches : commands.filter((command) => getSlashDescription(command, t).toLowerCase().includes(query));
   return matches.sort((a, b) => slashMatchRank(a, query, t) - slashMatchRank(b, query, t)
@@ -383,7 +384,7 @@ export function filterSlashCommands(commands: SlashCommandPaletteItem[], query: 
     || TEXT_COLLATOR.compare(a.name, b.name));
 }
 
-function getSlashDescription(command: SlashCommandPaletteItem, t: (key: string) => string): string {
+function getSlashDescription(command: SlashCommandPaletteItem, t: Translate): string {
   return command.source === "builtin" ? t(command.description) : command.description ?? "";
 }
 
@@ -520,16 +521,16 @@ async function reencodeImageFile(file: File): Promise<{ data: string; mimeType: 
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
     const ctx = canvas.getContext("2d");
-    if (!ctx) return original();
+    if (!ctx) return await original();
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     const data = canvas.toDataURL("image/jpeg", CLIENT_JPEG_QUALITY).split(",")[1];
     return data && data.length < Math.ceil(file.size / 3) * 4
       ? { data, mimeType: "image/jpeg" }
-      : original();
+      : await original();
   } catch {
-    return original();
+    return await original();
   } finally {
     bitmap.close();
   }

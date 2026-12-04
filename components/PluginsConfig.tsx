@@ -1,5 +1,6 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PluginPackageInfo, PluginResourceInfo, PluginStandaloneExtensionInfo, PluginUpdateResult, PluginsResponse } from "@/lib/api-types";
 import { isImeComposing } from "@/lib/ime";
@@ -24,6 +25,11 @@ import {
   SettingsRow,
   SettingsSegmented,
 } from "./SettingsUi";
+
+const SCOPE_KEYS: Record<PluginScope, MessageKey> = {
+  global: "skills.group.global",
+  project: "skills.group.project",
+};
 
 type PluginScope = PluginPackageInfo["scope"];
 type PluginAction = "install" | "remove" | "update" | "disable" | "enable";
@@ -755,7 +761,7 @@ export function PluginsConfig({
               ) : (
                 <>
                   {groupedPackages.map((group) => (
-                    <SettingsGroup key={group.scope} title={<CountedTitle label={t(`skills.group.${group.scope}`)} count={group.packages.length} />}>
+                    <SettingsGroup key={group.scope} title={<CountedTitle label={t(SCOPE_KEYS[group.scope])} count={group.packages.length} />}>
                       {group.packages.map((pkg) => {
                         const key = packageKey(pkg);
                         const busy = busyKey?.endsWith(key) ?? false;

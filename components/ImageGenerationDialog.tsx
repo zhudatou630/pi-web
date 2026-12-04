@@ -1,5 +1,6 @@
 "use client";
 
+import type { Translate } from "@/lib/i18n/types";
 import { ImageAttachmentStrip } from "./ImageAttachmentStrip";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ModalDialog } from "./ModalDialog";
@@ -19,7 +20,7 @@ function selectedOption(connection: ImageConnectionView | undefined, list: "size
   return values?.[0] ?? "";
 }
 
-export function ratioLabel(t: (key: string) => string, value: string): string {
+export function ratioLabel(t: Translate, value: string): string {
   const kind = imageRatioKind(value);
   if (kind === "auto") return t("image.aspectAuto");
   if (kind === "square") return `${t("image.aspectSquare")} ${value}`;
@@ -32,7 +33,7 @@ export function resolutionLabel(value: string): string {
   return value.toUpperCase();
 }
 
-export function qualityLabel(t: (key: string) => string, value: string): string {
+export function qualityLabel(t: Translate, value: string): string {
   if (value === "auto") return t("image.qualityAuto");
   if (value === "low") return t("image.qualityLow");
   if (value === "medium") return t("image.qualityMedium");

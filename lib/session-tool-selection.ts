@@ -1,4 +1,5 @@
 import type { SessionManager } from "@earendil-works/pi-coding-agent";
+import { refusal } from "./errors";
 import { PRESET_FULL } from "./tool-presets";
 import type { SessionEntry } from "./types";
 
@@ -62,7 +63,7 @@ export function isSessionToolSelectionCleared(entries: readonly SessionEntry[]):
 export function validateSessionToolSelection(tools: unknown): string[] {
   const parsed = parseToolSelectionData({ version: 1, tools });
   if (parsed === undefined || parsed === CLEARED) {
-    throw new Error("toolNames must contain only built-in tool names");
+    throw refusal("toolNames must contain only built-in tool names", 400);
   }
   return parsed;
 }

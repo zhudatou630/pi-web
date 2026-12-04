@@ -15,6 +15,8 @@ test("missing-cwd responses survive independently bundled routes", async (t) => 
   const cwd = await mkdtemp(join(tmpdir(), "pi-missing-cwd-"));
   await rm(cwd, { recursive: true });
   const previous = globalThis.__piSessions;
+  const previousRoots = globalThis.__piAllowedRootsCache;
+  globalThis.__piAllowedRootsCache = { roots: new Set([cwd]), expiresAt: Infinity };
   // Plain fields deliberately avoid any shared error constructor.
   globalThis.__piSessions = new Map([["missing-cwd", {
     isAlive: () => true,
@@ -22,7 +24,10 @@ test("missing-cwd responses survive independently bundled routes", async (t) => 
     inner: { sessionManager: { getEntries: () => [] } },
     send: async () => { throw Object.assign(new Error("Gone"), { reason: "cwd-missing", cwd }); },
   }]]);
-  t.after(() => { globalThis.__piSessions = previous; });
+  t.after(() => {
+    globalThis.__piSessions = previous;
+    globalThis.__piAllowedRootsCache = previousRoots;
+  });
   const responses = [
     await models.GET(new Request(`http://localhost/api/models?cwd=${encodeURIComponent(cwd)}`)),
     await newAgent.POST(new Request("http://localhost/api/agent/new", { method: "POST", body: JSON.stringify({ cwd, type: "prompt" }) })),

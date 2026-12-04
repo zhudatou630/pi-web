@@ -1,5 +1,7 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
+import { mcpBuiltinLabel } from "@/lib/mcp-view";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   McpServerView,
@@ -31,6 +33,13 @@ import { SettingsScopeControl } from "./SettingsScope";
 import { ReloadNotice } from "./ReloadNotice";
 import { AgentDetail, AgentSaveFooter, useAgentEditor } from "./AgentEditor";
 import { AgentsImportDialog } from "./AgentsImportDialog";
+
+const RESOURCE_TYPE_KEYS: Record<ProjectResourceItem["type"], MessageKey> = {
+  extensions: "project.type.extensions",
+  skills: "project.type.skills",
+  prompts: "project.type.prompts",
+  themes: "project.type.themes",
+};
 
 function shortenPath(path: string): string {
   return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
@@ -325,9 +334,9 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
     .sort((a, b) => a.label.localeCompare(b.label));
   // pi's built-in mcp/codemode/tool-search extensions (`builtin:<name>`) belong with the MCP servers.
   const isBuiltin = (item: ProjectResourceItem) => item.type === "extensions" && item.path.startsWith("builtin:");
-  const builtinName = (item: ProjectResourceItem) => item.path.slice("builtin:".length);
+  const builtinLabel = (item: ProjectResourceItem) => mcpBuiltinLabel(item.path.slice("builtin:".length), t);
   const visibleBuiltins = groups.flatMap((group) => group.items.filter(isBuiltin))
-    .filter((item) => hasAllTerms(`mcp ${t(`mcp.builtin.${builtinName(item)}`)}`.toLowerCase()));
+    .filter((item) => hasAllTerms(`mcp ${builtinLabel(item)}`.toLowerCase()));
   const standalone = visible
     .filter((group) => group.origin === "top-level")
     .map((group) => ({ ...group, items: group.items.filter((item) => !isBuiltin(item)) }))
@@ -347,7 +356,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
         : sync.kind === "subdirectory" ? t("project.sync.subdirectory")
           : null;
 
-  const typeLabel = (item: ProjectResourceItem) => t(`project.type.${item.type}`);
+  const typeLabel = (item: ProjectResourceItem) => t(RESOURCE_TYPE_KEYS[item.type]);
   const itemState = (item: ProjectResourceItem) => !item.editable
     ? t("project.handWritten")
     : item.globalEnabled === null
@@ -499,7 +508,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
                 <SettingsGroup title={<CountedTitle label={t("settings.mcp")} count={visibleMcpServers.length + visibleBuiltins.length} />}>
                   {mcpBuiltinOff && visibleMcpServers.length > 0 && <p role="status" className="settings-row-message">{t("mcp.builtinOff")}</p>}
                   {/* First: the MCP servers switch describes "the servers below". */}
-                  {visibleBuiltins.map((item) => itemRow(item, false, t(`mcp.builtin.${builtinName(item)}`), ""))}
+                  {visibleBuiltins.map((item) => itemRow(item, false, builtinLabel(item), ""))}
                   {visibleMcpServers.map((server) => {
                     const replaces = server.scope === "project" && mcpReplaced.has(server.name);
                     const state = server.scope === "project" ? t(replaces ? "mcp.overridden" : "project.projectOnly") : null;

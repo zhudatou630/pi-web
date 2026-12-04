@@ -1,10 +1,22 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { APP_ICON_COLORS, APP_MARK_PATH, APP_NAME_MAX_LENGTH, type AppIconColor, type AppIdentity } from "@/lib/app-identity-options";
 import { Select } from "./Select";
 import { SettingsRow } from "./SettingsUi";
+
+const COLOR_KEYS: Record<AppIconColor, MessageKey> = {
+  default: "settings.appIconColor.default",
+  blue: "settings.appIconColor.blue",
+  green: "settings.appIconColor.green",
+  orange: "settings.appIconColor.orange",
+  red: "settings.appIconColor.red",
+  purple: "settings.appIconColor.purple",
+  teal: "settings.appIconColor.teal",
+  pink: "settings.appIconColor.pink",
+};
 
 const ENDPOINT = "/api/app-identity";
 
@@ -93,7 +105,7 @@ export function AppIdentityRows() {
           )}
           value={saved.color}
           onChange={(color) => save({ color: color as AppIconColor })}
-          options={(Object.keys(APP_ICON_COLORS) as AppIconColor[]).map((color) => ({ value: color, label: t(`settings.appIconColor.${color}`), icon: dot(color) }))}
+          options={(Object.keys(APP_ICON_COLORS) as AppIconColor[]).map((color) => ({ value: color, label: t(COLOR_KEYS[color]), icon: dot(color) }))}
         />
       </SettingsRow>
       {error && <p role="alert" className="settings-row-message is-error">{error}</p>}

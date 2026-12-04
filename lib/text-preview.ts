@@ -1,10 +1,12 @@
 import fs from "fs";
 import { TEXT_PREVIEW_MAX_BYTES } from "./file-types";
+import { textEditInfo, type TextEditInfo } from "./text-edit";
 
 export interface TextPreviewChunk {
   content: string;
   nextOffset: number;
   truncated: boolean;
+  edit?: TextEditInfo;
 }
 
 function utf8SequenceLength(byte: number): number {
@@ -54,11 +56,13 @@ export function readTextPreviewChunk(
   }
 
   const nextOffset = offset + end;
+  const truncated = nextOffset < fileSize;
   return {
     content: encoding === "utf8"
       ? buffer.toString("utf8", 0, end)
       : new TextDecoder(encoding, { ignoreBOM: true }).decode(buffer.subarray(offset === 0 ? 2 : 0, end)),
     nextOffset,
-    truncated: nextOffset < fileSize,
+    truncated,
+    ...(offset === 0 && { edit: truncated ? { editable: false, reason: "size" } : textEditInfo(buffer.subarray(0, end)) }),
   };
 }

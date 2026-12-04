@@ -1,3 +1,4 @@
+import { existsSync } from "fs";
 import { stat } from "fs/promises";
 import { resolve } from "path";
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -9,11 +10,12 @@ import {
   type ModelsData,
 } from "@/lib/models-cache";
 import { orderAllModels, orderSelectorModels, resolveVisibleModels, selectInitialModelScope } from "@/lib/model-scope";
-import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+import { getAllowedFileRoots, isExistingFilePathAllowed, isMissingFilePathAllowed } from "@/lib/file-access";
 import { collectProviderListingInputs, providerDisplayNames } from "@/lib/provider-listing-runtime";
 import { isRecord } from "@/lib/model-config-validation";
 import { readModelsConfig } from "@/lib/models-config-store";
 import { getModelsConfigReadServices } from "@/lib/model-config-services";
+import { inferRemovedWorktree } from "@/lib/worktree";
 
 export const dynamic = "force-dynamic";
 
@@ -101,7 +103,25 @@ const EMPTY_MODELS: ModelsData = {
 
 export async function GET(req: Request) {
   const requestedCwd = new URL(req.url).searchParams.get("cwd") || process.cwd();
-  const cwd = resolve(requestedCwd);
+  const resolvedRequestedCwd = resolve(requestedCwd);
+  const allowedRoots = await getAllowedFileRoots();
+  let cwd = resolvedRequestedCwd;
+
+  if (!existsSync(resolvedRequestedCwd)) {
+    const fallback = inferRemovedWorktree(resolvedRequestedCwd)?.projectRoot;
+    if (fallback && isExistingFilePathAllowed(fallback, allowedRoots) && (await stat(fallback).catch(() => null))?.isDirectory()) {
+      cwd = fallback;
+    } else if (isMissingFilePathAllowed(resolvedRequestedCwd, allowedRoots)) {
+      return Response.json(
+        { error: `Directory does not exist: ${resolvedRequestedCwd}`, reason: "cwd-missing", cwd: resolvedRequestedCwd },
+        { status: 400 },
+      );
+    } else {
+      return Response.json({ error: "Access denied" }, { status: 403 });
+    }
+  } else if (!isExistingFilePathAllowed(resolvedRequestedCwd, allowedRoots)) {
+    return Response.json({ error: "Access denied" }, { status: 403 });
+  }
 
   let cwdStat;
   try {
@@ -112,14 +132,11 @@ export async function GET(req: Request) {
   if (!cwdStat.isDirectory()) {
     return Response.json({ error: `Not a directory: ${cwd}` }, { status: 400 });
   }
-  const allowedRoots = await getAllowedFileRoots();
-  if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
-    return Response.json({ error: "Access denied" }, { status: 403 });
-  }
 
+  const missing = cwd === resolvedRequestedCwd ? {} : { missingCwd: resolvedRequestedCwd };
   try {
-    return Response.json(await loadModelsWithCache(cwd, () => loadModels(cwd)));
+    return Response.json({ ...await loadModelsWithCache(cwd, () => loadModels(cwd)), ...missing });
   } catch {
-    return Response.json(withSafeModelLoadFailure(EMPTY_MODELS));
+    return Response.json({ ...withSafeModelLoadFailure(EMPTY_MODELS), ...missing });
   }
 }

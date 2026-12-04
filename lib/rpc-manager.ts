@@ -6,6 +6,7 @@ import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@e
 import { createHash, randomUUID } from "crypto";
 import { collectExtensionIssues, type ExtensionIssue } from "./extension-diagnostics";
 import { computeLiveSessionTotalActiveMs } from "./session-timing";
+import { refusal } from "./errors";
 import { cwdMissingError } from "./missing-cwd";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
@@ -25,7 +26,7 @@ import {
   preferUserShellExtensions,
 } from "./project-command-env";
 import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, invalidateSessionPathCache, resolveSessionPath, takeCachedSessionForRpc } from "./session-reader";
-import { forkLeafWithSettings, forkSessionBefore, forkSessionBranch, getForkLeafId, writeSessionCopy } from "./session-fork";
+import { forkLeafWithSettings, forkSessionBefore, forkSessionBranch, getForkLeafId, SessionForkError, writeSessionCopy } from "./session-fork";
 import { getSessionFirstMessagePreview } from "./session-display-title";
 import { computeSessionStats } from "./session-stats";
 import { TimingRecorder } from "./model-timing";
@@ -855,7 +856,7 @@ export class AgentSessionWrapper {
     targetId: string,
     options: { summarize?: boolean; allowSameLeaf?: boolean },
   ): Promise<{ cancelled: boolean }> {
-    if (this.isRunning()) throw new Error("Cannot navigate while the session is running");
+    if (this.isRunning()) throw refusal("Cannot navigate while the session is running", 409);
     // Since pi 1.8, navigating to the current user/custom leaf moves to its parent; UI navigation
     // checks the live server leaf so multi-tab edits never skip an actual branch switch.
     if (!options.allowSameLeaf && targetId === this.inner.sessionManager.getLeafId?.()) {
@@ -1091,7 +1092,7 @@ export class AgentSessionWrapper {
     replacement: "fork" | "clone",
     operation: () => Promise<T>,
   ): Promise<T> {
-    if (this.sessionReplacement) throw new Error("Session is already being copied");
+    if (this.sessionReplacement) throw refusal("Session is already being copied", 409);
     this.sessionReplacement = replacement;
     try {
       return await operation();
@@ -1143,13 +1144,13 @@ export class AgentSessionWrapper {
     const type = command.type as string;
     const allowedDuringReplacement = COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT.has(type);
     if (this.sessionReplacement && !allowedDuringReplacement) {
-      throw new Error("Session is being copied to a new session");
+      throw refusal("Session is being copied to a new session", 409);
     }
     if (!this._alive || this._closing) {
-      throw new Error("Session is closing");
+      throw refusal("Session is closing", 409);
     }
     if (SESSION_REPLACEMENT_COMMAND_TYPES.has(type) && this.activeMutatingCommands > 0) {
-      throw new Error(`Cannot ${type} while another session command is running`);
+      throw refusal(`Cannot ${type} while another session command is running`, 409);
     }
 
     const bashStopGeneration = this.bashStopGeneration;
@@ -1172,17 +1173,17 @@ export class AgentSessionWrapper {
       if (RUN_COMMANDS.has(type) && runStopGeneration !== this.runStopGeneration) {
         throw new DOMException("Command cancelled by Stop", "AbortError");
       }
-      if (!this._alive || this._closing) throw new Error("Session is closing");
+      if (!this._alive || this._closing) throw refusal("Session is closing", 409);
       if ((type === "fork" || type === "fork_branch" || type === "clone") && isRpcSessionFileMutationReserved(this.sessionId)) {
-        throw new Error("Session file is reserved for deletion");
+        throw refusal("Session file is reserved for deletion", 409);
       }
       if (this.sessionReplacement && !allowedDuringReplacement) {
-        throw new Error("Session is being copied to a new session");
+        throw refusal("Session is being copied to a new session", 409);
       }
 
       if (type === "prompt" || type === "steer" || type === "follow_up") {
         const imageError = validateAgentImages(command.images);
-        if (imageError) throw new Error(imageError);
+        if (imageError) throw refusal(imageError, 400);
       }
       // A deleted folder stays readable, but a run there only fails its tools, and pi's
       // write would recreate the folder. Refuse as /api/agent/new does; the composer keeps the draft.
@@ -1197,7 +1198,7 @@ export class AgentSessionWrapper {
         // this submission starts a run or joins its streaming queue.
         const releaseAdmission = await this.acquirePromptAdmission();
         try {
-          if (!this.isAlive()) throw new Error("Session is closing");
+          if (!this.isAlive()) throw refusal("Session is closing", 409);
           if (compactionDelivery) {
             const index = this.compactionQueue.indexOf(compactionDelivery);
             if (index === -1) return null; // Recall won admission.
@@ -1205,7 +1206,7 @@ export class AgentSessionWrapper {
             this.emit({ type: "queue_update" });
           }
           if (this.shellRunning || this.directImageAbortController) {
-            throw new Error("Cannot send a prompt while another session command is running");
+            throw refusal("Cannot send a prompt while another session command is running", 409);
           }
           this.renewExtensionUiStop();
           const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
@@ -1378,7 +1379,7 @@ export class AgentSessionWrapper {
 
       case "set_model": {
         const { provider, modelId, thinkingLevel: explicitLevel } = command as { provider: string; modelId: string; thinkingLevel?: unknown };
-        if (explicitLevel !== undefined && !isThinkingLevel(explicitLevel)) throw new Error("Invalid thinking level");
+        if (explicitLevel !== undefined && !isThinkingLevel(explicitLevel)) throw refusal("Invalid thinking level", 400);
         // Re-read saved definitions even for a known id; failed refreshes leave cached models usable.
         await this.inner.modelRuntime.refresh({
           allowNetwork: false,
@@ -1386,7 +1387,7 @@ export class AgentSessionWrapper {
           signal: AbortSignal.timeout(15_000),
         }).catch(() => undefined);
         const model = this.inner.modelRuntime.getModel(provider, modelId);
-        if (!model) throw new Error(`Model not found: ${provider}/${modelId}`);
+        if (!model) throw refusal(`Model not found: ${provider}/${modelId}`, 400);
         const previous = this.inner.model;
         if (!isDeepStrictEqual(previous, model)) {
           const sameId = previous?.provider === model.provider && previous.id === model.id;
@@ -1415,16 +1416,16 @@ export class AgentSessionWrapper {
 
       case "fork": {
         if (this.isSessionRunningForReplacement()) {
-          throw new Error("Cannot fork while the session is running");
+          throw refusal("Cannot fork while the session is running", 409);
         }
         const entryId = command.entryId as string;
         if (this.inner.sessionManager.isPersisted()) {
           // The copy reads the file; an entry this runtime has not seen would skip the extension's guard.
-          if (!this.inner.sessionManager.getEntry(entryId)) throw new Error("Invalid entry ID for forking");
+          if (!this.inner.sessionManager.getEntry(entryId)) throw refusal("Invalid entry ID for forking", 400);
           if (await this.forkCancelledByExtension(entryId, "before")) return { cancelled: true };
         }
         this.validateCopyAfterHook("fork");
-        return this.withSessionReplacement("fork", async () => {
+        return await this.withSessionReplacement("fork", async () => {
           const sessionManager = this.inner.sessionManager;
           const currentSessionFile = this.inner.sessionFile;
 
@@ -1442,7 +1443,7 @@ export class AgentSessionWrapper {
 
       case "fork_branch": {
         if (command.entryId !== undefined && (typeof command.entryId !== "string" || !command.entryId)) {
-          throw new Error("Invalid entry ID for forking");
+          throw refusal("Invalid entry ID for forking", 400);
         }
         // Copy only persisted entries on a separate manager, even during a prompt or ! shell.
         // Keep leaf selection and copying in the same synchronous turn.
@@ -1456,11 +1457,11 @@ export class AgentSessionWrapper {
         if (before) {
           const entry = typeof entryId === "string" ? this.inner.sessionManager.getEntry(entryId) : undefined;
           if (command.side === true || !command.entryId || entry?.type !== "message" || entry.message.role !== "user") {
-            throw new Error("Invalid user entry for forking");
+            throw refusal("Invalid user entry for forking", 400);
           }
           // Do not bypass a replacement guard or run its extension UI during the source run.
           if (this.inner.extensionRunner.hasHandlers?.("session_before_fork")) {
-            throw new Error("An extension guards message forks. Try again when the session is idle.");
+            throw refusal("An extension guards message forks. Try again when the session is idle.", 409);
           }
         }
         const fork = before
@@ -1473,7 +1474,7 @@ export class AgentSessionWrapper {
 
       case "clone": {
         if (this.isSessionRunningForReplacement()) {
-          throw new Error("Cannot clone while the session is running");
+          throw refusal("Cannot clone while the session is running", 409);
         }
         const sessionManager = this.inner.sessionManager;
         const currentSessionFile = this.inner.sessionFile;
@@ -1489,7 +1490,7 @@ export class AgentSessionWrapper {
         this.validateCopyAfterHook("clone");
         if (!sessionManager.getEntry(leafId) || this.inner.sessionFile !== currentSessionFile
           || !existsSync(currentSessionFile)) return { cancelled: true };
-        return this.withSessionReplacement("clone", async () => {
+        return await this.withSessionReplacement("clone", async () => {
           const sessionDir = sessionManager.getSessionDir();
           const sourceManager = SessionManager.open(currentSessionFile, sessionDir, sessionManager.getCwd());
           const sideParentId = sideChatParentId(sourceManager.getHeader());
@@ -1507,7 +1508,7 @@ export class AgentSessionWrapper {
 
       case "bug_report": {
         if (this.isSessionRunningForReplacement()) {
-          throw new Error("Cannot report a bug while the session is running");
+          throw refusal("Cannot report a bug while the session is running", 409);
         }
         return await this.withFinalIdleReset(() =>
           runBugReport(this.inner, (command.hint as string | undefined)?.trim() || undefined)
@@ -1515,17 +1516,17 @@ export class AgentSessionWrapper {
       }
 
       case "navigate_tree": {
-        return this.navigateTree(command.targetId as string, {});
+        return await this.navigateTree(command.targetId as string, {});
       }
 
       case "set_thinking_level": {
-        if (!isThinkingLevel(command.level)) throw new Error("Invalid thinking level");
+        if (!isThinkingLevel(command.level)) throw refusal("Invalid thinking level", 400);
         this.applyExplicitThinkingLevel(command.level);
         return null;
       }
 
       case "compact": {
-        if (this.shellRunning) throw new Error("Cannot compact while a shell command is running");
+        if (this.shellRunning) throw refusal("Cannot compact while a shell command is running", 409);
         this.renewExtensionUiStop();
         try {
           return await this.withFinalIdleReset(() =>
@@ -1537,8 +1538,8 @@ export class AgentSessionWrapper {
       }
 
       case "set_session_name": {
-        const name = (command.name as string | undefined)?.trim();
-        if (!name) throw new Error("Session name cannot be empty");
+        const name = typeof command.name === "string" ? command.name.trim() : "";
+        if (!name) throw refusal("Session name cannot be empty", 400);
         this.inner.setSessionName(name);
         invalidateSessionListCache();
         return null;
@@ -1595,7 +1596,7 @@ export class AgentSessionWrapper {
       case "get_argument_completions": {
         const { name, prefix } = command;
         if (typeof name !== "string" || typeof prefix !== "string") {
-          throw new Error("name and prefix must be strings");
+          throw refusal("name and prefix must be strings", 400);
         }
         try {
           const complete = this.inner.extensionRunner.getCommand(name)?.getArgumentCompletions;
@@ -1636,9 +1637,9 @@ export class AgentSessionWrapper {
       }
 
       case IMAGE_DIRECT_COMMAND: {
-        if (this.isRunning()) throw new Error("Cannot generate an image while the session is busy");
+        if (this.isRunning()) throw refusal("Cannot generate an image while the session is busy", 409);
         const requestId = typeof command.requestId === "string" && command.requestId ? command.requestId : null;
-        if (!requestId) throw new Error("Image generation requestId is required");
+        if (!requestId) throw refusal("Image generation requestId is required", 400);
         if (this.pendingImageCancellationId === requestId) {
           this.pendingImageCancellationId = null;
           throw new DOMException("Image generation cancelled", "AbortError");
@@ -1653,12 +1654,12 @@ export class AgentSessionWrapper {
           const sourceImages = command.sourceImages ?? (command.sourceImage === undefined ? undefined : [command.sourceImage]);
           if (sourceImages !== undefined) {
             // Source images picked in the input-bar dialog are stored in the cwd and follow any reference already named.
-            if (!Array.isArray(sourceImages) || !sourceImages.every(isBase64ImageWithinLimits)) throw new Error("sourceImages must be base64 images within the attachment size limit");
+            if (!Array.isArray(sourceImages) || !sourceImages.every(isBase64ImageWithinLimits)) throw refusal("sourceImages must be base64 images within the attachment size limit", 400);
             // Validate the whole request before writing files, so a rejected one leaves none behind.
             const parsed = parseImageGenerationRequest(request);
             const named = parsed.reference_images ?? [];
             if (named.length + sourceImages.length > MAX_REFERENCE_IMAGES) {
-              throw new Error(`At most ${MAX_REFERENCE_IMAGES} reference images are supported per request`);
+              throw refusal(`At most ${MAX_REFERENCE_IMAGES} reference images are supported per request`, 400);
             }
             const saved = [];
             for (const image of sourceImages) saved.push(await saveSourceImage(this.cwd, image));
@@ -1695,7 +1696,7 @@ export class AgentSessionWrapper {
 
       case IMAGE_ABORT_COMMAND: {
         const requestId = typeof command.requestId === "string" && command.requestId ? command.requestId : null;
-        if (!requestId) throw new Error("Image generation requestId is required");
+        if (!requestId) throw refusal("Image generation requestId is required", 400);
         if (this.directImageRequestId === requestId) {
           this.directImageAbortController?.abort(new DOMException("Image generation cancelled", "AbortError"));
         } else {
@@ -1714,7 +1715,7 @@ export class AgentSessionWrapper {
         // A reload invalidates the extension ctx a running turn still holds; the
         // turn would then fail at its next extension hook. pi refuses too.
         if (this.isSessionRunningForReplacement()) {
-          throw new Error("Wait for the current response to finish before reloading.");
+          throw refusal("Wait for the current response to finish before reloading.", 409);
         }
         this.renewExtensionUiStop();
         const activeToolNames = this.inner.getActiveToolNames();
@@ -1722,7 +1723,7 @@ export class AgentSessionWrapper {
         // A prompt may have been admitted while extensions were binding.
         // ponytail: check, not a reservation; a prompt admitted during inner.reload() itself is not blocked.
         if (this.isSessionRunningForReplacement()) {
-          throw new Error("Wait for the current response to finish before reloading.");
+          throw refusal("Wait for the current response to finish before reloading.", 409);
         }
         this.syncProjectTrust();
         this.beginExtensionReload();
@@ -1762,9 +1763,9 @@ export class AgentSessionWrapper {
 
       case "set_cache_keepalive": {
         const keepalive = this.cacheKeepalive;
-        if (!keepalive) throw new Error("Cache keepalive is unavailable for this session");
-        if (typeof command.enabled !== "boolean") throw new Error("enabled must be a boolean");
-        if (command.enabled && !keepalive.status().available) throw new Error("Cache keepalive needs an Anthropic Messages model");
+        if (!keepalive) throw refusal("Cache keepalive is unavailable for this session", 409);
+        if (typeof command.enabled !== "boolean") throw refusal("enabled must be a boolean", 400);
+        if (command.enabled && !keepalive.status().available) throw refusal("Cache keepalive needs an Anthropic Messages model", 409);
         keepalive.setEnabled(command.enabled);
         return keepalive.status();
       }
@@ -1772,7 +1773,7 @@ export class AgentSessionWrapper {
       case "bash": {
         // shortcut: shell/agent work stays mutually exclusive; parallel execution needs pending-result, compaction and Stop reconciliation.
         if (this.pendingPromptCount > 0 || this.directImageAbortController || this.inner.isStreaming || this.inner.isCompacting || this.shellRunning) {
-          throw Object.assign(new Error("Cannot run a shell command while the session is busy"), { code: "bash_busy" });
+          throw Object.assign(refusal("Cannot run a shell command while the session is busy", 409), { code: "bash_busy" });
         }
         const bashCommand = command.command as string;
         const excludeFromContext = command.excludeFromContext === true;
@@ -1787,7 +1788,7 @@ export class AgentSessionWrapper {
             throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: EXTENSION_REPORTED_CODE });
           });
           controller.signal.throwIfAborted();
-          if (!this.isAlive()) throw new Error("Session is closing");
+          if (!this.isAlive()) throw refusal("Session is closing", 409);
           let result;
           if (hooked?.result) {
             result = hooked.result;
@@ -1833,8 +1834,13 @@ export class AgentSessionWrapper {
       }
 
         default:
-          throw new Error(`Unsupported command: ${type}`);
+          throw refusal(`Unsupported command: ${type}`, 400);
       }
+    } catch (error) {
+      if ((type === "fork" || type === "fork_branch") && error instanceof SessionForkError) {
+        throw Object.assign(refusal(error.message, error.code === "not_found" ? 404 : 409), { code: error.code });
+      }
+      throw error;
     } finally {
       if (tracksMutation) this.activeMutatingCommands = Math.max(0, this.activeMutatingCommands - 1);
       this.checkExtensionShutdown();
@@ -2023,7 +2029,7 @@ export class AgentSessionWrapper {
     factory: unknown,
     options?: unknown,
   ): Promise<T> {
-    if (!this.isAlive()) return Promise.reject(new Error("Session is closing; no dialog can be shown"));
+    if (!this.isAlive()) return Promise.reject(refusal("Session is closing; no dialog can be shown", 409));
     if (typeof factory !== "function") return Promise.resolve(undefined as T);
 
     const stopSignal = this.extensionUiAbortController.signal;
@@ -2108,7 +2114,7 @@ export class AgentSessionWrapper {
     const timeout = typeof rawTimeout === "number" && rawTimeout > 0 && rawTimeout <= 2_147_483_647
       ? rawTimeout
       : undefined;
-    if (!this.isAlive()) return Promise.reject(new Error("Session is closing; no dialog can be shown"));
+    if (!this.isAlive()) return Promise.reject(refusal("Session is closing; no dialog can be shown", 409));
     if (signal?.aborted) return Promise.resolve(defaultValue);
     const stopSignal = this.extensionUiAbortController.signal;
     if (stopSignal.aborted) return Promise.reject(stopSignal.reason);
@@ -2363,10 +2369,10 @@ export class AgentSessionWrapper {
   }
 
   private validateCopyAfterHook(type: "fork" | "clone"): void {
-    if (!this.isAlive()) throw new Error("Session is closing");
-    if (this.isSessionRunningForReplacement()) throw new Error(`Cannot ${type} while the session is running`);
-    if (this.activeMutatingCommands > 1) throw new Error(`Cannot ${type} while another session command is running`);
-    if (isRpcSessionFileMutationReserved(this.sessionId)) throw new Error("Session file is reserved for deletion");
+    if (!this.isAlive()) throw refusal("Session is closing", 409);
+    if (this.isSessionRunningForReplacement()) throw refusal(`Cannot ${type} while the session is running`, 409);
+    if (this.activeMutatingCommands > 1) throw refusal(`Cannot ${type} while another session command is running`, 409);
+    if (isRpcSessionFileMutationReserved(this.sessionId)) throw refusal("Session file is reserved for deletion", 409);
   }
 
   private syncProjectTrust(): void {
@@ -2481,7 +2487,7 @@ function assertSessionFileExists(sessionId: string, sessionFile: string): void {
   if (existsSync(sessionFile)) return;
   invalidateSessionPathCache(sessionId);
   invalidateSessionListCache();
-  throw Object.assign(new Error("Session not found"), { status: 404 });
+  throw refusal("Session not found", 404);
 }
 
 const closingSessionWaits = new WeakMap<AgentSessionWrapper, { done: boolean; promise: Promise<void> }>();
@@ -2657,11 +2663,11 @@ export async function setRpcSessionTools(
   const existing = getRpcSession(sessionId);
 
   if (!existing?.isAlive()) {
-    if (!sessionFile) throw new Error("Session not found");
+    if (!sessionFile) throw refusal("Session not found", 404);
     assertSessionFileExists(sessionId, sessionFile);
     const manager = SessionManager.open(sessionFile, undefined);
     if (readSubagentSessionResources(manager.getEntries() as unknown as SessionEntry[])) {
-      throw new Error("Subagent tool selection is fixed by its profile");
+      throw refusal("Subagent tool selection is fixed by its profile", 409);
     }
     if (toolNames === undefined) appendClearedSessionToolSelection(manager);
     else appendSessionToolSelection(manager, toolNames);
@@ -2670,9 +2676,9 @@ export async function setRpcSessionTools(
     return { session: started.session, sessionId: started.realSessionId, recreated: false };
   }
 
-  if (existing.isRunning()) throw new Error("Cannot change tools while the session is running");
+  if (existing.isRunning()) throw refusal("Cannot change tools while the session is running", 409);
   if (readSubagentSessionResources(existing.inner.sessionManager.getEntries() as unknown as SessionEntry[])) {
-    throw new Error("Subagent tool selection is fixed by its profile");
+    throw refusal("Subagent tool selection is fixed by its profile", 409);
   }
 
   const hasCurrentResourcePolicy = typeof existing.isChatOnly === "function"
@@ -3016,7 +3022,7 @@ export async function startRpcSession(
   assertAppNotUpdating();
   const { cwdOverride } = options;
   if (getSessionFileMutations().has(sessionId)) {
-    throw new Error("Session file is being modified");
+    throw refusal("Session file is being modified", 409);
   }
   const requestedToolNames = options.toolNames === undefined
     ? undefined
@@ -3047,7 +3053,7 @@ export async function startRpcSession(
     sessionManager = (cwdOverride === undefined ? takeCachedSessionForRpc(sessionFile) : undefined)
       ?? SessionManager.open(sessionFile, dirname(sessionFile), cwdOverride);
   } else {
-    if (!cwd) throw new Error("cwd is required for a new session");
+    if (!cwd) throw refusal("cwd is required for a new session", 400);
     sessionManager = SessionManager.create(cwd, undefined);
   }
   // A tool rebuild while a session_start dialog held startup carries the original intent, not the stand-in.
@@ -3216,6 +3222,11 @@ export async function startRpcSession(
     const restoredModel = savedModel
       ? services.modelRuntime.getModel(savedModel.provider, savedModel.modelId)
       : undefined;
+    if (!hasExistingMessages && effectiveInitialModel && !scope.available.some(
+      (model) => model.provider === effectiveInitialModel.provider && model.id === effectiveInitialModel.modelId,
+    )) {
+      throw refusal(`Model is not available: ${effectiveInitialModel.provider}/${effectiveInitialModel.modelId}`, 400);
+    }
     const initial = hasExistingMessages ? null : selectInitialModelScope(scope, {
         ...(effectiveInitialModel ? { requestedModel: effectiveInitialModel } : {}),
         ...(defaultProvider && defaultModelId

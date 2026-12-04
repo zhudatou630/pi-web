@@ -66,6 +66,16 @@ test("single-project switcher navigates without destructive shortcuts", () => {
   assert.doesNotMatch(dropdown, /setDeleteConfirm|sidebar\.delete/);
 });
 
+test("header and project new-session actions recover through the shared cwd selection", () => {
+  assert.ok(source.includes("missingCwdFromBody(d)?.cwd === selectedCwd"));
+  assert.ok(source.includes("setRemovedCwd(missing || d.removedWorktree === true ? selectedCwd : null)"));
+  assert.ok(source.includes("startNewSession = () => createSessionForCwd(selectedCwd"));
+  assert.ok(source.includes("newSessionCwdOf(cwd, removedCwd, currentProjectRoot)"));
+  assert.match(source, /newSessionCwdIsGone\(cwd, removedCwd, currentProjectRoot\)\) \{\s*handleCustomPathClick\("new-session"\);\s*return;/);
+  assert.match(source, /setSelectedCwd\(target\);\s*openSessionForCwd\(target\);/);
+  assert.match(source, /customPathMode === "new-session"\) \{[^}]*openSessionForCwd\(data\.cwd\)/);
+});
+
 test("a refused linked checkout falls back to its project", () => {
   assert.match(source, /previous\?\.worktrees\.some\(\(w\) => !w\.isMain && w\.path === known\)\) setSelectedCwd\(previous\.projectRoot\)/);
   assert.match(source, /if \(status === 403\) refused\(\);\s*else setWorktreeState\(null\);/);

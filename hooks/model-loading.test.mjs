@@ -110,6 +110,16 @@ test("missing folders use their own banner state, not a model error", async () =
   assert.ok(!state.writes.some(([name]) => name === "PromptMissingCwd"));
 });
 
+test("a successful repo fallback loads models and shows the missing-folder banner", async () => {
+  const state = setup(async () => Response.json({
+    models: { "custom:test": "Test" }, modelList: [{ provider: "custom", id: "test", name: "Test" }], missingCwd: "/removed",
+  }));
+  await state.run();
+  assert.deepEqual(state.writes.filter(([name]) => name === "ModelsMissingCwd"), [["ModelsMissingCwd", "/removed"]]);
+  assert.ok(state.writes.some(([name, value]) => name === "ModelList" && value[0].id === "test"));
+  assert.deepEqual(state.delays, []);
+});
+
 test("non-empty project model scopes reset unavailable overrides; empty/failed loads preserve them", async () => {
   const selected = { provider: "old", modelId: "shared-id" };
   for (const [modelList, reset, allModelList] of [

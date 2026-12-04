@@ -7,6 +7,46 @@ import ts from "typescript";
 const source = await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8");
 const fenceSource = await readFile(new URL("./MarkdownFence.tsx", import.meta.url), "utf8");
 
+test("the editor keeps native input, saves with Ctrl+S, and releases Tab on Escape", async () => {
+  const { createJiti } = await import("jiti");
+  const jiti = createJiti(import.meta.url);
+  const { indentEdit, detectIndentUnit } = await jiti.import("../lib/text-editor.ts");
+  const editor = await readFile(new URL("./FileTextEditor.tsx", import.meta.url), "utf8");
+  const code = editor.replace(/^import .*$/gm, "").replace("export function", "function");
+  const js = ts.transpileModule(code, { compilerOptions: { jsx: ts.JsxEmit.React } }).outputText;
+  const writes = [];
+  let saves = 0;
+  const render = new Function("React", "document", "useMemo", "useRef", "useEffect", "useId", "setFileDraftText", "indentEdit", "detectIndentUnit", js + "\nreturn FileTextEditor;")(
+    React, { execCommand: () => false }, (fn) => fn(), (current) => ({ current }), () => {}, () => "editor-hint",
+    (_, value) => writes.push(value), indentEdit, detectIndentUnit,
+  );
+  const { props: { children: [hint, editorField] } } = render({ filePath: "/a", draft: { text: "a", original: "a", revision: 1 }, keyboardHint: "Escape releases Tab", onSave: () => { saves++; } });
+  const { props } = editorField;
+  assert.equal(props["aria-describedby"], hint.props.id);
+  assert.equal(hint.props.children, "Escape releases Tab");
+  assert.equal(props.defaultValue, "a");
+  assert.equal(props.value, undefined);
+  const textarea = {
+    value: "a", selectionStart: 1, selectionEnd: 1,
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+    setRangeText(text, start, end) { this.value = this.value.slice(0, start) + text + this.value.slice(end); },
+  };
+  const key = (key, modifiers) => {
+    let prevented = false;
+    props.onKeyDown({ key, currentTarget: textarea, nativeEvent: {}, preventDefault: () => { prevented = true; }, stopPropagation() {}, ...modifiers });
+    return prevented;
+  };
+  assert.equal(key("Tab"), true);
+  assert.deepEqual(writes, ["a  "]);
+  assert.equal(key("Escape"), true);
+  assert.equal(key("Tab"), false);
+  assert.equal(saves, 0);
+  props.onFocus();
+  assert.equal(key("Tab"), true);
+  assert.equal(key("s", { ctrlKey: true }), true);
+  assert.equal(saves, 1);
+});
+
 function previewHarness(name, filePath) {
   const file = ts.createSourceFile("FileViewer.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const functions = [name, "getFileApiUrl", "usePreviewUrl", "parseWatchVersion", "formatSize", "formatDuration"];
@@ -218,10 +258,10 @@ test("diff view preserves Git hunk and metadata rows", () => {
   assert.doesNotMatch(source, /const CONTEXT = 3/);
 });
 
-test("diff splits at 720px and only unified diff and Source offer a wrap toggle", () => {
+test("diff splits at 720px; unified diff, Source and the editor offer a wrap toggle", () => {
   assert.match(source, /const DIFF_SPLIT_MIN_WIDTH = 720;/);
   assert.match(source, /const isSplitDiff = effectiveDisplayMode === "diff" && diffSplit;/);
-  assert.match(source, /!isSplitDiff && \(effectiveDisplayMode === "source" \|\| effectiveDisplayMode === "diff"\)[\s\S]*?onClick=\{toggleWrapLines\}/);
+  assert.match(source, /editing \|\| \(!isSplitDiff && \(effectiveDisplayMode === "source" \|\| effectiveDisplayMode === "diff"\)\)[\s\S]*?onClick=\{toggleWrapLines\}/);
 });
 
 test("diff code tokens inherit the row box, wrap and syntax colors without painting over change backgrounds", () => {
@@ -239,8 +279,8 @@ test("an explicit diff request bypasses native media viewers", () => {
   assert.match(source, /\(isFilePreviewPath\(filePath\) \|\| isDelimitedTablePath\(filePath\)\) \? "preview"/);
 
   assert.match(source, /if \(!diffRequested && isImagePath\(filePath\)\)/);
-  assert.match(source, /if \(error && !data && !\(effectiveDisplayMode === "diff" && hasGitDiff\)\)/);
-  assert.match(source, /if \(!data && !\(effectiveDisplayMode === "diff" && hasGitDiff\)\) return null;/);
+  assert.match(source, /if \(!editing && error && !data && !\(effectiveDisplayMode === "diff" && hasGitDiff\)\)/);
+  assert.match(source, /if \(!editing && !data && !\(effectiveDisplayMode === "diff" && hasGitDiff\)\) return null;/);
   assert.match(source, /if \(skipContentLoad\) \{[\s\S]*setLoading\(false\);/);
   assert.match(source, /if \(!skipContentLoad\) void loadContent\(filePath, /);
 });

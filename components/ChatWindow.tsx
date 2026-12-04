@@ -1,4 +1,5 @@
 "use client";
+import type { MessageKey, Translate } from "@/lib/i18n/types";
 import { GeneratedImageResult, PendingGeneratedImage } from "./GeneratedImageResult";
 import { ImageGenerationDialog } from "./ImageGenerationDialog";
 import { agyDelegationLabel, toolPresentation } from "@/lib/tool-names";
@@ -158,7 +159,7 @@ function ActivityPulse({ label }: { label: string }) {
 }
 
 /** A manual compaction while idle has no live turn to label, so it gets the live process row on its own. */
-function CompactionActivity({ t }: { t: (key: string, params?: Record<string, string | number>) => string }) {
+function CompactionActivity({ t }: { t: Translate }) {
   const [startTime] = useState(() => Date.now());
   return (
     <div
@@ -696,7 +697,7 @@ function isLiveProcessActivity(
   return !hasAnswer;
 }
 
-function imageStepLabel(name: string | null | undefined, args: unknown, t: (key: string) => string): string | null {
+function imageStepLabel(name: string | null | undefined, args: unknown, t: Translate): string | null {
   if (!name) return null;
   const kind = imageToolDisplayKind(name, args);
   if (kind === "edit") return t("image.edit");
@@ -708,7 +709,7 @@ function liveProcessSummary(
   streamingMessage: AssistantMessage | null,
   phase: AgentPhase,
   toolResults: ReadonlyMap<string, ToolResultMessage>,
-  t: (key: string, params?: Record<string, string | number>) => string,
+  t: Translate,
   isCompacting = false,
   persistedProcess?: AssistantMessage | null,
 ): string | null {
@@ -794,11 +795,11 @@ function elapsedProcessSeconds(start?: number, end?: number): number | undefined
 function formatTurnActivity(
   fileCount: number,
   activity: TurnActivity | undefined,
-  t: (key: string, params?: Record<string, string | number>) => string,
+  t: Translate,
   /** Appended for turns without a footer, which would otherwise show no duration. */
   turnSeconds?: number,
 ): string {
-  const count = (value: number | undefined, one: string, many: string) =>
+  const count = (value: number | undefined, one: MessageKey, many: MessageKey) =>
     value ? t(value === 1 ? one : many, { count: value }) : null;
   const ran = [
     count(activity?.commands, "chat.activity.command", "chat.activity.commands"),
@@ -822,7 +823,7 @@ function formatTurnActivity(
     : t("chat.activity.thought");
 }
 
-function ProcessLiveDuration({ startTime, t }: { startTime: number; t: (key: string, params?: Record<string, string | number>) => string }) {
+function ProcessLiveDuration({ startTime, t }: { startTime: number; t: Translate }) {
   const [elapsed, setElapsed] = useState(() => Math.max(0, Math.round((Date.now() - startTime) / 1000)));
   useEffect(() => {
     const id = setInterval(() => {
@@ -868,7 +869,7 @@ function ProcessDetailsGroup({
   activeStepSummary?: string | null;
   isStreaming?: boolean;
   children: ReactNode;
-  t: (key: string, params?: Record<string, string | number>) => string;
+  t: Translate;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const scrollBoxRef = useRef<HTMLDivElement>(null);

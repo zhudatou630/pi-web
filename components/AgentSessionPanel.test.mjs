@@ -34,7 +34,8 @@ test("renders as a floating popover card without a centered inner width", () => 
 
 test("shows persisted completion states while live running state takes precedence", () => {
   assert.match(source, /const status = sessionStatus\(session, running\)/);
-  assert.match(source, /t\(`agentSwitcher\.status\.\$\{status\}`\)/);
+  assert.match(source, /t\(STATUS_KEYS\[status\]\)/);
+  assert.match(source, /failed: "agentSwitcher\.status\.failed"/);
   assert.match(source, /status === "failed"/);
   assert.match(source, /status === "aborted" \|\| status === "interrupted"/);
 });

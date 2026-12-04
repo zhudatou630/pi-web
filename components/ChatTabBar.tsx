@@ -1,5 +1,6 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
 import { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { type ChatPane, type ChatTabItem } from "@/lib/chat-tab-state";
@@ -10,7 +11,7 @@ import { SessionStatusDot } from "./SessionStateBadge";
 import { mostUrgentStatus, sessionStatus, type SessionStatus } from "@/lib/session-status";
 import { placeContextMenu } from "@/lib/session-row-context-menu";
 
-const HIDDEN_STATUS_KEYS: Record<SessionStatus, string> = {
+const HIDDEN_STATUS_KEYS: Record<SessionStatus, MessageKey> = {
   awaiting: "chatTabs.hiddenAwaiting",
   error: "chatTabs.hiddenError",
   unread: "chatTabs.hiddenUnread",

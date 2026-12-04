@@ -5,6 +5,18 @@
  */
 import type { McpConfigValue, McpServerFacts, McpServerView, McpSettingsResponse } from "./api-types";
 import type { McpValueParsers } from "./mcp-transport";
+import type { MessageKey, Translate } from "./i18n/types";
+
+const MCP_BUILTIN_KEYS: ReadonlyMap<string, MessageKey> = new Map([
+  ["mcp", "mcp.builtin.mcp"],
+  ["codemode", "mcp.builtin.codemode"],
+  ["tool-search", "mcp.builtin.tool-search"],
+]);
+
+export function mcpBuiltinLabel(name: string, t: Translate): string {
+  const key = MCP_BUILTIN_KEYS.get(name);
+  return key ? t(key) : name;
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);

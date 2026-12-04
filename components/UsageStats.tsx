@@ -1,5 +1,6 @@
 "use client";
 
+import type { Translate } from "@/lib/i18n/types";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -23,7 +24,6 @@ import {
 import { ConfigEmptyState, SettingsGroup, SettingsLoading, SettingsSegmented } from "./SettingsUi";
 
 type Tab = "overview" | "models" | "projects" | "timeline" | "activity";
-type T = (key: string, params?: Record<string, string | number>) => string;
 
 const WEEKS = 53;
 const POLL_MS = 1000;
@@ -68,13 +68,13 @@ function useFormat(locale: string) {
 }
 type Format = ReturnType<typeof useFormat>;
 
-function periodLabel(key: string, grain: UsageGrain, format: Format, t: T): string {
+function periodLabel(key: string, grain: UsageGrain, format: Format, t: Translate): string {
   if (grain === "month") return format.month(key);
   if (grain === "week") return t("usage.weekOf", { date: format.shortDay(key) });
   return format.day(key);
 }
 
-const projectName = (path: string, t: T) => path ? path.split(/[\\/]/).filter(Boolean).pop() ?? path : t("usage.unknownProject");
+const projectName = (path: string, t: Translate) => path ? path.split(/[\\/]/).filter(Boolean).pop() ?? path : t("usage.unknownProject");
 
 export function UsageStats() {
   const { t, locale } = useI18n();
@@ -237,7 +237,7 @@ function Bars({ points, selected, onSelect, start, end, peakLabel }: {
   );
 }
 
-function Overview({ records, range, today, format, t }: { records: UsageRecord[]; range: UsageRange; today: Date; format: Format; t: T }) {
+function Overview({ records, range, today, format, t }: { records: UsageRecord[]; range: UsageRange; today: Date; format: Format; t: Translate }) {
   const [selected, setSelected] = useState<string | null>(null);
   const totals = sumRecords(records);
   const activeDays = new Set(records.map((r) => r.day)).size;
@@ -353,7 +353,7 @@ function UsageTable({ groups, nameLabel, name = (key) => key || "—", limit = I
   defaultSort?: Sort;
   detail?: (group: UsageGroup) => ReactNode;
   format: Format;
-  t: T;
+  t: Translate;
 }) {
   const [sort, setSort] = useState<Sort>(defaultSort);
   const [expanded, setExpanded] = useState(false);
@@ -510,7 +510,7 @@ function UsageTable({ groups, nameLabel, name = (key) => key || "—", limit = I
   );
 }
 
-function Timeline({ records, format, t }: { records: UsageRecord[]; format: Format; t: T }) {
+function Timeline({ records, format, t }: { records: UsageRecord[]; format: Format; t: Translate }) {
   const [grain, setGrain] = useState<UsageGrain>("day");
   const grains: { value: UsageGrain; label: string }[] = [
     { value: "day", label: t("usage.grainDay") },
@@ -535,7 +535,7 @@ function Timeline({ records, format, t }: { records: UsageRecord[]; format: Form
   );
 }
 
-function Activity({ records, today, scanning, format, t }: { records: UsageRecord[]; today: Date; scanning: boolean; format: Format; t: T }) {
+function Activity({ records, today, scanning, format, t }: { records: UsageRecord[]; today: Date; scanning: boolean; format: Format; t: Translate }) {
   const [selected, setSelected] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const view = useMemo(() => {
@@ -643,7 +643,7 @@ function Activity({ records, today, scanning, format, t }: { records: UsageRecor
   );
 }
 
-function Legend({ t }: { t: T }) {
+function Legend({ t }: { t: Translate }) {
   return (
     <span className="usage-legend" aria-hidden="true">
       {t("usage.less")}
@@ -655,10 +655,10 @@ function Legend({ t }: { t: T }) {
 
 /** Day parts, tokscale's split of the clock. */
 const DAY_PARTS = [
-  { key: "morning", from: 5, to: 11 },
-  { key: "daytime", from: 12, to: 16 },
-  { key: "evening", from: 17, to: 21 },
-  { key: "night", from: 22, to: 4 },
+  { key: "morning", labelKey: "usage.part.morning", from: 5, to: 11 },
+  { key: "daytime", labelKey: "usage.part.daytime", from: 12, to: 16 },
+  { key: "evening", labelKey: "usage.part.evening", from: 17, to: 21 },
+  { key: "night", labelKey: "usage.part.night", from: 22, to: 4 },
 ] as const;
 const dayPartOf = (hour: number) => DAY_PARTS.findIndex((p) => (p.from <= p.to ? hour >= p.from && hour <= p.to : hour >= p.from || hour <= p.to));
 const clock = (hour: number, minute: string) => `${String(hour).padStart(2, "0")}:${minute}`;
@@ -684,7 +684,7 @@ function ShareRows({ rows, percent }: { rows: { key: string; label: string; span
 }
 
 /** When the work happens, by tokens like tokscale's Hourly Profile: day parts, weekdays, the peak hour. */
-function HourlyProfile({ records, scanning, format, t }: { records: UsageRecord[]; scanning: boolean; format: Format; t: T }) {
+function HourlyProfile({ records, scanning, format, t }: { records: UsageRecord[]; scanning: boolean; format: Format; t: Translate }) {
   const [selected, setSelected] = useState<number | null>(null);
   const timed = records.filter((r) => r.hour !== null);
   if (timed.length === 0) return null;
@@ -732,7 +732,7 @@ function HourlyProfile({ records, scanning, format, t }: { records: UsageRecord[
           <h4 className="usage-subtitle">{t("usage.whenYouWork")}</h4>
           <ShareRows percent={format.percent} rows={DAY_PARTS.map((part, index) => ({
             key: part.key,
-            label: t(`usage.part.${part.key}`),
+            label: t(part.labelKey),
             span: `${clock(part.from, "00")}–${clock(part.to, "59")}`,
             value: parts[index],
           }))} />

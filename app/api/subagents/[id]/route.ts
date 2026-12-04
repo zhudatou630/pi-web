@@ -1,3 +1,4 @@
+import { errorMessage, httpErrorStatus, refusal } from "@/lib/errors";
 import { NextResponse } from "next/server";
 import { abortSubagent, getSubagentRun, steerSubagent } from "@/lib/rpc-manager";
 
@@ -13,7 +14,7 @@ export async function GET(
     if (!run) return NextResponse.json({ error: "Subagent not found" }, { status: 404 });
     return NextResponse.json({ run });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    return NextResponse.json({ error: errorMessage(error) }, { status: httpErrorStatus(error) });
   }
 }
 
@@ -23,7 +24,8 @@ export async function POST(
 ) {
   const { id } = await params;
   try {
-    const body = await req.json() as { action?: unknown; message?: unknown };
+    const body = await req.json().catch(() => { throw refusal("Request body must be JSON", 400); }) as { action?: unknown; message?: unknown };
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw refusal("Request body must be a JSON object", 400);
     if (body.action === "steer") {
       if (typeof body.message !== "string" || !body.message.trim()) {
         return NextResponse.json({ error: "message required" }, { status: 400 });
@@ -36,7 +38,6 @@ export async function POST(
     }
     return NextResponse.json({ ok: true, run: await getSubagentRun(id) });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: message.includes("not running") ? 409 : 500 });
+    return NextResponse.json({ error: errorMessage(error) }, { status: httpErrorStatus(error) });
   }
 }

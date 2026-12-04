@@ -1,5 +1,6 @@
 "use client";
 
+import type { MessageKey } from "@/lib/i18n/types";
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode, type Ref } from "react";
 import { isImeComposing } from "@/lib/ime";
 import { attentionExpiresIn, hasRecentAttention, parseUnreadMarks, sameUnreadMarks, withoutReadMarks, UNREAD_SESSIONS_STORAGE_KEY, type UnreadMarks } from "@/lib/unread-state";
@@ -17,6 +18,8 @@ import { workspaceKeyOf } from "@/lib/workspace-key";
 import { folderGroupDisplayLabels, folderGroupRowKey, groupSidebarProjects, type SidebarFolderGroup } from "@/lib/sidebar-folder-groups";
 import { SidebarFolderGroupsDialog } from "./SidebarFolderGroupsDialog";
 import { shouldAdoptSessionCwd } from "@/lib/explorer-cwd";
+import { missingCwdFromBody } from "@/lib/missing-cwd";
+import { newSessionCwdIsGone, newSessionCwdOf } from "@/lib/worktree-recovery";
 import { isSidebarSingleProject, SIDEBAR_SINGLE_PROJECT_EVENT } from "@/lib/sidebar-single-project-preference";
 import { formatCompactRelativeTime } from "@/lib/i18n/format";
 import { useI18n } from "@/hooks/useI18n";
@@ -40,7 +43,7 @@ const SESSION_LIST_ITEM_HEIGHT = 32;
 const MENU_ROW_HEIGHT = 26;
 const WORKSPACE_SESSION_PREVIEW_LIMIT = 6;
 const WORKSPACE_SESSION_PAGE_SIZE = 20;
-const TIME_BUCKET_TITLE: Record<TimeBucket, string> = {
+const TIME_BUCKET_TITLE: Record<TimeBucket, MessageKey> = {
   today: "sidebar.groupToday", yesterday: "sidebar.groupYesterday", week: "sidebar.groupLast7Days", month: "sidebar.groupLast30Days", older: "sidebar.groupOlder",
 };
 
@@ -447,7 +450,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const [selectedCwd, setSelectedCwd] = useState<string | null>(null);
   const [homeDir, setHomeDir] = useState<string>("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [customPathOpen, setCustomPathOpen] = useState(false);
+  const [customPathMode, setCustomPathMode] = useState<"project" | "new-session" | null>(null);
   const [customPathValue, setCustomPathValue] = useState(loadLastCustomCwd);
   const [customPathError, setCustomPathError] = useState<string | null>(null);
   const [customPathValidating, setCustomPathValidating] = useState(false);
@@ -455,6 +458,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const dropdownRef = useRef<HTMLDivElement>(null);
   // Worktrees of the selected cwd's project: project identity and the pickers outside the sidebar.
   const [worktreeState, setWorktreeState] = useState<WorktreeState | null>(null);
+  const [removedCwd, setRemovedCwd] = useState<string | null>(null);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [pinnedOpen, setPinnedOpen] = useState(true);
   const [expandedWorkspaceKeys, setExpandedWorkspaceKeys] = useState<Set<string> | null>(loadExpandedWorkspaceKeys);
@@ -1154,11 +1158,12 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   useEffect(() => { worktreeStateRef.current = worktreeState; }, [worktreeState]);
   useLayoutEffect(() => {
     if (!selectedCwd) {
+      setRemovedCwd(null);
       setWorktreeState(null);
       return;
     }
     let cancelled = false;
-    // A linked checkout removed outside Pi Web is refused (403, no longer on disk): go back to its project.
+    // A 403 for a previously listed linked checkout still returns to its project.
     const refused = () => {
       const previous = worktreeStateRef.current;
       const known = previous?.forCwd === selectedCwd && previous.currentWorktreePath ? previous.currentWorktreePath : selectedCwd;
@@ -1167,8 +1172,16 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     };
     fetch(`/api/worktrees?cwd=${encodeURIComponent(selectedCwd)}`)
       .then(async (r) => ({ status: r.status, d: await r.json() }))
-      .then(({ status, d }: { status: number; d: { projectRoot?: string; projectKey?: string; isGit?: boolean; isTopLevel?: boolean; currentWorktreePath?: string | null; worktrees?: WorktreeEntry[]; error?: string } }) => {
+      .then(({ status, d }: { status: number; d: { projectRoot?: string; projectKey?: string; isGit?: boolean; isTopLevel?: boolean; currentWorktreePath?: string | null; worktrees?: WorktreeEntry[]; error?: string; removedWorktree?: boolean } }) => {
         if (cancelled) return;
+        const missing = missingCwdFromBody(d)?.cwd === selectedCwd;
+        setRemovedCwd(missing || d.removedWorktree === true ? selectedCwd : null);
+        const previous = worktreeStateRef.current;
+        // Keep a known project identity, but not a live worktree list, for a missing checkout.
+        if (missing && previous && (previous.forCwd === selectedCwd || previous.worktrees.some((w) => w.path === selectedCwd))) {
+          setWorktreeState({ ...previous, forCwd: selectedCwd, isGit: false, isTopLevel: false, currentWorktreePath: null, worktrees: [] });
+          return;
+        }
         if (d.error || !d.projectRoot) {
           if (status === 403) refused();
           else setWorktreeState(null);
@@ -1232,6 +1245,14 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     }
   }, [allSessions, listedSessions, pinnedProjects, projectOrder, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession]);
 
+  const openSessionForCwd = useCallback((cwd: string) => {
+    // Pi will be spawned lazily when the user sends the first message.
+    const tempId = typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+    onNewSession?.(tempId, cwd);
+  }, [onNewSession]);
+
   const commitCustomPath = useCallback(async (candidate?: string) => {
     const path = (candidate ?? customPathValue).trim();
     if (!path || customPathValidating) return;
@@ -1264,17 +1285,21 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       onUpdatePinnedCwds((paths) => paths.includes(data.projectRoot!) ? paths : [...paths, data.projectRoot!]);
       setExpandedWorkspaceKeys((current) => new Set([...(current ?? []), data.projectKey!]));
       setSelectedCwd(data.cwd);
-      setCustomPathOpen(false);
+      setCustomPathMode(null);
+      if (customPathMode === "new-session") {
+        if (data.cwd === removedCwd) setRemovedCwd(null);
+        openSessionForCwd(data.cwd);
+      }
       setDropdownOpen(false);
     } catch (e) {
       setCustomPathError(e instanceof Error ? e.message : String(e));
     } finally {
       setCustomPathValidating(false);
     }
-  }, [customPathValue, customPathValidating, onUpdatePinnedCwds]);
+  }, [customPathValue, customPathValidating, onUpdatePinnedCwds, customPathMode, removedCwd, openSessionForCwd]);
 
-  const handleCustomPathClick = useCallback(() => {
-    setCustomPathOpen(true);
+  const handleCustomPathClick = useCallback((mode: "project" | "new-session" = "project") => {
+    setCustomPathMode(mode);
     setCustomPathError(null);
     setDropdownOpen(false);
   }, []);
@@ -1310,14 +1335,50 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     onSelectSession(s, false, entryId, blockIndex);
   }, [onSelectSession, projectFor, selectedCwd, worktreeState]);
 
-  const createSessionForCwd = useCallback((cwd: string) => {
-    // Generate a temporary UUID client-side — no backend call needed.
-    // Pi will be spawned lazily when the user sends the first message.
-    const tempId = typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
-    onNewSession?.(tempId, cwd);
-  }, [onNewSession]);
+  const newSessionProbeRef = useRef(0);
+
+  const createSessionForCwd = (cwd: string | null) => {
+    const probe = ++newSessionProbeRef.current;
+    if (!cwd) {
+      handleCustomPathClick("new-session");
+      return;
+    }
+    if (cwd === selectedCwd) {
+      const currentProjectRoot = worktreeState?.forCwd === cwd && worktreeState.projectRoot !== cwd
+        ? worktreeState.projectRoot
+        : projectFor(cwd)?.root;
+      const target = newSessionCwdOf(cwd, removedCwd, currentProjectRoot);
+      if (!target || newSessionCwdIsGone(cwd, removedCwd, currentProjectRoot)) {
+        handleCustomPathClick("new-session");
+        return;
+      }
+      setSelectedCwd(target);
+      openSessionForCwd(target);
+      return;
+    }
+    void fetch(`/api/worktrees?cwd=${encodeURIComponent(cwd)}`)
+      .then(async (r) => ({ status: r.status, d: await r.json().catch(() => ({})) as { projectRoot?: string; removedWorktree?: boolean; reason?: string; cwd?: string } }))
+      .then(({ status, d }) => {
+        if (probe !== newSessionProbeRef.current) return;
+        const missing = missingCwdFromBody(d)?.cwd === cwd || d.removedWorktree === true || status === 403;
+        const resolvedRoot = typeof d.projectRoot === "string" && d.projectRoot !== cwd
+          ? d.projectRoot
+          : projectFor(cwd)?.root;
+        const removed = missing ? cwd : null;
+        const target = newSessionCwdOf(cwd, removed, resolvedRoot);
+        if (!target || newSessionCwdIsGone(cwd, removed, resolvedRoot)) {
+          handleCustomPathClick("new-session");
+          return;
+        }
+        setSelectedCwd(target);
+        openSessionForCwd(target);
+      })
+      .catch(() => {
+        if (probe !== newSessionProbeRef.current) return;
+        setSelectedCwd(cwd);
+        openSessionForCwd(cwd);
+      });
+  };
 
   // Opt-in pre-1.1.3 layout: list only the current project, switch via dropdown.
   const [singleProject, setSingleProject] = useState(false);
@@ -1789,7 +1850,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     if (!flatView) return null;
     const families = allFamilies.filter((family) => !pinnedSessionIds.includes(family.root.id) && !archivedMemberIds.has(family.root.id));
     const timeOf = (family: SessionFamily) => familyTime(family, ordering);
-    let sections: { key: string; families: SessionFamily[]; paged: boolean }[];
+    let sections: { key: MessageKey; families: SessionFamily[]; paged: boolean }[];
     // Rows that must stay visible in a paged section; by time also keeps what has a state, like a project.
     const forcedIds = new Set(selectedSessionId ? [selectedSessionId] : []);
     if (grouping === "status") {
@@ -1858,11 +1919,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     setOrdering(next);
     saveSidebarChoice(SIDEBAR_ORDERING_STORAGE_KEY, next);
   };
-  const startNewSession = () => {
-    const cwd = selectedCwd ?? workspaceProjects[0]?.root;
-    if (cwd) createSessionForCwd(cwd);
-    else handleCustomPathClick();
-  };
+  const startNewSession = () => createSessionForCwd(selectedCwd ?? workspaceProjects[0]?.root ?? null);
 
   const virtualIndices = getSessionListIndices(
     workspaceRows.length,
@@ -1957,13 +2014,13 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", position: "relative" }}>
       {/* Same mechanism as .sidebar-list-scroll, so it reports exactly the gutter the lists reserve. */}
       <div ref={gutterProbeRef} aria-hidden="true" style={{ position: "absolute", top: 0, left: 0, width: 40, height: 40, overflow: "hidden", scrollbarGutter: "stable", visibility: "hidden", pointerEvents: "none" }} />
-      {customPathOpen && (
+      {customPathMode && (
         <DirectoryPicker
-          initialPath={customPathValue}
+          initialPath={customPathMode === "new-session" && customPathValue === removedCwd ? undefined : customPathValue}
           busy={customPathValidating}
           error={customPathError}
           onCancel={() => {
-            setCustomPathOpen(false);
+            setCustomPathMode(null);
             setCustomPathError(null);
           }}
           onSelect={(path) => void commitCustomPath(path)}
@@ -2541,7 +2598,6 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                     <span className="workspace-row-action">
                       <ToolbarIconButton
                         onClick={() => {
-                          setSelectedCwd(workspaceCwd);
                           setExpandedWorkspaceKeys((current) => {
                             const next = new Set(current ?? defaultExpandedWorkspaceKeys);
                             next.add(row.project.key);

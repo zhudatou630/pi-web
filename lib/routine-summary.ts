@@ -1,9 +1,32 @@
-import { draftFromSchedule, LAST_DAY, sortedTimes, type RoutineSchedule } from "./routine-schedule";
+import type { MessageKey, Translate } from "./i18n/types";
+import { draftFromSchedule, LAST_DAY, sortedTimes, type RepeatUnit, type RoutineSchedule } from "./routine-schedule";
+import type { RoutineRun } from "./routines";
 
 // Human wording of a routine schedule: the Routines list and the chat tool's confirmation
 // card say the same thing (docs/routines.md). Pure, so the server can use it with English.
 
-export type Translate = (key: string, params?: Record<string, string | number>) => string;
+export const ROUTINE_STATUS_KEYS: Record<RoutineRun["status"], MessageKey> = {
+  running: "routines.status.running",
+  succeeded: "routines.status.succeeded",
+  failed: "routines.status.failed",
+  aborted: "routines.status.aborted",
+  timed_out: "routines.status.timed_out",
+  skipped: "routines.status.skipped",
+};
+
+export const ROUTINE_SKIP_KEYS: Record<NonNullable<RoutineRun["skipReason"]>, MessageKey> = {
+  previous_running: "routines.skip.previous_running",
+  concurrency_limit: "routines.skip.concurrency_limit",
+  target_busy: "routines.skip.target_busy",
+};
+
+const SUMMARY_KEYS: Record<RepeatUnit, readonly [MessageKey, MessageKey]> = {
+  minute: ["routines.summary.minute", "routines.summary.minutes"],
+  hour: ["routines.summary.hour", "routines.summary.hours"],
+  day: ["routines.summary.day", "routines.summary.days"],
+  week: ["routines.summary.week", "routines.summary.weeks"],
+  month: ["routines.summary.month", "routines.summary.months"],
+};
 
 // Monday first; 2026-01-04 is a Sunday, so day d is 2026-01-(4 + d).
 export const WEEK = [1, 2, 3, 4, 5, 6, 0];
@@ -73,7 +96,10 @@ export function describeSchedule(schedule: RoutineSchedule, locale: string, t: T
     });
     case "cron": return until(t("routines.summary.cron", { cron: draft.cron.split("\n").join("; ") }));
     case "weekdays": return t("routines.summary.weekdays", params);
-    case "custom": return until(t(`routines.summary.${draft.unit}${draft.every > 1 ? "s" : ""}`, params));
-    default: return t(`routines.summary.${{ hourly: "hour", daily: "day", weekly: "week", monthly: "month" }[draft.preset]}`, params);
+    case "custom": return until(t(SUMMARY_KEYS[draft.unit][draft.every > 1 ? 1 : 0], params));
+    case "hourly": return t("routines.summary.hour", params);
+    case "daily": return t("routines.summary.day", params);
+    case "weekly": return t("routines.summary.week", params);
+    case "monthly": return t("routines.summary.month", params);
   }
 }

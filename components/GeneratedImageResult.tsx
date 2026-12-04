@@ -1,5 +1,6 @@
 "use client";
 
+import type { Translate } from "@/lib/i18n/types";
 import { useState } from "react";
 import { ImagePreview } from "./ImagePreview";
 import { useI18n } from "@/hooks/useI18n";
@@ -50,7 +51,7 @@ function imageFrameStyle(width: number, height: number) {
   };
 }
 
-function qualityLabel(details: ImageGenerationResult, t: (key: string) => string): string | undefined {
+function qualityLabel(details: ImageGenerationResult, t: Translate): string | undefined {
   if (details.quality === "low") return t("image.qualityLow");
   if (details.quality === "medium") return t("image.qualityMedium");
   if (details.quality === "high") return t("image.qualityHigh");
@@ -87,7 +88,7 @@ function sizeCaption(details: ImageGenerationResult): string {
   return ratio === `${details.width}:${details.height}` ? pixels : `${ratio}（${pixels}）`;
 }
 
-function caption(details: ImageGenerationResult, t: (key: string) => string): string {
+function caption(details: ImageGenerationResult, t: Translate): string {
   const parts = [sizeCaption(details)];
   if (details.resolution) parts.push(details.resolution.toUpperCase());
   const quality = qualityLabel(details, t);

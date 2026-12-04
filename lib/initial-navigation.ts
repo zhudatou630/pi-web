@@ -5,6 +5,13 @@ export interface InitialNavigation {
   routines: string | null;
 }
 
+export function withoutCwdParameter(search: string): string {
+  const params = new URLSearchParams(search);
+  if (!params.has("cwd")) return search.replace(/^\?/, "");
+  params.delete("cwd");
+  return params.toString();
+}
+
 export function getInitialNavigation(searchParams: Pick<URLSearchParams, "get">): InitialNavigation {
   const requestedCwd = searchParams.get("cwd")?.trim() || null;
 

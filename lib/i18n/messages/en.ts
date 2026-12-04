@@ -1,10 +1,6 @@
 import type { LocalePlugin } from "../types";
 
-/** Pi Web 内置英语语言包。 */
-export const enLocale: LocalePlugin = {
-  id: "en",
-  label: "English",
-  messages: {
+export const enMessages = {
     "settings.scope.default": "On by default",
     "settings.scope.project": "This project",
     "settings.scope.reset": "Reset to default",
@@ -580,6 +576,7 @@ export const enLocale: LocalePlugin = {
     "session.copyGitWorktree": "Copy worktree path",
     "workspace.opening": "Opening workspace...",
     "workspace.unable": "Unable to open workspace",
+    "workspace.startNewSession": "Start a new session",
     "files.hidePanel": "Hide file panel",
     "files.maximizePanel": "Fill the Pi Web page",
     "files.restorePanel": "Restore to side panel (Esc)",
@@ -812,6 +809,24 @@ export const enLocale: LocalePlugin = {
     "files.newlyUploaded": "Newly uploaded",
     "files.containsChangedFiles": "Contains changed files",
     "files.insertPath": "Insert path into chat",
+    "files.edit": "Edit",
+    "files.editorKeyboardHint": "Tab indents. Press Esc, then Tab to move focus.",
+    "files.save": "Save",
+    "files.saving": "Saving…",
+    "files.cancelEdit": "Cancel",
+    "files.discardEdit": "Discard unsaved changes to {file}?",
+    "files.discardEdits": "Discard unsaved changes in the tabs you are closing?",
+    "files.discardChanges": "Discard",
+    "files.changedOnDisk": "The file changed on disk. Reload it or copy your draft.",
+    "files.reloadFromDisk": "Reload from disk",
+    "files.copyText": "Copy text",
+    "files.copied": "Copied",
+    "files.copyFailed": "Copy failed — retry",
+    "files.saveFailed": "Could not save: {error}",
+    "files.notEditableSize": "Too large to edit here",
+    "files.notEditableEncoding": "Not UTF-8 text: edit it elsewhere",
+    "files.notEditableLineEndings": "Mixed or unsupported line endings: edit it elsewhere",
+    "files.notEditableAccess": "This path is read-only",
     "files.find": "Find in file",
     "files.findPlaceholder": "Find, or :line to jump",
     "files.findNoResults": "No results",
@@ -1621,5 +1636,7 @@ export const enLocale: LocalePlugin = {
     "mcp.writeJson": "Write JSON instead",
     "mcp.log.empty": "No log records from this server.",
     "mcp.projectIgnored": "Trust this project to load its MCP servers.",
-  },
 };
+
+/** Pi Web 内置英语语言包。 */
+export const enLocale: LocalePlugin = { id: "en", label: "English", messages: enMessages };

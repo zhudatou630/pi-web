@@ -115,7 +115,9 @@ export function ChangesView({ cwd, refreshKey, active, activePath, scope, onScop
   const all = data?.isGitRepository ? data.files : [];
   const turn = turnScopedChanges(all, turnFiles ?? [], cwd);
   const files = scope === "turn" ? turn.files : all;
-  const headLabel = t(`${scope === "turn" ? "changes.headerTurn" : "changes.headerAll"}${files.length === 1 ? "One" : ""}`, { count: files.length });
+  const headLabel = t(scope === "turn"
+    ? files.length === 1 ? "changes.headerTurnOne" : "changes.headerTurn"
+    : files.length === 1 ? "changes.headerAllOne" : "changes.headerAll", { count: files.length });
 
   let body: ReactNode;
   if (failed) body = <div role="alert" className="panel-view-empty is-error">{t("files.gitStatusFailed")}</div>;

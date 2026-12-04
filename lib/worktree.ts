@@ -1,5 +1,5 @@
 import { execFile } from "child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "fs";
 import { basename, dirname, join, resolve } from "path";
 import { promisify } from "util";
 import { allowFileRoot } from "./allowed-roots";
@@ -101,11 +101,11 @@ function repoRootFromCommonDir(commonDir: string): string {
 
 /**
  * addWorktree() places worktrees in `<repoRoot>-worktrees/<dir>`. When such a
- * directory no longer exists (worktree removed), group its sessions back
- * under the main repo instead of letting them dangle as a phantom project.
+ * directory is missing or stranded without a working git pointer, group its
+ * sessions under the main repo instead of letting them dangle as a phantom project.
  * The dir name is the sanitized branch name — close enough for display.
  */
-function inferRemovedWorktree(cwd: string): ProjectInfo | null {
+export function inferRemovedWorktree(cwd: string): ProjectInfo | null {
   const parent = dirname(cwd);
   if (!parent.endsWith("-worktrees")) return null;
   const repoRoot = parent.slice(0, -"-worktrees".length);
@@ -179,6 +179,13 @@ async function resolveUncachedProject(cwd: string, cache: ReturnType<typeof getP
     const { code, killed, signal } = error as { code?: unknown; killed?: boolean; signal?: unknown };
     // Spawn/read failures and kills are not git's answer; missing git is stable.
     if (killed || signal || (typeof code === "string" && code !== "ENOENT")) return info;
+    try {
+      if (!lstatSync(join(cwd, ".git"), { throwIfNoEntry: false })?.isDirectory()) {
+        info = inferRemovedWorktree(cwd) ?? info;
+      }
+    } catch {
+      // If the marker cannot be inspected, do not assume it belongs to another repo.
+    }
   }
 
   cache.set(cwd, { info, expiresAt: Date.now() + PROJECT_CACHE_TTL_MS });
