@@ -1,5 +1,5 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute } from "node:path";
 import { hasParentDirectorySegment } from "./path-security";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -58,7 +58,7 @@ export function forkSessionBranch(sourcePath: string, liveLeafId?: string | null
       ? "This session has not been saved yet. Send a message before forking it."
       : "Session not found");
   }
-  const manager = SessionManager.open(sourcePath);
+  const manager = SessionManager.open(sourcePath, dirname(sourcePath));
   const leafId = liveLeafId === undefined ? manager.getLeafId() : liveLeafId;
   const entries = manager.getEntries();
   if (readSubagentRun(entries as unknown as SessionEntry[], manager.getSessionId(), sourcePath)) {
@@ -129,7 +129,7 @@ function nameFromSession(manager: SessionManager, prefix: string): string {
 
 export function forkSessionBefore(sourcePath: string, entryId: string, name?: string) {
   if (!sourcePath || !existsSync(sourcePath)) throw new SessionForkError("not_found", "Session not found");
-  const manager = SessionManager.open(sourcePath);
+  const manager = SessionManager.open(sourcePath, dirname(sourcePath));
   if (readSubagentRun(manager.getEntries() as unknown as SessionEntry[], manager.getSessionId(), sourcePath)) {
     throw new SessionForkError("subagent", "A subagent session cannot be forked");
   }
@@ -161,5 +161,6 @@ export function writeSessionCopy(manager: SessionManager, path: string, sidePare
   if (!header) throw new Error("Forked session is missing a session header");
   // pi keeps the loaded header object, so the key survives its own later rewrites.
   if (sideParentId) Object.assign(header, { [SIDE_CHAT_HEADER_KEY]: { parentSessionId: sideParentId } satisfies SideChatHeader });
+  mkdirSync(dirname(path), { recursive: true });
   writePrivateFileAtomicSync(path, [header, ...manager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createJiti } from "jiti";
@@ -225,6 +225,7 @@ test("missing, unsaved, empty, unpersisted leaf and subagent sources get clear r
   live(unsaved, { isStreaming: true });
   await check(unsaved.getSessionId(), 409, "unsaved");
   const empty = create();
+  mkdirSync(dirname(empty.getSessionFile()), { recursive: true });
   writeFileSync(empty.getSessionFile(), JSON.stringify(empty.getHeader()) + "\n");
   cache(empty.getSessionId(), empty.getSessionFile());
   await check(empty.getSessionId(), 409, "empty");
@@ -257,6 +258,7 @@ test("shell-only persisted prefix is copied and written even when SDK defers its
   const { create } = await fixture(t);
   const manager = create();
   manager.appendMessage({ role: "bashExecution", command: "pwd", output: "fixture", exitCode: 0, cancelled: false, truncated: false, timestamp: Date.now() });
+  mkdirSync(dirname(manager.getSessionFile()), { recursive: true });
   writeFileSync(manager.getSessionFile(), [manager.getHeader(), ...manager.getEntries()].map(JSON.stringify).join("\n") + "\n");
   const before = readFileSync(manager.getSessionFile(), "utf8");
   const fork = forkSessionBranch(manager.getSessionFile());

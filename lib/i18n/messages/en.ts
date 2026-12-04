@@ -1577,6 +1577,7 @@ export const enLocale: LocalePlugin = {
     "mcp.prop.url": "URL",
     "mcp.prop.cwd": "Working directory",
     "mcp.prop.timeout": "Timeout",
+    "mcp.prop.protocol": "Protocol",
     "mcp.timeoutValue": "{count} s",
     "mcp.prop.env": "Environment",
     "mcp.prop.headers": "Headers",

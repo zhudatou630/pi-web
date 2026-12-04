@@ -91,6 +91,7 @@ export function describeMcpServer(config: Record<string, unknown>, parsers: McpV
     ...(typeof config.description === "string" && config.description.trim() ? { description: config.description.trim() } : {}),
     ...(!http && typeof config.cwd === "string" ? { cwd: config.cwd } : {}),
     ...(typeof config.timeout === "number" ? { timeout: config.timeout } : {}),
+    ...(typeof config.protocol === "string" ? { protocol: config.protocol } : {}),
     env: describeValues(http ? undefined : config.env, parsers),
     headers,
     ...(oauth ? { oauth: Object.keys(oauth).filter((key) => key !== "clientSecret").sort() } : {}),

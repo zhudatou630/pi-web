@@ -277,6 +277,7 @@ export interface McpServerFacts {
   description?: string;
   cwd?: string;
   timeout?: number;
+  protocol?: string;
   env: McpConfigValue[];
   headers: McpConfigValue[];
   /** Keys set under `oauth`, apart from `clientSecret`. */

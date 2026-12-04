@@ -7,8 +7,8 @@ import { createHash, randomUUID } from "crypto";
 import { collectExtensionIssues, type ExtensionIssue } from "./extension-diagnostics";
 import { computeLiveSessionTotalActiveMs } from "./session-timing";
 import { cwdMissingError } from "./missing-cwd";
-import { existsSync, realpathSync, writeFileSync } from "fs";
-import { join, resolve } from "path";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "fs";
+import { dirname, join, resolve } from "path";
 import { pathToFileURL } from "url";
 import { isDeepStrictEqual } from "util";
 import { isBase64ImageWithinLimits, validateAgentImages } from "./image-attachments";
@@ -1016,6 +1016,7 @@ export class AgentSessionWrapper {
     const content = [header, ...manager.getEntries()]
       .map((entry) => JSON.stringify(entry))
       .join("\n") + "\n";
+    mkdirSync(dirname(sessionFile), { recursive: true });
     writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx" });
 
     // Pi delays the first flush until a user or assistant message exists.
@@ -1479,7 +1480,7 @@ export class AgentSessionWrapper {
           || !existsSync(currentSessionFile)) return { cancelled: true };
         return this.withSessionReplacement("clone", async () => {
           const sessionDir = sessionManager.getSessionDir();
-          const sourceManager = SessionManager.open(currentSessionFile, sessionDir);
+          const sourceManager = SessionManager.open(currentSessionFile, sessionDir, sessionManager.getCwd());
           const sideParentId = sideChatParentId(sourceManager.getHeader());
           const clonedPath = sourceManager.createBranchedSession(leafId);
           if (!clonedPath || !existsSync(clonedPath)) throw new Error("Failed to clone current session branch");
@@ -3017,7 +3018,7 @@ export async function startRpcSession(
   if (sessionFile) {
     assertSessionFileExists(sessionId, sessionFile);
     sessionManager = (cwdOverride === undefined ? takeCachedSessionForRpc(sessionFile) : undefined)
-      ?? SessionManager.open(sessionFile, undefined, cwdOverride);
+      ?? SessionManager.open(sessionFile, dirname(sessionFile), cwdOverride);
   } else {
     if (!cwd) throw new Error("cwd is required for a new session");
     sessionManager = SessionManager.create(cwd, undefined);

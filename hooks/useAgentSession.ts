@@ -2092,6 +2092,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // Idle only: a running turn reloads at its end, and a reload mid-stream would disturb it.
         if (sessionIdRef.current && !agentRunningRef.current) loadSession(sessionIdRef.current);
         break;
+      case "entry_appended":
+        // Extensions may record usage via pi.appendUsage(); clear any cached /session snapshot, and
+        // refresh while idle (running turns reload stats at agent_end).
+        if ((event.entry as { type?: unknown } | undefined)?.type === "usage") {
+          setSessionStatsOverride(null);
+          if (sessionIdRef.current && !agentRunningRef.current) {
+            void refreshIdleMessages(sessionIdRef.current);
+          }
+        }
+        break;
       case "extension_ui_closed":
         setExtensionDialogs((queue) => queue.filter((dialog) => dialog.id !== event.id));
         setExtensionCustomUis((queue) => queue.filter((panel) => panel.id !== event.id));

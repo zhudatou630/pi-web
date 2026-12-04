@@ -1577,6 +1577,7 @@ export const zhCNLocale: LocalePlugin = {
     "mcp.prop.url": "URL",
     "mcp.prop.cwd": "工作目录",
     "mcp.prop.timeout": "超时",
+    "mcp.prop.protocol": "协议",
     "mcp.timeoutValue": "{count} 秒",
     "mcp.prop.env": "环境变量",
     "mcp.prop.headers": "请求头",

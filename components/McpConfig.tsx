@@ -520,6 +520,7 @@ function McpServerDetail({ server, settings, cwd, report, testing, saving, needs
           </SettingsProperty>
           {server.cwd && <SettingsProperty label={t("mcp.prop.cwd")}>{server.cwd}</SettingsProperty>}
           {server.timeout !== undefined && <SettingsProperty label={t("mcp.prop.timeout")}>{t("mcp.timeoutValue", { count: server.timeout })}</SettingsProperty>}
+          {server.protocol && <SettingsProperty label={t("mcp.prop.protocol")}>{server.protocol}</SettingsProperty>}
           {server.env.length > 0 && <SettingsProperty label={t("mcp.prop.env")}>{valueLines(server.env)}</SettingsProperty>}
           {server.headers.length > 0 && <SettingsProperty label={t("mcp.prop.headers")}>{valueLines(server.headers)}</SettingsProperty>}
           {server.oauth && server.oauth.length > 0 && <SettingsProperty label={t("mcp.prop.oauth")}>{server.oauth.join(", ")}</SettingsProperty>}

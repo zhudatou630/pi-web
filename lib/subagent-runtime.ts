@@ -14,7 +14,8 @@ import {
   type ModelRuntime,
   type Skill,
 } from "@earendil-works/pi-coding-agent";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AgentSessionLike } from "./pi-types";
 import {
@@ -285,6 +286,7 @@ function persistSessionFile(sessionManager: SessionManager): void {
   const content = [header, ...sessionManager.getEntries()]
     .map((entry) => JSON.stringify(entry))
     .join("\n") + "\n";
+  mkdirSync(dirname(sessionFile), { recursive: true });
   writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx" });
   (sessionManager as unknown as { flushed: boolean }).flushed = true;
 }
@@ -1189,7 +1191,7 @@ export function createSubagentController(
           if (isolation === "worktree") isolated = await createIsolatedWorktree(parent.cwd, sessionId);
           const childCwd = isolated?.workPath ?? parent.cwd;
           if (isolated) {
-            context.manager = SessionManager.open(sessionPath, undefined, childCwd);
+            context.manager = SessionManager.open(sessionPath, dirname(sessionPath), childCwd);
             currentMetadata = { ...metadata, worktreePath: isolated.path, worktreeBranch: isolated.branch };
             context.manager.appendCustomEntry(SUBAGENT_META_TYPE, currentMetadata);
             stored.run = { ...stored.run, worktreePath: isolated.path, worktreeBranch: isolated.branch };
@@ -1380,7 +1382,7 @@ export function createSubagentController(
     try {
       const manager = wrapper?.isAlive() && !wrapper.isClosing()
         ? wrapper.inner.sessionManager
-        : SessionManager.open(sessionPath);
+        : SessionManager.open(sessionPath, dirname(sessionPath));
       const metadata = readSubagentMetadata(manager.getEntries() as unknown as SessionEntry[]);
       if (!metadata) throw new Error(`Subagent metadata not found: ${request.sessionId}`);
       const resumedMetadata: SubagentMetadata = {

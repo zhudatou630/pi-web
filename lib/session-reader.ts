@@ -5,7 +5,7 @@ import {
 import { closeSync, createReadStream, type Dirent, fstatSync, openSync, readSync, statSync } from "fs";
 import { readdir, stat } from "fs/promises";
 import { createInterface } from "node:readline";
-import { isAbsolute, join, normalize as normalizePath, relative, resolve as resolvePath, sep } from "path";
+import { dirname, isAbsolute, join, normalize as normalizePath, relative, resolve as resolvePath, sep } from "path";
 import type { AgentMessage, ImageContent, SessionEntry, SessionHeader, SessionInfo, SessionContext, SessionOutlineItem } from "./types";
 import type { AgentSessionWrapper } from "./rpc-manager";
 import { normalizeToolCalls, projectMessageForBrowser } from "./normalize";
@@ -622,7 +622,7 @@ export function openSessionForRead(filePath: string): SessionManager {
     return hit.manager;
   }
   cache.delete(filePath);
-  const manager = SessionManager.open(filePath);
+  const manager = SessionManager.open(filePath, dirname(filePath));
   const after = sessionFileFingerprint(filePath);
   if (before && after && before.key === after.key && after.size <= SESSION_READ_CACHE_MAX_BYTES) {
     cache.set(filePath, { fingerprint: after.key, bytes: after.size, manager });
