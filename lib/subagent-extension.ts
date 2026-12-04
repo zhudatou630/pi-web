@@ -132,7 +132,7 @@ export function subagentDelegationSection(profiles: readonly SubagentProfile[]):
     "Delegate work that needs many reads, long independent effort, or can run in parallel. Do single lookups (one grep or read) yourself.",
   ];
   if (names.includes("explore")) rules.push("`explore`: broad questions about existing code, such as how a flow works or which files touch a feature.");
-  if (names.includes("plan")) rules.push("`plan`: before a large change spanning many files or steps.");
+  if (names.includes("review")) rules.push("`review`: independent check of work for real errors, broken assumptions, risks, or unnecessary complexity.");
   rules.push(
     "Use several background Agent calls in one response for independent work. Parallel implementation only on non-overlapping files, or with isolation: \"worktree\".",
     "Use a foreground call when the next step cannot proceed without the result. Foreground waits use timeout_ms (default and maximum 30 minutes); on timeout the child continues and its unread result is delivered automatically.",
@@ -140,7 +140,7 @@ export function subagentDelegationSection(profiles: readonly SubagentProfile[]):
     "Continue a subagent with resume instead of starting a new one, and do not duplicate work already delegated.",
     "Use abort_subagent to stop a subagent whose task became obsolete or is going wrong.",
   );
-  const others = names.filter((name) => name !== "explore" && name !== "plan");
+  const others = names.filter((name) => name !== "explore" && name !== "review");
   if (others.length > 0) rules.push(`Other subagents: ${others.map((name) => `\`${name}\``).join(", ")}.`);
   return rules.map((rule) => `- ${rule}`).join("\n");
 }

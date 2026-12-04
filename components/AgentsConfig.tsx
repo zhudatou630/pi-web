@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { getJson, peekJson, settingsUrls, type JsonReply } from "@/lib/settings-cache";
 import type { SubagentProfilesResponse, SubagentSettingsResponse } from "@/lib/api-types";
-import { subagentProfileSources } from "@/lib/subagent-profile-precedence";
+import { compareSubagentProfiles, subagentProfileSources } from "@/lib/subagent-profile-precedence";
 import type { SubagentProfile } from "@/lib/subagents";
 import {
   ConfigButton,
@@ -85,7 +85,7 @@ export function AgentsConfig({
       const shownProfile = top.disableStub ? below ?? top : top;
       return { name, top, tag: profileTag(sources), label: shownProfile.displayName, description: shownProfile.description };
     })
-    .sort((a, b) => a.label.localeCompare(b.label)), [profiles]);
+    .sort(compareSubagentProfiles), [profiles]);
 
   useEffect(() => {
     // The page opens on the list; only a save or restore re-selects the item it touched.

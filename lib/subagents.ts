@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync 
 import { basename, dirname, join, resolve } from "path";
 import { parseFrontmatter } from "./frontmatter";
 import { parseNpmSource } from "./plugin-updates";
-import { subagentProfileSources } from "./subagent-profile-precedence";
+import { compareSubagentProfiles, subagentProfileSources } from "./subagent-profile-precedence";
 import { ProjectNotTrustedError } from "./project-resource-overrides";
 import { getProjectTrustStatus, assertAutoTrustable, trustProjectAutomatically } from "./project-trust";
 import { THINKING_LEVELS as VALID_THINKING_LEVELS } from "./thinking-levels";
@@ -187,19 +187,6 @@ const OWNED_ALIAS_VALUES = new Set(["none", "all", "true", "false"]);
 
 const BUILTIN_PROFILES: SubagentProfile[] = [
   {
-    name: "general-purpose",
-    displayName: "General purpose",
-    description: "Tasks that need a shell or file edits: implement, run checks, review diffs, research",
-    systemPrompt: "Work autonomously on the delegated task. Keep the final answer concise and include important files, decisions, and remaining risks.",
-    tools: DEFAULT_TOOLS,
-    loadSkills: false,
-    loadExtensions: false,
-    inheritContext: false,
-    runInBackground: true,
-    enabled: true,
-    scope: "builtin",
-  },
-  {
     name: "explore",
     displayName: "Explore",
     description: "Read-only: locate files or code, or explain how existing code works",
@@ -213,11 +200,37 @@ const BUILTIN_PROFILES: SubagentProfile[] = [
     scope: "builtin",
   },
   {
-    name: "plan",
-    displayName: "Plan",
-    description: "Design an implementation plan without modifying files",
-    systemPrompt: "Produce an implementation-ready plan for the delegated task. Inspect the repository as needed, do not modify files, and call out dependencies, risks, and verification steps.",
-    tools: [...PRESET_READ_ONLY],
+    name: "general-purpose",
+    displayName: "General purpose",
+    description: "Tasks that need a shell or file edits: implement, run checks, research",
+    systemPrompt: "Work autonomously on the delegated task. Keep the final answer concise and include important files, decisions, and remaining risks.",
+    tools: DEFAULT_TOOLS,
+    loadSkills: false,
+    loadExtensions: false,
+    inheritContext: false,
+    runInBackground: true,
+    enabled: true,
+    scope: "builtin",
+  },
+  {
+    name: "review",
+    displayName: "Review",
+    description: "Independent review without modifying files: errors, broken assumptions, risks, and unnecessary complexity",
+    systemPrompt: [
+      "Review the delegated work without modifying files (read-only bash commands only). Verify claims against the actual files, data, or surrounding context—do not speculate on what you did not check. Judge issues by the work's real goal and constraints.",
+      "",
+      "Report each finding with location (file:line or section), severity, concrete impact or trigger, and the smallest fix:",
+      "- High: likely to fail, mislead, or cause a wrong decision, data loss, or security issue.",
+      "- Medium: a real flaw, inconsistency, broken assumption, or key gap in normal use.",
+      "- Low: narrow edge case or minor caveat. List one line each under \"Accepted risks\"; do not request a fix.",
+      "",
+      "Rules:",
+      "- A fix must cost less than the issue; for marginal cases, prefer accepting the risk or simplifying over adding complexity.",
+      "- Flag unnecessary complexity, defensive clutter, or filler that outweighs its value; cutting is a valid fix.",
+      "- On re-review, verify prior findings are resolved without new High/Medium issues; do not mine the changes for new Low cases.",
+      "- Skip style nits, speculative safeguards, and low-value busywork. If nothing is High or Medium, say so plainly (with Accepted risks, if any).",
+    ].join("\n"),
+    tools: [...PRESET_READ_ONLY, "bash"],
     loadSkills: false,
     loadExtensions: false,
     inheritContext: false,
@@ -489,10 +502,20 @@ function profileDirectories(cwd: string): Array<[string, Exclude<SubagentScope, 
 /** Every configured source, including profiles shadowed by a higher-precedence scope. */
 export function listSubagentProfileSources(cwd: string): SubagentProfile[] {
   const profiles = BUILTIN_PROFILES.map((profile) => ({ ...profile, tools: [...profile.tools] }));
+  const defined = new Set(profiles.map((profile) => profile.name.toLowerCase()));
   for (const [dir, scope] of profileDirectories(cwd)) {
-    profiles.push(...readProfileDirectory(dir, scope, cwd));
+    for (const profile of readProfileDirectory(dir, scope, cwd)) {
+      const key = profile.name.toLowerCase();
+      // A disable stub with no lower-precedence definition (e.g. a retired built-in) hides nothing.
+      if (profile.disableStub && !defined.has(key)) continue;
+      profiles.push(profile);
+      if (!profile.disableStub) defined.add(key);
+    }
   }
-  return profiles.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  return profiles.sort((a, b) => compareSubagentProfiles(
+    { name: a.name, label: a.displayName },
+    { name: b.name, label: b.displayName },
+  ));
 }
 
 export function listSubagentProfiles(cwd: string): SubagentProfile[] {
@@ -500,9 +523,16 @@ export function listSubagentProfiles(cwd: string): SubagentProfile[] {
   const byName = new Map(BUILTIN_PROFILES.map((profile) => [profile.name.toLowerCase(), { ...profile, tools: [...profile.tools] }]));
   for (const [dir, scope] of profileDirectories(cwd)) {
     if (scope !== "global" && !trusted) continue;
-    for (const profile of readProfileDirectory(dir, scope, cwd)) byName.set(profile.name.toLowerCase(), profile);
+    for (const profile of readProfileDirectory(dir, scope, cwd)) {
+      const key = profile.name.toLowerCase();
+      if (profile.disableStub && !byName.has(key)) continue;
+      byName.set(key, profile);
+    }
   }
-  return [...byName.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
+  return [...byName.values()].sort((a, b) => compareSubagentProfiles(
+    { name: a.name, label: a.displayName },
+    { name: b.name, label: b.displayName },
+  ));
 }
 
 export function resolveSubagentProfile(cwd: string, name: string): SubagentProfile | undefined {
@@ -583,6 +613,15 @@ function frontmatterSeedPath(cwd: string, scope: SubagentWritableScope, name: st
   return inherited?.filePath ?? filePath;
 }
 
+/** Refuse to overwrite or delete a name-derived file whose frontmatter belongs to another agent. */
+function assertProfilePathOwned(filePath: string, name: string, scope: SubagentWritableScope): void {
+  if (!existsSync(filePath)) return;
+  const existing = parseProfileFile(filePath, scope);
+  if (existing && existing.name.toLowerCase() !== name.toLowerCase()) {
+    throw new Error(`Cannot modify "${name}": ${basename(filePath)} belongs to agent "${existing.name}"`);
+  }
+}
+
 export function saveSubagentProfile(
   cwd: string,
   scope: SubagentWritableScope,
@@ -618,6 +657,7 @@ export function saveSubagentProfile(
     throw new Error("Agent profile directory is outside the project root");
   }
   const filePath = targetPath ?? join(dir, `${name}.md`);
+  if (!targetPath) assertProfilePathOwned(filePath, name, scope);
   const stored = readStoredFrontmatter(frontmatterSeedPath(cwd, scope, name, filePath));
   const managed: Record<string, unknown> = {
     description,
@@ -670,6 +710,7 @@ export function deleteSubagentProfile(cwd: string, scope: SubagentWritableScope,
   const parsed = listSubagentProfileSources(cwd)
     .find((item) => item.scope === scope && item.name.toLowerCase() === safeName.toLowerCase())?.filePath;
   const filePath = parsed ?? join(dir, `${safeName}.md`);
+  if (!parsed) assertProfilePathOwned(filePath, safeName, scope);
   if (existsSync(filePath)) unlinkSync(filePath);
 }
 
@@ -699,8 +740,10 @@ export function setSubagentProjectAvailability(cwd: string, name: string, enable
   }
   // An inherited agent that still runs here is switched off by a stub; already off needs nothing.
   if (!project && top.enabled) {
+    const stubPath = join(dir, `${top.name}.md`);
+    assertProfilePathOwned(stubPath, top.name, "project");
     mkdirSync(dir, { recursive: true });
-    writePrivateFileAtomicSync(join(dir, `${top.name}.md`), DISABLE_STUB);
+    writePrivateFileAtomicSync(stubPath, DISABLE_STUB);
   }
 }
 
@@ -842,8 +885,10 @@ export function setSubagentProfileEnabled(cwd: string, name: string, enabled: bo
   if (profile.enabled === enabled) return;
   if (profile.scope === "builtin") {
     const dir = assertWritableProfileDirectory(cwd, "global");
+    const stubPath = join(dir, `${profile.name}.md`);
+    assertProfilePathOwned(stubPath, profile.name, "global");
     mkdirSync(dir, { recursive: true });
-    writePrivateFileAtomicSync(join(dir, `${profile.name}.md`), DISABLE_STUB, 0o600, { followSymlinks: true });
+    writePrivateFileAtomicSync(stubPath, DISABLE_STUB, 0o600, { followSymlinks: true });
     return;
   }
   if (profile.disableStub) {

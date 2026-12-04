@@ -12,7 +12,7 @@ import type {
   SubagentProfilesResponse,
 } from "@/lib/api-types";
 import type { SubagentProfile } from "@/lib/subagents";
-import { subagentProfileSources } from "@/lib/subagent-profile-precedence";
+import { compareSubagentProfiles, subagentProfileSources } from "@/lib/subagent-profile-precedence";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
 import { getJson, peekJson, settingsUrls } from "@/lib/settings-cache";
@@ -243,7 +243,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
           projectOnly: project != null && !project.disableStub && inherited == null,
         };
       })
-      .sort((a, b) => a.label.localeCompare(b.label));
+      .sort(compareSubagentProfiles);
   }, [agentProfiles]);
   const agentDiffs = agentRows.filter((row) => row.stub || row.customized);
   const agentCustomized = agentRows.filter((row) => row.customized);
