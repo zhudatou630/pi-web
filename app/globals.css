@@ -5114,6 +5114,24 @@ button.file-outline-fold:hover {
   padding: 0 12px 4px;
 }
 
+.sidebar-folder-group-settings p {
+  margin: 4px 0 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.sidebar-folder-group-settings li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--ui-row-height);
+  font-size: 13px;
+}
+
+.sidebar-folder-group-settings [role="alert"] { color: var(--danger); }
+
 /* Same row as a .menu-surface item, phones included. */
 .directory-picker-entry {
   display: flex;
@@ -5633,6 +5651,20 @@ span.token.table {
   border-radius: var(--ui-radius-sm);
   color: var(--text-muted);
   transition: background var(--motion-fast), color var(--motion-fast);
+}
+
+.sidebar-folder-group {
+  position: absolute;
+  inset-inline: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-inline: 5px 8px;
+  border: none;
+  background: none;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
 }
 
 .workspace-list-row:hover {

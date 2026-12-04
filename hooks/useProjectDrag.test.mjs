@@ -50,6 +50,21 @@ test("drop lines use whole group boundaries, not session rows or the mounted vir
   assert.equal(projectDropAt(grouped.slice(1), "p2", 1000), null, "a lone pinned project has nowhere to go");
 });
 
+test("folder headers are not drop targets and members drag only within their folder", () => {
+  const blocks = [
+    { key: "a-header", scope: "folder-headers" },
+    { key: "a1", scope: "folder-group:a" },
+    { key: "a2", scope: "folder-group:a" },
+    { key: "b-header", scope: "folder-headers" },
+    { key: "b1", scope: "folder-group:b" },
+    { key: "outside" },
+  ].map((block, index) => ({ ...block, top: index * 32, bottom: (index + 1) * 32 }));
+  assert.deepEqual(projectDropAt(blocks, "a1", 192), { anchor: "a2", position: "after", lineY: 96 });
+  assert.deepEqual(projectDropAt(blocks, "a2", 0), { anchor: "a1", position: "before", lineY: 32 });
+  assert.equal(projectDropAt(blocks, "b1", 0), null);
+  assert.equal(projectDropAt(blocks, "outside", 0), null);
+});
+
 test("make-room math matches the committed order for every source/target and every expanded child row", () => {
   for (const height of [26, 28]) {
     for (let sourceIndex = 0; sourceIndex < 4; sourceIndex++) {

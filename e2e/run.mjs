@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { checkExtensionDialogs, extensionSource } from "./extension-dialog.mjs";
 import { checkChatAppearance, checkMarkdownLayoutAnchor, markdownLayoutFixture } from "./chat-appearance.mjs";
+import { checkSidebarFolderGroups } from "./sidebar-folder-groups.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.env.E2E_SERVER_MODE || "dev";
@@ -38,10 +39,11 @@ function message(id, parentId, role, content) {
   return { type: "message", id, parentId, timestamp, message: { role, content } };
 }
 
-function writeSession(id, entries) {
-  const header = { type: "session", version: 3, id, timestamp, cwd: project };
-  writeFileSync(join(sessionDir, `2026-08-23T00-00-00-000Z_${id}.jsonl`),
-    [header, ...entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+function writeSession(id, entries, cwd = project) {
+  const header = { type: "session", version: 3, id, timestamp, cwd };
+  const path = join(sessionDir, `2026-08-23T00-00-00-000Z_${id}.jsonl`);
+  writeFileSync(path, [header, ...entries].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  return path;
 }
 
 let server;
@@ -411,6 +413,10 @@ try {
     context = undefined;
     page = undefined;
   }
+  await checkSidebarFolderGroups(browser, base, agentDir, (id, cwd, title) => {
+    mkdirSync(cwd, { recursive: true });
+    return writeSession(id, [message("root", null, "user", title)], cwd);
+  });
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

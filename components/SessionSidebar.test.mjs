@@ -376,7 +376,7 @@ test("collapse all lives in the filter menu, enabled while a listed project is e
   const menu = source.slice(source.indexOf('className="menu-surface sidebar-filter-menu"'), source.indexOf("{/* Pinned sessions, across all projects */}"));
   assert.match(menu, /sidebar\.collapseAll/);
   assert.match(menu, /disabled=\{!canCollapseAll\}/);
-  assert.match(source, /const canCollapseAll = !flatView && !singleProject && \(archiveView\s*\? archiveProjectKeys\.some\(\(key\) => expandedArchiveProjectKeys\.has\(key\)\)\s*: workspaceProjects\.some\(\(project\) => \(expandedWorkspaceKeys \?\? defaultExpandedWorkspaceKeys\)\.has\(project\.key\)\)\)/);
+  assert.match(source, /const canCollapseAll = !flatView && !singleProject && \(archiveView\s*\? archiveProjectKeys\.some\(\(key\) => expandedArchiveProjectKeys\.has\(key\)\)\s*: workspaceRows\.some\(\(row\) => row\.kind === "folderGroup" \? row\.open/);
   assert.match(source, /setExpandedWorkspaceKeys\(new Set\(\)\)/);
 });
 

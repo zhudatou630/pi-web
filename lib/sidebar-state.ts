@@ -5,12 +5,15 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import lockfile from "proper-lockfile";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { applyProjectOrderUpdate, applyProjectPin, isProjectKey, isProjectNames, isProjectOrderUpdate, projectDisplayName, projectNamesFit, projectOrderFits, type ProjectOrderUpdate } from "./project-groups";
+import { folderGroupPathKey, isSidebarFolderGroups, MAX_SIDEBAR_FOLDER_GROUPS } from "./sidebar-folder-group-path";
+import type { SidebarFolderGroup } from "./sidebar-folder-groups";
 
 export interface SidebarState {
   version: 1;
   pinned: string[];
   archived: Record<string, string>;
   projectOrder?: string[];
+  sidebarFolderGroups?: SidebarFolderGroup[];
   /** Project keys listed ahead of the others; their position still comes from projectOrder. */
   pinnedProjects?: string[];
   /** Project display names keyed by project key; an absent key means no name. */
@@ -59,6 +62,7 @@ function loadState(path: string): SidebarState {
       && value.pinnedProjects.every(isProjectKey) && new Set(value.pinnedProjects).size === value.pinnedProjects.length
       && projectOrderFits(value.pinnedProjects)))
     && (value.projectNames === undefined || isProjectNames(value.projectNames))
+    && (value.sidebarFolderGroups === undefined || isSidebarFolderGroups(value.sidebarFolderGroups))
     && (value.readAt === undefined || (isRecord(value.readAt) && Object.entries(value.readAt).every(([id, at]) =>
       SESSION_ID_PATTERN.test(id) && typeof at === "number" && Number.isFinite(at) && at >= 0)))
     && (value.seenFailedAgents === undefined || (Array.isArray(value.seenFailedAgents)
@@ -150,6 +154,25 @@ export async function updateProjectPinned(projectKey: string, pinned: boolean, p
     return true;
   }, path);
   return stored;
+}
+
+/** Change one rule under the existing sidebar state lock without overwriting concurrent edits. */
+export async function updateSidebarFolderGroup(root: string, enabled: boolean, path = getSidebarStatePath()) {
+  const key = folderGroupPathKey(root);
+  if (!key || typeof enabled !== "boolean") throw new Error("Invalid folder group update");
+  let full = false;
+  const { changed } = await mutateSidebarState((state) => {
+    const groups = state.sidebarFolderGroups ?? [];
+    const exists = groups.some((group) => group.key === key);
+    if (exists === enabled) return false;
+    if (enabled && groups.length >= MAX_SIDEBAR_FOLDER_GROUPS) {
+      full = true;
+      return false;
+    }
+    state.sidebarFolderGroups = enabled ? [...groups, { root, key }] : groups.filter((group) => group.key !== key);
+    return true;
+  }, path);
+  return { changed, full };
 }
 
 /** Sets a project's display name, or clears it when name is "". False (nothing written) when the store has no room. */

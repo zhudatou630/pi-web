@@ -14,6 +14,8 @@ import { applyProjectOrderUpdate, applyProjectPin, isProjectKey, orderProjects, 
 import { createPortal } from "react-dom";
 import { useProjectDrag, type ProjectDragBlock } from "@/hooks/useProjectDrag";
 import { workspaceKeyOf } from "@/lib/workspace-key";
+import { folderGroupRowKey, groupSidebarProjects, type SidebarFolderGroup } from "@/lib/sidebar-folder-groups";
+import { SidebarFolderGroupsDialog } from "./SidebarFolderGroupsDialog";
 import { shouldAdoptSessionCwd } from "@/lib/explorer-cwd";
 import { isSidebarSingleProject, SIDEBAR_SINGLE_PROJECT_EVENT } from "@/lib/sidebar-single-project-preference";
 import { formatCompactRelativeTime } from "@/lib/i18n/format";
@@ -286,10 +288,13 @@ interface ValidatedProject {
 }
 
 type WorkspaceRow =
-  | { kind: "workspace"; project: ProjectSelection; cwd: string }
-  | { kind: "session"; family: ReturnType<typeof listSessionFamilies>[number] }
-  | { kind: "showMore"; limitKey: string; remaining: number; nextLimit: number }
-  | { kind: "showLess"; limitKey: string };
+  | { kind: "folderGroup"; group: SidebarFolderGroup; projects: ProjectSelection[]; open: boolean }
+  | ({ folderKey?: string } & (
+    | { kind: "workspace"; project: ProjectSelection; cwd: string }
+    | { kind: "session"; family: SessionFamily }
+    | { kind: "showMore"; limitKey: string; remaining: number; nextLimit: number }
+    | { kind: "showLess"; limitKey: string }
+  ));
 
 const LAST_CUSTOM_CWD_STORAGE_KEY = "pi-web:last-custom-cwd";
 const WORKSPACE_EXPANSION_STORAGE_KEY = "pi-web:workspace-expansion";
@@ -399,6 +404,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const [archiveView, setArchiveView] = useState(false);
   const [projectOrder, setProjectOrder] = useState<string[]>([]);
   const [pinnedProjects, setPinnedProjects] = useState<string[]>([]);
+  const [sidebarFolderGroups, setSidebarFolderGroups] = useState<SidebarFolderGroup[]>([]);
+  const [folderGroupsOpen, setFolderGroupsOpen] = useState(false);
   const pendingProjectPins = useRef<{ key: string; pinned: boolean }[]>([]);
   const [projectNames, setProjectNames] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [renamingProjectKey, setRenamingProjectKey] = useState<string | null>(null);
@@ -615,6 +622,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
         projectOrder?: string[];
         projectNames?: Record<string, string>;
         pinnedProjects?: string[];
+        sidebarFolderGroups?: SidebarFolderGroup[];
         runningSessionIds?: string[];
         subagentsActiveSessionIds?: string[];
         awaitingInputSessionIds?: string[];
@@ -628,6 +636,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       setArchivedSessionIds(data.archivedSessionIds ?? {});
       setProjectOrder(pendingProjectOps.current.reduce(applyProjectOrderUpdate, data.projectOrder ?? []));
       setPinnedProjects(pendingProjectPins.current.reduce((pins, op) => applyProjectPin(pins, op.key, op.pinned), data.pinnedProjects ?? []));
+      setSidebarFolderGroups(data.sidebarFolderGroups ?? []);
       if (pendingProjectRenames.current === 0) setProjectNames(new Map(Object.entries(data.projectNames ?? {})));
       // Treat the fetched running set as an initial fallback only. Once the
       // lightweight poll is live, a slow session-list fetch cannot overwrite it.
@@ -1414,6 +1423,11 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   useEffect(() => {
     onProjectPathsChange?.(menuProjects.map((project) => project.root));
   }, [onProjectPathsChange, menuProjects]);
+  const sidebarProjectEntries = useMemo(() => groupSidebarProjects(menuProjects,
+    archiveView || singleProject || flatView ? [] : sidebarFolderGroups, pinnedProjects),
+  [archiveView, flatView, menuProjects, pinnedProjects, sidebarFolderGroups, singleProject]);
+  const folderKeyByProject = useMemo(() => new Map(sidebarProjectEntries.flatMap((entry) => entry.group
+    ? entry.projects.map((project) => [project.key, folderGroupRowKey(entry.group.key)] as const) : [])), [sidebarProjectEntries]);
   const archivedCount = singleProject
     ? archivedFamilies.filter((family) => workspaceKeyOf(family.root) === (selectedProject ?? workspaceProjects[0])?.key).length
     : archivedFamilies.length;
@@ -1576,17 +1590,17 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     const listedProjects = singleProject
       ? workspaceProjects.filter((project) => project.key === (selectedProject ?? workspaceProjects[0])?.key)
       : workspaceProjects;
-    for (const project of listedProjects) {
+    const addProject = (project: ProjectSelection, folderKey?: string) => {
       const projectFamilies = familiesByProject.get(project.key) ?? [];
       // Pinned sessions live in their own section above the projects.
       const selecting = selectionProjectKey === project.key;
       const families = selecting ? selectionFamilies(projectFamilies, project.key, archiveView, archivedSessionIds, runningSessionIds) : projectFamilies.filter((family) => archiveView
         ? isFamilyArchived(family, archivedSessionIds, runningSessionIds)
         : !pinnedSessionIds.includes(family.root.id) && !isFamilyArchived(family, archivedSessionIds, runningSessionIds));
-      if (archiveView && families.length === 0) continue;
-      if (!archiveView && !selecting && !singleProject && archivedOnlyProjectKeys.has(project.key)) continue;
+      if (archiveView && families.length === 0) return;
       rows.push({
         kind: "workspace",
+        folderKey,
         project,
         cwd: families[0]?.root.cwd ?? project.root,
       });
@@ -1601,14 +1615,22 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           families, selecting || singleProject ? Infinity : WORKSPACE_SESSION_PREVIEW_LIMIT,
           Math.max(0, limit - WORKSPACE_SESSION_PREVIEW_LIMIT), forcedIds, WORKSPACE_SESSION_PAGE_SIZE,
         );
-        rows.push(...visibleFamilies.map((family) => ({ kind: "session" as const, family })));
+        rows.push(...visibleFamilies.map((family) => ({ kind: "session" as const, family, folderKey })));
         const remaining = families.length - visibleFamilies.length;
-        if (remaining > 0) rows.push({ kind: "showMore", limitKey, remaining, nextLimit: WORKSPACE_SESSION_PREVIEW_LIMIT + nextShown });
-        if (revealed > 0) rows.push({ kind: "showLess", limitKey });
+        if (remaining > 0) rows.push({ kind: "showMore", folderKey, limitKey, remaining, nextLimit: WORKSPACE_SESSION_PREVIEW_LIMIT + nextShown });
+        if (revealed > 0) rows.push({ kind: "showLess", folderKey, limitKey });
       }
+    };
+    if (archiveView || singleProject) listedProjects.forEach((project) => addProject(project));
+    else for (const entry of sidebarProjectEntries) {
+      if (!entry.group) { addProject(entry.project); continue; }
+      const key = folderGroupRowKey(entry.group.key);
+      const open = expanded.has(key) || (selectionProjectKey !== null && folderKeyByProject.get(selectionProjectKey) === key);
+      rows.push({ kind: "folderGroup", group: entry.group, projects: entry.projects, open });
+      if (open) entry.projects.forEach((project) => addProject(project, key));
     }
     return rows;
-  }, [selectionProjectKey, familiesByProject, archiveView, archivedOnlyProjectKeys, archivedSessionIds, expandedArchiveProjectKeys, defaultExpandedWorkspaceKeys, draggedProjectKey, expandedWorkspaceKeys, pinnedSessionIds, runningSessionIds, activeSessionIds, unreadSessionIds, erroredSessionIds, selectedProject, selectedSessionId, singleProject, workspaceProjects, workspaceSessionLimits]);
+  }, [selectionProjectKey, familiesByProject, archiveView, archivedSessionIds, expandedArchiveProjectKeys, defaultExpandedWorkspaceKeys, draggedProjectKey, expandedWorkspaceKeys, pinnedSessionIds, runningSessionIds, activeSessionIds, unreadSessionIds, erroredSessionIds, selectedProject, selectedSessionId, singleProject, workspaceProjects, workspaceSessionLimits, sidebarProjectEntries, folderKeyByProject]);
 
   useLayoutEffect(() => {
     if (!selectionProjectKey || !listScrollRef.current) return;
@@ -1625,15 +1647,22 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
 
   const canCollapseAll = !flatView && !singleProject && (archiveView
     ? archiveProjectKeys.some((key) => expandedArchiveProjectKeys.has(key))
-    : workspaceProjects.some((project) => (expandedWorkspaceKeys ?? defaultExpandedWorkspaceKeys).has(project.key)));
+    : workspaceRows.some((row) => row.kind === "folderGroup" ? row.open
+      : row.kind === "workspace" && (expandedWorkspaceKeys ?? defaultExpandedWorkspaceKeys).has(row.project.key)));
 
   const projectDragBlocks = useMemo(() => {
     const blocks: ProjectDragBlock[] = [];
     workspaceRows.forEach((row, index) => {
-      if (row.kind !== "workspace") return;
+      if (row.kind !== "workspace" && row.kind !== "folderGroup") return;
       const top = index * SESSION_LIST_ITEM_HEIGHT;
       if (blocks.length) blocks[blocks.length - 1].bottom = top;
-      blocks.push({ key: row.project.key, top, bottom: workspaceRows.length * SESSION_LIST_ITEM_HEIGHT, pinned: pinnedProjects.includes(row.project.key) });
+      if (row.kind === "folderGroup") {
+        const key = folderGroupRowKey(row.group.key);
+        // A group header anchors the drag geometry but is not a drop target.
+        blocks.push({ key, top, bottom: top + SESSION_LIST_ITEM_HEIGHT, scope: "folder-headers" });
+      } else {
+        blocks.push({ key: row.project.key, top, bottom: workspaceRows.length * SESSION_LIST_ITEM_HEIGHT, pinned: pinnedProjects.includes(row.project.key), scope: row.folderKey });
+      }
     });
     return blocks;
   }, [pinnedProjects, workspaceRows]);
@@ -1702,8 +1731,10 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       if (!projectsOpen) { setProjectsOpen(true); return; }
       if (singleProject && selectedProject?.key !== projectKey) { setSelectedCwd(family.root.cwd); return; }
       const expanded = archiveView ? expandedArchiveProjectKeys : expandedWorkspaceKeys ?? defaultExpandedWorkspaceKeys;
-      if (!singleProject && !expanded.has(projectKey)) {
+      const folderKey = folderKeyByProject.get(projectKey);
+      if (!singleProject && (!expanded.has(projectKey) || (folderKey && !expanded.has(folderKey)))) {
         const update = new Set(expanded).add(projectKey);
+        if (folderKey) update.add(folderKey);
         if (archiveView) setExpandedArchiveProjectKeys(update);
         else setExpandedWorkspaceKeys(update);
         return;
@@ -1715,7 +1746,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       setListScrollTop(list.scrollTop);
     }
     openRevealRef.current.done = true;
-  }, [revealRequest, loading, sessionListVersion, selectionProjectKey, allFamilies, archivedMemberIds, archiveView, pinnedFamilies, pinnedOpen, projectsOpen, singleProject, selectedProject, expandedArchiveProjectKeys, expandedWorkspaceKeys, defaultExpandedWorkspaceKeys, workspaceRows, listViewportH, flatView]);
+  }, [revealRequest, loading, sessionListVersion, selectionProjectKey, allFamilies, archivedMemberIds, archiveView, pinnedFamilies, pinnedOpen, projectsOpen, singleProject, selectedProject, expandedArchiveProjectKeys, expandedWorkspaceKeys, defaultExpandedWorkspaceKeys, workspaceRows, listViewportH, flatView, folderKeyByProject]);
 
   const pinnedActivity = useMemo(() => [...getProjectActivity(
     pinnedFamilies.flatMap((family) => [family.root, ...family.subagents]),
@@ -1915,9 +1946,14 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
         />
       )}
 
+      {folderGroupsOpen && <SidebarFolderGroupsDialog groups={sidebarFolderGroups}
+        onClose={() => setFolderGroupsOpen(false)} onChanged={loadSessions} />}
+
       {projectMenu && (() => {
         const olderCount = archiveOlderFamilies(projectMenu.key).length;
-        const projectIndex = workspaceProjects.findIndex((project) => project.key === projectMenu.key);
+        const scope = folderKeyByProject.get(projectMenu.key);
+        const siblings = singleProject ? workspaceProjects : menuProjects.filter((project) => folderKeyByProject.get(project.key) === scope);
+        const projectIndex = siblings.findIndex((project) => project.key === projectMenu.key);
         return (
           <div
             role="menu"
@@ -1967,7 +2003,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
               }}>{t("sidebar.removeEmptyProject")}</button>
             )}
             {!archiveView && (["before", "after"] as const).map((position) => {
-              const anchor = workspaceProjects[projectIndex + (position === "before" ? -1 : 1)];
+              const anchor = siblings[projectIndex + (position === "before" ? -1 : 1)];
               return <button key={position} type="button" role="menuitem"
                 disabled={projectIndex < 0 || !anchor || pinnedProjects.includes(anchor.key) !== pinnedProjects.includes(projectMenu.key)}
                 onClick={() => { if (anchor) moveProject(projectMenu.key, anchor.key, position); }}>
@@ -2031,6 +2067,12 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                   <MenuCheck checked={grouping === value} />
                 </button>
               ))}
+              {!archiveView && !singleProject && !flatView && (
+                <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => {
+                  setFilterOpen(false);
+                  setFolderGroupsOpen(true);
+                }}>{t("sidebar.folderGroups")}</button>
+              )}
               <div role="separator" className="menu-surface-divider" />
               <div className="menu-surface-label">{t("sidebar.orderBy")}</div>
               {([["updated", "sidebar.orderUpdated"], ["created", "sidebar.orderCreated"], ["status", "sidebar.orderStatus"]] as const).map(([value, label]) => (
@@ -2369,6 +2411,41 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
             })()} />
             {virtualIndices.map((index) => {
               const row = workspaceRows[index];
+              if (row.kind === "folderGroup") {
+                const key = folderGroupRowKey(row.group.key);
+                const activity = row.open ? undefined : row.projects.reduce<ProjectActivity>((total, project) => {
+                  const item = projectActivity.get(project.key);
+                  if (item) {
+                    total.running += item.running;
+                    total.awaiting += item.awaiting;
+                    total.unread += item.unread;
+                    total.error += item.error;
+                    total.keepalive += item.keepalive;
+                    if (item.routines?.length) (total.routines ??= []).push(...item.routines);
+                  }
+                  return total;
+                }, { running: 0, awaiting: 0, unread: 0, error: 0, keepalive: 0 });
+                return (
+                  <button type="button" key={key} aria-expanded={row.open} title={row.group.root}
+                    className={`workspace-list-row sidebar-folder-group${projectDrag.view ? " project-drag-row" : ""}`}
+                    data-holds-selected={!row.open && selectedFamilyProjectKey !== null && folderKeyByProject.get(selectedFamilyProjectKey) === key ? "true" : undefined}
+                    onClick={() => {
+                      if (selectionProjectKey && folderKeyByProject.get(selectionProjectKey) === key) return;
+                      setExpandedWorkspaceKeys((current) => {
+                        const next = new Set(current ?? defaultExpandedWorkspaceKeys);
+                        if (next.has(key)) next.delete(key);
+                        else next.add(key);
+                        return next;
+                      });
+                    }}
+                    style={{ top: index * SESSION_LIST_ITEM_HEIGHT, height: SESSION_LIST_ITEM_HEIGHT, ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}>
+                    <ProjectFolderIcon open={row.open} />
+                    <span className="fade-clip">{getFileName(row.group.root)}</span>
+                    {!row.open && <SessionActivitySummary activity={activity} />}
+                  </button>
+                );
+              }
+              const inset = row.folderKey ? 14 : 0;
               if (row.kind === "workspace") {
                 const expanded = selectionProjectKey === row.project.key || (row.project.key !== draggedProjectKey && (archiveView ? expandedArchiveProjectKeys.has(row.project.key) : (expandedWorkspaceKeys ?? defaultExpandedWorkspaceKeys).has(row.project.key)));
                 const active = row.project.key === selectedProject?.key;
@@ -2387,7 +2464,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                       event.stopPropagation();
                       setProjectMenu({ key: row.project.key, cwd: workspaceCwd, x: event.clientX, y: event.clientY });
                     }}
-                    style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, left: 0, right: 0, height: SESSION_LIST_ITEM_HEIGHT, display: "flex", alignItems: "center", WebkitTouchCallout: "none", userSelect: "none", ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}
+                    style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, insetInlineStart: inset, insetInlineEnd: 0, height: SESSION_LIST_ITEM_HEIGHT, display: "flex", alignItems: "center", WebkitTouchCallout: "none", userSelect: "none", ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}
                   >
                     {renamingProjectKey === row.project.key ? (
                       <ProjectNameInput
@@ -2464,7 +2541,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                     onClick={() => setWorkspaceSessionLimits((current) => ({ ...current, [row.limitKey]: row.nextLimit }))}
                     style={{
                       position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT,
-                      left: 0, right: 0, height: SESSION_LIST_ITEM_HEIGHT,
+                      insetInlineStart: inset, insetInlineEnd: 0, height: SESSION_LIST_ITEM_HEIGHT,
                       ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT),
                     }}
                   >
@@ -2478,12 +2555,12 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                   type="button"
                   className={`workspace-show-more-button${projectDrag.view ? " project-drag-row" : ""}`}
                   onClick={() => setWorkspaceSessionLimits((current) => ({ ...current, [row.limitKey]: WORKSPACE_SESSION_PREVIEW_LIMIT }))}
-                  style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, left: 0, right: 0, height: SESSION_LIST_ITEM_HEIGHT, ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}
+                  style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, insetInlineStart: inset, insetInlineEnd: 0, height: SESSION_LIST_ITEM_HEIGHT, ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}
                 >{t("sidebar.showLessSessions")}</button>;
               }
               return (
                 <div key={row.family.root.id} className={projectDrag.view ? "project-drag-row" : undefined}
-                  style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, left: 0, right: 0, ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}>
+                  style={{ position: "absolute", top: index * SESSION_LIST_ITEM_HEIGHT, insetInlineStart: inset, insetInlineEnd: 0, ...projectDrag.rowStyle(index * SESSION_LIST_ITEM_HEIGHT) }}>
                   {renderSessionFamily(row.family)}
                 </div>
               );

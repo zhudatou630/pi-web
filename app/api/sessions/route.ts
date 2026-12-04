@@ -15,15 +15,16 @@ import {
   getRpcSessionInfos,
   getRunningRpcSessionIds,
 } from "@/lib/rpc-manager";
-import { markFailedAgentsSeen, readSidebarState, updateSidebarState, updateProjectOrder, updateProjectName, updateProjectPinned, SESSION_ID_PATTERN } from "@/lib/sidebar-state";
+import { markFailedAgentsSeen, readSidebarState, updateSidebarState, updateProjectOrder, updateProjectName, updateProjectPinned, updateSidebarFolderGroup, SESSION_ID_PATTERN } from "@/lib/sidebar-state";
 import { isProjectKey, isProjectOrderUpdate, projectDisplayName } from "@/lib/project-groups";
 import { getSessionIdsWithUnsettledSubagents } from "@/lib/subagent-runtime";
 import { listSessionFamilies, familyHasMemberIn } from "@/lib/session-family";
+import { folderGroupPathKey } from "@/lib/sidebar-folder-group-path";
 
 export const dynamic = "force-dynamic";
 
 // PATCH /api/sessions: { projectKey, name } renames a project, { projectKey, pinned } pins it, { seenFailedAgents } marks subagent failures seen,
-// bulk archive, addProjects, or { move, before|after, addProjects? }.
+// { folderGroupRoot, grouped } changes one display rule; also bulk archive, addProjects, or { move, before|after, addProjects? }.
 // Project moves are relative; the locked state is never replaced with a client's whole list.
 export async function PATCH(req: Request) {
   try {
@@ -32,6 +33,17 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
     }
     const record = body as Record<string, unknown>;
+    if ("folderGroupRoot" in record) {
+      const { folderGroupRoot, grouped } = record;
+      if (Object.keys(record).length !== 2 || typeof folderGroupRoot !== "string"
+        || !folderGroupPathKey(folderGroupRoot) || typeof grouped !== "boolean") {
+        return NextResponse.json({ error: "Send a non-root absolute folderGroupRoot and a grouped boolean" }, { status: 400 });
+      }
+      const { changed, full } = await updateSidebarFolderGroup(folderGroupRoot, grouped);
+      if (full) return NextResponse.json({ error: "Folder groups are full" }, { status: 409 });
+      if (changed) invalidateSessionListCache();
+      return NextResponse.json({ ok: true });
+    }
     if ("projectKey" in record && "pinned" in record) {
       if (Object.keys(record).length !== 2 || !isProjectKey(record.projectKey) || typeof record.pinned !== "boolean") {
         return NextResponse.json({ error: "Send a projectKey and a pinned boolean" }, { status: 400 });
@@ -147,6 +159,7 @@ export async function GET(req: Request) {
         projectOrder: sidebarState.projectOrder ?? [],
         projectNames: sidebarState.projectNames ?? {},
         pinnedProjects: sidebarState.pinnedProjects ?? [],
+        sidebarFolderGroups: sidebarState.sidebarFolderGroups ?? [],
         subagentsActiveSessionIds: getSessionIdsWithUnsettledSubagents(),
         runningSessionIds: getRunningRpcSessionIds(),
         awaitingInputSessionIds: getAwaitingInputRpcSessionIds(),

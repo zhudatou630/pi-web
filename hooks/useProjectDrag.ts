@@ -12,14 +12,15 @@ export function projectDragDecision(pointerType: string, phase: Phase, distance:
   return distance > 10 ? "cancel" : phase;
 }
 
-/** A project drops only among blocks of its own group (pinned or not): dragging never changes a pin. */
-export interface ProjectDragBlock { key: string; top: number; bottom: number; pinned?: boolean }
+/** Dragging never changes a pin or moves a project across folder groups. */
+export interface ProjectDragBlock { key: string; top: number; bottom: number; pinned?: boolean; scope?: string }
 export interface ProjectDrop { anchor: string; position: "before" | "after"; lineY: number }
 
 /** Only block boundaries are drop positions, including groups outside the virtual window. */
 export function projectDropAt(blocks: readonly ProjectDragBlock[], key: string, y: number): ProjectDrop | null {
-  const pinned = blocks.find((block) => block.key === key)?.pinned;
-  const candidates = blocks.filter((block) => block.key !== key && block.pinned === pinned);
+  const source = blocks.find((block) => block.key === key);
+  if (!source) return null;
+  const candidates = blocks.filter((block) => block.key !== key && block.pinned === source.pinned && block.scope === source.scope);
   if (!candidates.length) return null;
   for (const block of candidates) {
     if (y < (block.top + block.bottom) / 2) return { anchor: block.key, position: "before", lineY: block.top };

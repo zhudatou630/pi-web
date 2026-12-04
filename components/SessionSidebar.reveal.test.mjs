@@ -17,7 +17,7 @@ function fixture(overrides = {}) {
     projectsOpen: true, singleProject: false, selectedProject: { key: "/project" }, expandedArchiveProjectKeys: new Set(),
     expandedWorkspaceKeys: new Set(), defaultExpandedWorkspaceKeys: new Set(), workspaceRows: [], listViewportH: 104,
     listScrollRef: { current: { scrollTop: 0, clientHeight: 104 } }, pinnedListRef: { current: { scrollTop: 0, clientHeight: 26 } },
-    flatView: false, workspaceKeyOf: () => "/project", sessionRevealScrollTop, setListScrollTop() {}, useLayoutEffect: (fn) => fn(), ...overrides,
+    flatView: false, workspaceKeyOf: () => "/project", folderKeyByProject: new Map(), sessionRevealScrollTop, setListScrollTop() {}, useLayoutEffect: (fn) => fn(), ...overrides,
   };
   for (const [setter, key] of [["setPinnedOpen", "pinnedOpen"], ["setProjectsOpen", "projectsOpen"], ["setExpandedWorkspaceKeys", "expandedWorkspaceKeys"], ["setExpandedArchiveProjectKeys", "expandedArchiveProjectKeys"], ["setSelectedCwd", "cwd"]]) scope[setter] = (v) => { scope[key] = v; };
   return { scope, render: () => script.runInNewContext(scope) };
@@ -34,6 +34,12 @@ test("Show in sidebar waits for the list (search is a dialog over it), expands t
   f.scope.expandedWorkspaceKeys = new Set();
   f.render(); assert.equal(f.scope.listScrollRef.current.scrollTop, 0);
   assert.equal(f.scope.expandedWorkspaceKeys.size, 0);
+});
+test("reveal unfolds a collapsed folder group and its project together", () => {
+  const key = "folder-group:/batch";
+  const f = fixture({ folderKeyByProject: new Map([["/project", key]]) });
+  f.render();
+  assert.deepEqual([...f.scope.expandedWorkspaceKeys], ["/project", key]);
 });
 test("pinned roots unfold; archive and single-project navigation retain their boundaries", () => {
   const pinned = fixture({ pinnedFamilies: [family] });
