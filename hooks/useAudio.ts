@@ -2,6 +2,8 @@
 
 import { useState, useRef, useCallback, useEffect } from "react";
 
+export const AUDIO_PREWARM_QUIET_MS = 2000;
+
 // How long the context keeps running after a chime, an unlock or a hold. The
 // chime lasts 0.63 s; the rest leaves room for output latency.
 export const AUDIO_IDLE_SUSPEND_MS = 1000;
@@ -66,6 +68,59 @@ export function useAudio() {
   // Holds taken by holdAudio(); the idle suspend waits for them too.
   const holdsRef = useRef(0);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    if (!enabled || ctxRef.current || typeof window === "undefined") return;
+    const events = ["pointerdown", "keydown", "wheel"];
+    const options = { capture: true, passive: true };
+    let lastActivity = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let idle: number | undefined;
+
+    function cancelPending() {
+      clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+      idle = undefined;
+    }
+
+    function cleanup() {
+      cancelPending();
+      window.removeEventListener("load", schedule);
+      for (const event of events) window.removeEventListener(event, onActivity, options);
+    }
+
+    function prewarm() {
+      idle = undefined;
+      cleanup();
+      if (!enabledRef.current || ctxRef.current) return;
+      const ctx = getCtx();
+      if (ctx?.state === "running" && resumingRef.current === 0 && holdsRef.current === 0) {
+        ctx.suspend().catch(() => {});
+      }
+    }
+
+    function schedule() {
+      cancelPending();
+      if (typeof document !== "undefined" && document.readyState !== "complete") return;
+      timer = setTimeout(() => {
+        if (typeof window.requestIdleCallback === "function") {
+          idle = window.requestIdleCallback(prewarm, { timeout: 1000 });
+        } else {
+          prewarm();
+        }
+      }, Math.max(0, AUDIO_PREWARM_QUIET_MS - (Date.now() - lastActivity)));
+    }
+
+    function onActivity() {
+      lastActivity = Date.now();
+      schedule();
+    }
+
+    window.addEventListener("load", schedule);
+    for (const event of events) window.addEventListener(event, onActivity, options);
+    schedule();
+    return cleanup;
+  }, [enabled, getCtx]);
 
   const scheduleIdleSuspend = useCallback((ctx: AudioContext) => {
     clearTimeout(idleTimerRef.current);

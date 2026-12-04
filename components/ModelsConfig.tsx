@@ -4,6 +4,7 @@ import { useState, useEffect, useLayoutEffect, useCallback, useRef, type ReactNo
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { isImeComposing } from "@/lib/ime";
+import { readJsonBody, readJsonOrThrow } from "@/lib/fetch-json";
 import { getJson, peekJson, settingsUrls, type JsonReply } from "@/lib/settings-cache";
 import { InvalidProviderEntryError, validateProviderEntries } from "@/lib/model-config-validation";
 import { AGY_PROVIDER_ID, LLAMA_CPP_PROVIDER_ID, providerDisplayName } from "@/lib/provider-listing";
@@ -231,7 +232,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
   }, [refreshAuthProviders, refreshRuntime, refreshScope]);
 
   useEffect(() => {
-    fetch("/api/agy").then((res) => res.ok ? res.json() as Promise<AgyStatusResponse> : null).then(setAgy).catch(() => {});
+    fetch("/api/agy").then(readJsonOrThrow<AgyStatusResponse>).then(setAgy).catch(() => {});
   }, []);
 
   const toggleAgy = useCallback(async (enabled: boolean) => {
@@ -239,9 +240,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
     setAgyError(null);
     try {
       const res = await fetch("/api/agy", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) });
-      const d = await res.json() as AgyStatusResponse & { error?: string };
-      if (!res.ok || d.error) throw new Error(d.error ?? `HTTP ${res.status}`);
-      setAgy(d);
+      setAgy(await readJsonOrThrow<AgyStatusResponse>(res));
       refreshAuthAndRuntime();
       onModelsChanged?.();
     } catch (error) {
@@ -267,7 +266,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
     }
     const configRequest = getJson<ModelsJson>(settingsUrls.modelsConfig)
       .then((r) => applyConfig(r.data))
-      .catch((error) => setLoadError(String(error)));
+      .catch((error) => setLoadError(error instanceof Error ? error.message : String(error)));
     // No provider forms mount until all four inputs have settled. Otherwise
     // built-ins briefly look like disconnected custom endpoints.
     void Promise.all([configRequest, refreshAuthProviders(), refreshRuntime(), refreshScope()])
@@ -369,8 +368,8 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ provider: providerName, models: chunk }),
           });
-          const data = await res.json() as { recommendations?: (ModelCatalogRecommendation | null)[]; error?: string };
-          if (!res.ok || data.recommendations?.length !== chunk.length) throw new Error(data.error ?? `HTTP ${res.status}`);
+          const data = await readJsonOrThrow<{ recommendations?: (ModelCatalogRecommendation | null)[] }>(res);
+          if (data?.recommendations?.length !== chunk.length) throw new Error(`HTTP ${res.status}`);
           return data.recommendations;
         }));
         if (generation !== fillGenerationRef.current) return;
@@ -465,8 +464,8 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
   const fetchScopeDocument = useCallback(async (): Promise<EnabledModelsPanelState | null> => {
     if (!cwd) return null;
     const res = await fetch(`/api/models-config/picker?cwd=${encodeURIComponent(cwd)}`);
-    const d = await res.json() as EnabledModelsPanelState & { error?: string };
-    return !res.ok || d.error || !d.source ? null : d;
+    const d = await readJsonOrThrow<EnabledModelsPanelState>(res);
+    return d?.source ? d : null;
   }, [cwd]);
 
   /**
@@ -496,36 +495,36 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
   const saveScope = useCallback((update: (current: EnabledModelsPanelState) => string[]) => {
     if (!cwd) return Promise.resolve(false);
     const run = scopeWriteRef.current.then(async () => {
-      const current = await fetchScopeDocument();
-      if (!current) {
-        setScopeError(t("models.scopeError"));
-        return false;
-      }
-      if (current.readOnly) return false;
-      const patterns = update(current);
-      if (patterns.length === 0 && !allPatternsUnmatched(current.matches)) {
-        setScopeError(t("models.keepOneModel"));
-        return false;
-      }
-      setScopeSaving(true);
-      setScopeError(null);
-      setScopeNotice(null);
       try {
+        const current = await fetchScopeDocument();
+        if (!current) {
+          setScopeError(t("models.scopeError"));
+          return false;
+        }
+        if (current.readOnly) return false;
+        const patterns = update(current);
+        if (patterns.length === 0 && !allPatternsUnmatched(current.matches)) {
+          setScopeError(t("models.keepOneModel"));
+          return false;
+        }
+        setScopeSaving(true);
+        setScopeError(null);
+        setScopeNotice(null);
         const res = await fetch("/api/models-config/picker", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ cwd, patterns }),
         });
-        const d = await res.json() as EnabledModelsPanelState & { error?: string; code?: string };
-        if (!res.ok || d.error || !d.source) {
-          setScopeError(d.code === "untrusted" ? t("models.scopeReadOnly") : (d.error ?? t("models.scopeError")));
+        const d = await readJsonBody<ScopeReply & { code?: string }>(res);
+        if (!res.ok || d?.error || !d?.source) {
+          setScopeError(d?.code === "untrusted" ? t("models.scopeReadOnly") : (d?.error || (!res.ok ? `HTTP ${res.status}` : t("models.scopeError"))));
           return false;
         }
         setScopeDoc(d);
         onModelsChanged?.();
         return true;
-      } catch {
-        setScopeError(t("models.scopeError"));
+      } catch (error) {
+        setScopeError(error instanceof Error ? error.message : String(error));
         return false;
       } finally {
         setScopeSaving(false);
@@ -584,18 +583,17 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(config),
       });
-      const d = await res.json() as { success?: boolean; error?: string };
-      if (!res.ok || d.error) {
-        setSaveError(d.error ?? `HTTP ${res.status}`);
-        return;
-      }
+      await readJsonOrThrow(res);
       setSavedConfig(config);
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 2000);
       refreshRuntime();
 
       const before = scopeDoc?.defined;
-      const after = await fetchScope();
+      const after = await fetchScope().catch((error) => {
+        setScopeError(error instanceof Error ? error.message : String(error));
+        return null;
+      });
       // Only a definition that this save removed justifies dropping a list
       // entry. `defined` ignores credentials, so a provider that is merely
       // signed out or briefly unreachable is not mistaken for a deleted model.
@@ -611,7 +609,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
       if (e instanceof InvalidProviderEntryError) {
         setSaveError(t(e.reason === "empty" ? "models.providerEmpty" : "models.providerOAuthBaseUrl", { provider: e.provider }));
         openProvider(e.provider);
-      } else setSaveError(String(e));
+      } else setSaveError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }

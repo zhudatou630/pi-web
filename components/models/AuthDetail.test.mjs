@@ -8,6 +8,7 @@ import { createJiti } from "jiti";
 
 const providerListing = await createJiti(import.meta.url).import("../../lib/provider-listing.ts");
 const ime = await createJiti(import.meta.url).import("../../lib/ime.ts");
+const fetchJson = await createJiti(import.meta.url).import("../../lib/fetch-json.ts");
 const compiled = ts.transpileModule(readFileSync(new URL("./AuthDetail.tsx", import.meta.url), "utf8"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
@@ -50,6 +51,7 @@ function authDetail(fetch) {
     if (name === "@/lib/provider-listing") return providerListing;
     if (name === "@/hooks/useI18n") return { useI18n: () => ({ t: key => key }) };
     if (name === "@/lib/ime") return ime;
+    if (name === "@/lib/fetch-json") return fetchJson;
     if (name === "@/hooks/useConfirm") return { useConfirm: () => async () => true };
     if (name === "../SettingsUi") return { ConfigButton: p => React.createElement("button", p), ConfigField: p => React.createElement("label", p) };
     if (name === "./fields") return {

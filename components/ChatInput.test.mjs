@@ -199,12 +199,67 @@ test("programmatic caret-at-end edits reveal overflowing text without moving mid
     assert.equal(ta.scrollTop, expected);
   }
   const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(source, /if \(ta\.style\.height === "200px" && ta\.scrollHeight > 200\) return;/);
+
   for (const selection of ["position, position", "combined.length, combined.length", "ta.value.length, ta.value.length", "start + markdown.length, start + markdown.length", "start + cursorOffset, start + cursorOffset"]) {
     const location = source.lastIndexOf(`setSelectionRange(${selection});`);
     assert.ok(location >= 0);
     assert.match(source.slice(location, location + 160), /scrollTextareaCaretIntoView\(/);
   }
+});
+
+test("composer remeasures on clipped text and grows a capped draft after viewport resize", () => {
+  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("  const resizeTextarea =");
+  const end = "  }, [resizeTextarea]);";
+  const code = source.slice(start, source.indexOf(end, start) + end.length);
+  const ta = {
+    value: "long draft", style: {},
+    get clientHeight() { return Math.min(Number.parseFloat(this.style.height), cap); },
+    scrollHeight: 285,
+  };
+  let cap = 300;
+  let computedMaxHeight = () => cap + "px";
+  let observe;
+  let dispose;
+  const frames = new Map();
+  let nextFrame = 0;
+  const flushFrame = () => {
+    const queued = [...frames.values()];
+    frames.clear();
+    queued.forEach((callback) => callback());
+  };
+  const window = new EventTarget();
+  window.visualViewport = new EventTarget();
+  new Script(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText).runInNewContext({
+    textareaRef: { current: ta }, getComputedStyle: () => ({ maxHeight: computedMaxHeight() }),
+    useCallback: (callback) => callback, useLayoutEffect: (callback) => callback(),
+    useEffect: (callback) => { dispose = callback(); }, value: ta.value, fontSize: 14, window,
+    ResizeObserver: class { constructor(callback) { observe = callback; } observe() {} disconnect() { observe = null; } },
+    requestAnimationFrame: (callback) => { frames.set(++nextFrame, callback); return nextFrame; },
+    cancelAnimationFrame: (id) => frames.delete(id),
+  });
+  const sameWidth = () => observe([{ contentRect: { width: 400 } }]);
+  sameWidth();
+  assert.deepEqual(ta.style, { height: "285px", overflowY: "hidden" });
+
+  cap = 225;
+  sameWidth();
+  assert.deepEqual(ta.style, { height: "225px", overflowY: "auto" });
+
+  window.visualViewport.dispatchEvent(new Event("resize"));
+  flushFrame();
+  cap = 300; // The app viewport token can change in the first frame.
+  flushFrame();
+  assert.deepEqual(ta.style, { height: "285px", overflowY: "hidden" });
+
+  computedMaxHeight = () => "none";
+  window.dispatchEvent(new Event("resize"));
+  flushFrame();
+  flushFrame();
+  assert.deepEqual(ta.style, { height: "200px", overflowY: "auto" });
+  dispose();
+  window.dispatchEvent(new Event("resize"));
+  assert.equal(frames.size, 0);
 });
 
 test("prepends quoted image paths to outgoing messages", () => {
@@ -275,6 +330,8 @@ test("follow-up shortcuts preserve newline, IME, mobile and completion behavior"
     ["Tab accepts an argument", { key: "Tab" }, { showSlashMenu: true, argumentItems: [{}], displayedSlashCommands: [] }, "argument"],
     ["an IME key does not accept an argument", { key: "Tab", nativeEvent: { isComposing: true } }, { showSlashMenu: true, argumentItems: [{}] }, "native"],
     ["Escape cancels even before the argument menu is visible", { key: "Escape" }, { argumentRequestRef: { current: new AbortController() } }, "closed"],
+    ["Escape stops a streaming run", { key: "Escape" }, {}, "abort"],
+    ["Escape leaves a waiting extension UI alone, including collapsed panels", { key: "Escape" }, { extensionUiWaiting: true }, "native"],
     ["file completion takes priority", { altKey: true }, { showAtMenu: true, atQuery: {} }, "file"],
     ["history selection takes priority", { altKey: true }, { showHistoryMenu: true }, "history"],
     ["empty input opens history", { key: "ArrowUp" }, { isStreaming: false }, "history menu"],
@@ -295,7 +352,8 @@ test("follow-up shortcuts preserve newline, IME, mobile and completion behavior"
       historyStashRef: { current: null }, setHistoryActiveIndex() {}, setHistoryMenuOpen() { action = "history menu"; },
       showSlashMenu: false, slashItemCount: 1, argumentItems: null, argumentRequestRef: { current: null }, displayedSlashCommands: [{}], slashActiveIndex: 0,
       showAtMenu: false, atQuery: null, atMatches: [{}], atActiveIndex: 0, setAtMenuOpen() {},
-      onSteer() {}, onFollowUp() {},
+      onSteer() {}, onFollowUp() {}, onAbort() { action = "abort"; },
+      extensionUiWaiting: false, imageMenuOpen: false, controlsMenuOpen: false, sendMenuOpen: false,
       sendQueued(mode) { action = mode; }, handleSend() { action = action === "held" ? "held+send" : "send"; },
       canQueueStreamingMessage: true, canRunBuiltinSlashCommandWhileStreaming, setSendHeld() { action = "held"; },
       applySlashCommand() { action = "slash"; },
@@ -371,7 +429,7 @@ test("keeps the main composer compact in idle and streaming states", () => {
         onSend() {}, onAbort() {}, onSteer() {}, onFollowUp() {}, isStreaming,
       }),
     ));
-    assert.match(html, /<textarea[^>]*rows="1"[^>]*min-height:24px;max-height:200px/);
+    assert.match(html, /<textarea[^>]*rows="1"[^>]*min-height:24px;max-height:max\(200px, calc\(var\(--app-viewport-height, 100dvh\) \* 0\.3\)\)/);
     assert.match(html, /class="chat-input-composer"[\s\S]*class="chat-input-dock"/);
     assert.equal((html.match(/class="composer-send[" ]/g) ?? []).length, 1);
     assert.match(html, new RegExp(`class="composer-send${isStreaming ? " is-stop" : ""}" aria-label="${isStreaming ? "Stop" : "Send"}"`));

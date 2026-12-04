@@ -10,10 +10,10 @@ import { useI18n } from "@/hooks/useI18n";
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
 import renderSyntaxNode from "react-syntax-highlighter/dist/esm/create-element";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
-import { usePrismLanguages } from "@/hooks/usePrismLanguages";
+import { usePrismLanguage } from "@/hooks/usePrismLanguages";
 import { takeHighlightBudget, waitForHighlight } from "@/lib/highlight-queue";
 import { streamingCodePieces, type StreamingCodePieces } from "@/lib/markdown-blocks";
-import { prismLanguagesLoaded } from "@/lib/prism-languages";
+import { prismLanguageReady } from "@/lib/prism-languages";
 import { MarkdownCopyButton } from "./MarkdownCopyButton";
 import { WrapGlyph } from "./WrapGlyph";
 import { iconStroke } from "./iconStroke";
@@ -421,25 +421,24 @@ function StreamingCode({ code }: { code: string }) {
  * monospace text — highlighting a growing block re-tokenizes all of it on
  * every chunk, which is the single most expensive part of streamed rendering.
  * A finished block past this task's highlight budget (lib/highlight-queue.ts),
- * or mounted before the Prism languages have loaded (lib/prism-languages.ts),
+ * or mounted before its Prism language has loaded (lib/prism-languages.ts),
  * renders through the same highlighter as `text` (same lines, numbers and box,
  * no tokens) until an idle slice lets it take its language.
  */
 export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isStreaming }: CodeBlockProps) {
   const { isDark } = useTheme();
-  // Loading starts with the first block, streaming or not, so a streamed reply
-  // usually finds the languages ready when it ends.
-  // A plain-text fence needs no grammars; any real language loads them all once.
-  const plain = !lang || lang === "text" || lang === "plaintext" || lang === "txt";
-  const languagesReady = usePrismLanguages(!plain);
+  // Load during streaming so the grammar can be ready when the reply ends.
+  const language = lang.toLowerCase();
+  const plain = !language || language === "text" || language === "plaintext" || language === "txt" || language === "plain";
+  const languageReady = usePrismLanguage(language, !plain);
   const [highlighted, setHighlighted] = useState(
-    () => !isStreaming && prismLanguagesLoaded() && takeHighlightBudget(code.length),
+    () => !plain && !isStreaming && prismLanguageReady(language) && takeHighlightBudget(code.length),
   );
 
   useEffect(() => {
-    if (isStreaming || highlighted || !languagesReady) return;
+    if (plain || isStreaming || highlighted || !languageReady) return;
     return waitForHighlight(() => setHighlighted(true));
-  }, [isStreaming, highlighted, languagesReady]);
+  }, [plain, isStreaming, highlighted, languageReady]);
 
   return (
     <CodeBlockFrame lang={lang} actions={<>{headerAction}<CodeWrapButton /><MarkdownCopyButton text={code} /></>}>
@@ -462,7 +461,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
         </pre>
       ) : (
         <SyntaxHighlighter
-          language={highlighted ? lang || "text" : "text"}
+          language={highlighted && languageReady && !plain ? language : "text"}
           style={isDark ? vscDarkPlus : lightCodeTheme}
           showLineNumbers
           lineNumberStyle={{ color: "var(--text-dim)", fontStyle: "normal", paddingRight: "0.8em", userSelect: "none", flexShrink: 0 }}

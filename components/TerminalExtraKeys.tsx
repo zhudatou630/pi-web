@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useSyncExternalStore, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import {
+  NO_TERMINAL_MODIFIERS,
   TERMINAL_EXTRA_KEY_ROWS,
   TERMINAL_REPEATING_KEYS,
   type TerminalExtraKey,
@@ -55,6 +56,26 @@ export function useTerminalExtraKeysVisible(): boolean {
   return useSyncExternalStore(subscribeTouchPortrait, getTouchPortrait, () => false);
 }
 
+export function useTerminalModifiers() {
+  // CTRL / ALT are one-shot: the ref also serves key repeats and native input callbacks.
+  const [modifiers, setModifiers] = useState<TerminalModifiers>(NO_TERMINAL_MODIFIERS);
+  const modifiersRef = useRef(modifiers);
+  const consumeModifiers = useCallback(() => {
+    const current = modifiersRef.current;
+    if (current.ctrl || current.alt) {
+      modifiersRef.current = NO_TERMINAL_MODIFIERS;
+      setModifiers(NO_TERMINAL_MODIFIERS);
+    }
+    return current;
+  }, []);
+  const toggleModifier = (modifier: TerminalModifier) => {
+    const next = { ...modifiersRef.current, [modifier]: !modifiersRef.current[modifier] };
+    modifiersRef.current = next;
+    setModifiers(next);
+  };
+  return { modifiers, consumeModifiers, toggleModifier };
+}
+
 interface Props {
   modifiers: TerminalModifiers;
   onKey: (key: TerminalExtraKey) => void;
@@ -71,7 +92,7 @@ export function TerminalExtraKeys({ modifiers, onKey, onToggleModifier }: Props)
   };
   useEffect(() => stopRepeat, []);
 
-  // preventDefault on pointer/mouse down keeps focus in xterm's textarea, so the
+  // preventDefault on pointer/mouse down keeps focus in the terminal textarea, so the
   // soft keyboard stays up while a key is tapped.
   const activate = (key: TerminalExtraKey | TerminalModifier) => {
     if (key === "ctrl" || key === "alt") onToggleModifier(key);

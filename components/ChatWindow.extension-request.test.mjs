@@ -38,8 +38,16 @@ test("adds collapse without replacing cancel", () => {
   assert.doesNotMatch(dialogSource, /chat\.extensionSkip/);
 });
 
+test("keeps collapsed extension UI and routine approvals protected from composer Esc without disabling Stop", () => {
+  assert.match(source, /const extensionUiWaiting = Boolean\(extensionDialog \|\| extensionCustomUi\);/);
+  assert.match(source, /extensionUiWaiting=\{extensionUiWaiting\}[\s\S]*?onAbort=\{handleActiveAbort\}/);
+});
+
 test("resets collapse state when a new extension request arrives", () => {
   assert.match(source, /<ExtensionDialog key=\{extensionDialog.id\}/);
   assert.match(source, /<ExtensionCustomPanel key=\{extensionCustomUi.id\}/);
+  assert.match(customSource, /useTerminalModifiers\(\)/);
+  assert.match(customSource, /terminalExtraKeySequence\(key, consumeModifiers\(\), false\)/);
+  assert.match(customSource, /showExtraKeys && <TerminalExtraKeys/);
   assert.match(customSource, /if \(!collapsed\) inputRef.current\?\.focus\(\);\s*}, \[collapsed\]\)/);
 });

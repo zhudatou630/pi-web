@@ -98,6 +98,7 @@ interface Props {
   retryInfo?: { attempt: number; maxAttempts: number; errorMessage?: string } | null;
   queuedMessages?: QueuedMessages | null;
   extensionUiOpen?: boolean;
+  extensionUiWaiting?: boolean;
   /** What needs you, docked above the composer at its width: extension dialogs, the run error. */
   attention?: React.ReactNode;
   inputHistory?: string[];
@@ -153,6 +154,7 @@ const TOOL_PRESET_MAP: Record<ToolPresetLabel, ToolPreset> = {
   full: "full",
 };
 const COMPOSITION_END_ENTER_GRACE_MS = 100;
+const COMPOSER_MAX_HEIGHT = "max(200px, calc(var(--app-viewport-height, 100dvh) * 0.3))";
 const TEXT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const ANCHORED_MENU_GAP = 8;
 
@@ -740,7 +742,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onCompact, onAbortCompaction, isCompacting, compactError, onDismissCompactError, compactResult, toolPreset, onToolPresetChange,
   contextUsage, cacheHitRate, sessionCost, modelTiming, onOpenSessionStats, statsOpen,
   modelThinking,
-  retryInfo, queuedMessages, inputHistory = [], onRecallQueue, extensionUiOpen = false, attention,
+  retryInfo, queuedMessages, inputHistory = [], onRecallQueue, extensionUiOpen = false, extensionUiWaiting = false, attention,
   slashCommands, slashCommandsLoading, onLoadSlashCommands, onLoadArgumentCompletions,
   onBuiltinCommand,
   onAudioUnlock,
@@ -1233,10 +1235,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const resizeTextarea = useCallback(() => {
     const ta = textareaRef.current;
     if (!ta) return;
+    const resolvedMaxHeight = typeof getComputedStyle === "function" ? Number.parseFloat(getComputedStyle(ta).maxHeight) : NaN;
+    const maxHeight = Number.isFinite(resolvedMaxHeight) ? resolvedMaxHeight : 200;
     // Already at max and still overflowing: the height cannot change. Collapsing anyway forces
     // a layout at full content height, where the browser's pending scroll-to-caret finds the
     // caret visible, so a new last line stayed hidden below.
-    if (ta.style.height === "200px" && ta.scrollHeight > 200) return;
+    if (ta.style.overflowY === "auto" && Number.parseFloat(ta.style.height) === maxHeight && ta.scrollHeight > maxHeight) return;
     // Measure without a scrollbar: the fine-pointer ::-webkit-scrollbar takes
     // 5px of layout width, which would wrap a nearly-full last line during
     // measurement and leave a phantom blank line afterwards.
@@ -1249,8 +1253,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     // Measure even when empty: scrollHeight is an integer, so leaving an empty draft at its
     // fractional natural height (15px × 1.5) made the first keystroke grow the composer.
     const height = ta.scrollHeight;
-    ta.style.height = `${Math.min(height, 200)}px`;
-    if (height > 200) ta.style.overflowY = "auto";
+    ta.style.height = `${Math.min(height, maxHeight)}px`;
+    if (height > maxHeight) ta.style.overflowY = "auto";
     if (row) row.style.minHeight = "";
   }, []);
 
@@ -1261,13 +1265,27 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (!ta) return;
     let previousWidth = -1;
     const observer = new ResizeObserver(([entry]) => {
-      // Height updates also notify the observer; only remeasure on width changes.
-      if (entry.contentRect.width === previousWidth) return;
+      const clipped = Boolean(ta.value) && ta.style.overflowY === "hidden" && ta.scrollHeight > ta.clientHeight;
+      if (entry.contentRect.width === previousWidth && !clipped) return;
       previousWidth = entry.contentRect.width;
       resizeTextarea();
     });
     observer.observe(ta);
-    return () => observer.disconnect();
+    const viewport = window.visualViewport;
+    let frame = 0;
+    const onResize = () => {
+      cancelAnimationFrame(frame);
+      // The viewport hook updates the height token in its own animation frame.
+      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(resizeTextarea); });
+    };
+    window.addEventListener("resize", onResize);
+    viewport?.addEventListener("resize", onResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", onResize);
+      viewport?.removeEventListener("resize", onResize);
+      cancelAnimationFrame(frame);
+    };
   }, [resizeTextarea]);
 
   useEffect(() => {
@@ -1854,7 +1872,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }
 
       // Esc stops the agent when no slash/@/history menu or IME composition is active.
-      if (e.key === "Escape" && !isComposing && isStreaming && onAbort) {
+      if (e.key === "Escape" && !isComposing && isStreaming && !extensionUiWaiting && onAbort) {
         e.preventDefault();
         onAbort();
         return;
@@ -1873,7 +1891,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         }
       }
     },
-    [isMobile, isStreaming, canQueueStreamingMessage, onSteer, onFollowUp, onAbort, imageMenuOpen, controlsMenuOpen, sendMenuOpen, showSlashMenu, slashItemCount, argumentItems, displayedSlashCommands, slashActiveIndex, applySlashCommand, applySlashSuggestion, closeArgumentMenu, sendQueued, handleSend, showAtMenu, atQuery, atMatches, atActiveIndex, applyAtCompletion, showHistoryMenu, inputHistory, historyActiveIndex, applyHistoryInput, dismissHistoryMenu, value]
+    [isMobile, isStreaming, canQueueStreamingMessage, onSteer, onFollowUp, onAbort, extensionUiWaiting, imageMenuOpen, controlsMenuOpen, sendMenuOpen, showSlashMenu, slashItemCount, argumentItems, displayedSlashCommands, slashActiveIndex, applySlashCommand, applySlashSuggestion, closeArgumentMenu, sendQueued, handleSend, showAtMenu, atQuery, atMatches, atActiveIndex, applyAtCompletion, showHistoryMenu, inputHistory, historyActiveIndex, applyHistoryInput, dismissHistoryMenu, value]
   );
 
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -3103,7 +3121,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               padding: compact ? 0 : "2px 0 1px",
               fontFamily: bashMode ? "var(--font-mono)" : "var(--font-chat)",
               minHeight: compact ? 42 : 24,
-              maxHeight: 200,
+              maxHeight: COMPOSER_MAX_HEIGHT,
             }}
           />
           <div className={`chat-input-actions${queueStreamingActions ? " is-queueing" : ""}`}>{actionButtons}</div>

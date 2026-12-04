@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { readJsonBody, readJsonOrThrow } from "@/lib/fetch-json";
 import type { ModelCatalogRecommendation } from "@/lib/model-catalog";
 import { THINKING_LEVEL_LABELS, THINKING_LEVELS } from "@/lib/thinking-levels";
 import {
@@ -162,13 +163,13 @@ export function ModelDetail({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ providerName, provider, model, cwd: cwd ?? undefined }),
       });
-      const d = await res.json() as {
+      const d = await readJsonBody<{
         ok?: boolean;
         error?: string;
         latencyMs?: number;
         status?: number;
         responseText?: string;
-      };
+      }>(res);
       if (requestId !== testRequestIdRef.current) return;
       if (!res.ok || !d.ok) {
         setTestState({
@@ -202,10 +203,10 @@ export function ModelDetail({
       if (effectiveBaseUrl?.trim()) params.set("baseUrl", effectiveBaseUrl.trim());
       if (effectiveApi) params.set("api", effectiveApi);
       const res = await fetch(`/api/models-config/catalog?${params}`);
-      const data = await res.json() as { recommendation?: ModelCatalogRecommendation; error?: string };
+      const data = await readJsonOrThrow<{ recommendation?: ModelCatalogRecommendation }>(res);
       if (requestId !== catalogRequestIdRef.current) return;
-      if (!res.ok || data.error || !data.recommendation) {
-        setCatalogState({ phase: "error", message: data.error ?? `HTTP ${res.status}` });
+      if (!data.recommendation) {
+        setCatalogState({ phase: "error", message: `HTTP ${res.status}` });
         return;
       }
       const current = modelRef.current;

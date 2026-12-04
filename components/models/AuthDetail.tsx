@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isImeComposing } from "@/lib/ime";
 import { useI18n } from "@/hooks/useI18n";
+import { readJsonOrThrow } from "@/lib/fetch-json";
 import { useConfirm } from "@/hooks/useConfirm";
 import { DEFAULT_LLAMA_ROUTER_URL, LLAMA_CPP_PROVIDER_ID } from "@/lib/provider-listing";
 import { ConfigButton, ConfigField } from "../SettingsUi";
@@ -119,13 +120,18 @@ export function OAuthDetail({ provider, onRefresh, cwd }: {
 
   const handleLogout = useCallback(async () => {
     if (!(await confirm(t("models.disconnectConfirm", { name: provider.name }), { danger: true, confirmLabel: t("i18n.disconnect") }))) return;
-    await fetch(`/api/auth/logout/${encodeURIComponent(provider.id)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd }),
-    });
-    setLoginState({ phase: "idle" });
-    onRefresh();
+    try {
+      const res = await fetch(`/api/auth/logout/${encodeURIComponent(provider.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd }),
+      });
+      await readJsonOrThrow(res);
+      setLoginState({ phase: "idle" });
+      onRefresh();
+    } catch (e) {
+      setLoginState({ phase: "error", message: e instanceof Error ? e.message : String(e) });
+    }
   }, [confirm, provider.id, provider.name, onRefresh, t, cwd]);
 
   const postLoginInput = useCallback(async (token: string, code: string, progress: string) => {
@@ -288,19 +294,15 @@ export function ApiKeyDetail({ provider, onRefresh, cwd }: {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ apiKey: apiKey.trim(), cwd, ...(llama ? { serverUrl: serverUrl.trim() } : {}) }),
       });
-      const d = await res.json() as { success?: boolean; error?: string; catalog?: { completed: boolean } };
-      if (!res.ok || d.error) {
-        setError(d.error ?? `HTTP ${res.status}`);
-      } else {
-        setApiKey("");
-        if (llama) setServerUrl("");
-        if (llama && !d.catalog?.completed) setError(t("models.llamaCatalogUnavailable"));
-        setSavedOk(true);
-        setTimeout(() => setSavedOk(false), 2000);
-        onRefresh();
-      }
+      const d = await readJsonOrThrow<{ success?: boolean; catalog?: { completed: boolean } }>(res);
+      setApiKey("");
+      if (llama) setServerUrl("");
+      if (llama && !d.catalog?.completed) setError(t("models.llamaCatalogUnavailable"));
+      setSavedOk(true);
+      setTimeout(() => setSavedOk(false), 2000);
+      onRefresh();
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
@@ -316,11 +318,10 @@ export function ApiKeyDetail({ provider, onRefresh, cwd }: {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cwd }),
       });
-      const d = await res.json() as { success?: boolean; error?: string };
-      if (!res.ok || d.error) setError(d.error ?? `HTTP ${res.status}`);
-      else onRefresh();
+      await readJsonOrThrow(res);
+      onRefresh();
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setRemoving(false);
     }

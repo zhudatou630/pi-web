@@ -2306,6 +2306,17 @@ body {
   background: var(--terminal-header-bg);
 }
 
+.extension-custom-panel .terminal-extra-keys {
+  --terminal-border: var(--border);
+  --terminal-header-bg: var(--bg);
+  --terminal-hover: var(--bg-hover);
+  --terminal-muted: var(--text);
+  --terminal-strong: var(--text);
+  --terminal-accent: var(--accent);
+  flex-shrink: 0;
+  padding-bottom: 0;
+}
+
 .terminal-extra-keys button {
   min-width: 0;
   padding: 0;

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { readJsonOrThrow } from "@/lib/fetch-json";
 import type { DiscoveredModel } from "@/lib/model-discovery";
 import { ConfigButton, ConfigField } from "../SettingsUi";
 import { HeaderListEditor, Hint, Notice, SecretTextInput, Select, TextInput } from "./fields";
@@ -95,10 +96,10 @@ export function ModelDiscovery({ providerId, provider, onAddModels, onClose }: {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ providerName: providerId, provider: { ...provider, models: undefined } }),
       });
-      const data = await res.json() as { models?: DiscoveredModel[]; endpoint?: string; error?: string };
+      const data = await readJsonOrThrow<{ models?: DiscoveredModel[]; endpoint?: string }>(res);
       if (requestId !== discoveryRequestIdRef.current) return;
-      if (!res.ok || data.error || !data.models) {
-        setDiscoveryState({ phase: "error", message: data.error ?? `HTTP ${res.status}` });
+      if (!data.models) {
+        setDiscoveryState({ phase: "error", message: `HTTP ${res.status}` });
         return;
       }
       setDiscoveryState({ phase: "success", models: data.models, endpoint: data.endpoint ?? provider.baseUrl });

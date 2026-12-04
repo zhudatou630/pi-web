@@ -229,7 +229,7 @@ test("diff code tokens inherit the row box, wrap and syntax colors without paint
   for (const rule of [/border: 0/, /backgroundColor: "transparent"/, /fontFamily: "inherit"/, /lineHeight: "inherit"/, /whiteSpace: "inherit"/, /wrapLongLines=\{wrapLines\}/, /isDark \? vscDarkPlus : lightCodeTheme/]) assert.match(line, rule);
   assert.doesNotMatch(line, /\bbackground:/);
   assert.match(source, /const language = data\?\.language \?\? getFileLanguage\(filePath\)/);
-  assert.match(source, /usePrismLanguages\(\(Boolean\(data\) \|\| hasGitDiff\)/);
+  assert.match(source, /usePrismLanguage\(language, \(Boolean\(data\) \|\| hasGitDiff\) && language !== "text"\)/);
   assert.match(source, /const DiffLineCode = memo\(/);
   assert.match(source, /const MemoizedDiffView = memo\(DiffView\)/);
 });

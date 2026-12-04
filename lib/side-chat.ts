@@ -2,6 +2,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isRecord } from "./model-config-validation";
 import { splitQuotedPrompt } from "./quoted-selection";
 import { PRESET_READ_ONLY } from "./tool-presets";
+import { truncateText } from "./truncate-text";
 
 /**
  * A side chat is a fork that asks aside about its parent. Two marks, both written by
@@ -73,9 +74,23 @@ export function sideChatToolGuard(pi: ExtensionAPI): void {
   });
 }
 
+const GRAPHEME_SEGMENTER = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  : null;
+
+function truncateGraphemes(text: string, maxUnits: number): string {
+  if (!GRAPHEME_SEGMENTER) return truncateText(text, maxUnits);
+  let out = "";
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(text)) {
+    if (out.length + segment.length > maxUnits) break;
+    out += segment;
+  }
+  return out;
+}
+
 /** `prefix` plus the question's first words, quotes left out (a quote's text is the same for every question). */
 export function getSideChatName(prompt: string, prefix: string): string {
   const { quotes, message } = splitQuotedPrompt(prompt);
   const text = (message || quotes[0]?.text || "").replace(/\s+/g, " ").trim();
-  return `${prefix}${text.length > 60 ? `${text.slice(0, 59)}…` : text}`;
+  return `${prefix}${text.length > 60 ? `${truncateGraphemes(text, 59).trimEnd()}…` : text}`;
 }

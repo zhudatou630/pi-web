@@ -10,7 +10,7 @@ const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { MermaidBlock, CodeBlock, downloadMermaidSvg } = await jiti.import("./MermaidBlock.tsx");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
-const { loadPrismLanguages } = await jiti.import("@/lib/prism-languages");
+const { loadPrismLanguage } = await jiti.import("@/lib/prism-languages");
 
 // Simple sequenceDiagram for testing
 const mermaidSrc = `sequenceDiagram
@@ -69,7 +69,7 @@ function renderCode(props) {
   );
 }
 
-test("CodeBlock renders the same numbered lines without tokens until the Prism languages load", () => {
+test("CodeBlock renders the same numbered lines without tokens until its Prism language loads", () => {
   const html = renderCode({ code: "const x = 1;\nlet y = 2;", lang: "javascript" });
 
   assert.doesNotMatch(html, /class="token/);
@@ -79,8 +79,8 @@ test("CodeBlock renders the same numbered lines without tokens until the Prism l
 });
 
 test("CodeBlock highlights code when not streaming", async () => {
-  await loadPrismLanguages();
-  const html = renderCode({ code: "const x = 1;", lang: "javascript" });
+  await loadPrismLanguage("js");
+  const html = renderCode({ code: "const x = 1;", lang: "JavaScript" });
 
   assert.match(html, /class="token/);
   assert.match(html, /const/);
@@ -109,7 +109,7 @@ test("CodeBlock renders plain text without tokenization while streaming", () => 
 
 test("CodeBlock keeps numbered text separate and scrolls long lines, preserving blank lines and multiline token colors", async () => {
   const { fromHtml } = await import("hast-util-from-html");
-  await loadPrismLanguages();
+  await loadPrismLanguage("javascript");
   const code = "/* comment\n" + "long-token-".repeat(30) + "\n\nend */\nconst 中文 = 1;\n";
   const root = fromHtml(renderCode({ code, lang: "javascript" }), { fragment: true });
   const find = (node, className) => [

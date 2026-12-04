@@ -1,3 +1,5 @@
+import { readJsonBody } from "./fetch-json";
+
 /**
  * Last GET reply per settings URL, so a settings page paints its previous data at
  * once and then revalidates. Lives until the page reloads.
@@ -23,7 +25,7 @@ export function getJson<T>(url: string): Promise<JsonReply<T>> {
   if (!request) {
     request = fetch(url, { cache: "no-store" })
       .then(async (response) => {
-        const reply = { ok: response.ok, status: response.status, data: await response.json() as unknown };
+        const reply = { ok: response.ok, status: response.status, data: await readJsonBody<unknown>(response) };
         replies.set(url, reply);
         return reply;
       })

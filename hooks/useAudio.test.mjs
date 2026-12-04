@@ -9,7 +9,7 @@ import { createJiti } from "jiti";
 const shimPath = fileURLToPath(new URL("./__fixtures__/react-hook-shim.mjs", import.meta.url));
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true, alias: { react: shimPath } });
 const { renderHook } = await import(shimPath);
-const { AUDIO_IDLE_SUSPEND_MS, AUDIO_STALE_CHIME_MS, useAudio } = await jiti.import("./useAudio.ts");
+const { AUDIO_IDLE_SUSPEND_MS, AUDIO_PREWARM_QUIET_MS, AUDIO_STALE_CHIME_MS, useAudio } = await jiti.import("./useAudio.ts");
 
 const node = () => ({ connect() {}, start() {}, stop() {}, frequency: {}, gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} } });
 
@@ -58,7 +58,8 @@ const stored = new Map();
 test.beforeEach(() => {
   contexts = [];
   stored.clear();
-  globalThis.window = {};
+  globalThis.window = new EventTarget();
+  globalThis.document = { readyState: "complete" };
   globalThis.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) };
   globalThis.AudioContext = FakeAudioContext;
   mock.timers.enable({ apis: ["setTimeout", "Date"] });
@@ -67,9 +68,153 @@ test.beforeEach(() => {
 test.afterEach(() => {
   mock.timers.reset();
   delete globalThis.window;
+  delete globalThis.document;
   delete globalThis.localStorage;
   delete globalThis.AudioContext;
 });
+
+function mockIdleCallbacks() {
+  const pending = new Map();
+  let nextId = 0;
+  window.requestIdleCallback = (callback, options) => {
+    assert.deepEqual(options, { timeout: 1000 });
+    const id = nextId++;
+    pending.set(id, callback);
+    return id;
+  };
+  window.cancelIdleCallback = (id) => assert.equal(pending.delete(id), true);
+  return {
+    pending,
+    run() {
+      assert.equal(pending.size, 1);
+      const [[id, callback]] = pending;
+      pending.delete(id);
+      callback();
+    },
+  };
+}
+
+test("prewarm waits for both window load and the mount quiet period, then for idle", () => {
+  document.readyState = "interactive";
+  const idle = mockIdleCallbacks();
+  renderHook(useAudio);
+  mock.timers.tick(AUDIO_PREWARM_QUIET_MS - 1);
+  assert.equal(idle.pending.size, 0);
+  document.readyState = "complete";
+  window.dispatchEvent(new Event("load"));
+  assert.equal(idle.pending.size, 0);
+  mock.timers.tick(1);
+  assert.equal(contexts.length, 0);
+  idle.run();
+  assert.equal(contexts.length, 1);
+  assert.deepEqual(contexts[0].calls, [], "no resume or suspend for an already-suspended context");
+});
+
+test("prewarm does not run before load, even if the quiet period has passed", () => {
+  document.readyState = "loading";
+  const idle = mockIdleCallbacks();
+  renderHook(useAudio);
+  mock.timers.tick(AUDIO_PREWARM_QUIET_MS * 2);
+  assert.equal(idle.pending.size, 0);
+  assert.equal(contexts.length, 0);
+  document.readyState = "complete";
+  window.dispatchEvent(new Event("load"));
+  mock.timers.tick(0);
+  idle.run();
+  assert.equal(contexts.length, 1);
+});
+
+test("every input extends the quiet period, even if idle work is already queued", () => {
+  const idle = mockIdleCallbacks();
+  renderHook(useAudio);
+  mock.timers.tick(AUDIO_PREWARM_QUIET_MS);
+  assert.equal(idle.pending.size, 1);
+  for (const event of ["pointerdown", "keydown", "wheel"]) {
+    window.dispatchEvent(new Event(event));
+    mock.timers.tick(AUDIO_PREWARM_QUIET_MS - 1);
+    assert.equal(idle.pending.size, 0, event);
+  }
+  mock.timers.tick(1);
+  assert.equal(contexts.length, 0);
+  idle.run();
+  assert.equal(contexts.length, 1);
+});
+
+test("prewarm does nothing if sound starts disabled", () => {
+  stored.set("pi-sound-enabled", "false");
+  const idle = mockIdleCallbacks();
+  const view = renderHook(useAudio);
+  assert.equal(view.result.soundEnabled, false);
+  mock.timers.tick(AUDIO_PREWARM_QUIET_MS * 2);
+  assert.equal(idle.pending.size, 0);
+  assert.equal(contexts.length, 0);
+});
+
+test("prewarm neither recreates nor suspends a context while it is resuming", () => {
+  const idle = mockIdleCallbacks();
+  const view = renderHook(useAudio);
+  mock.timers.tick(AUDIO_PREWARM_QUIET_MS);
+  view.result.unlockAudio();
+  const [ctx] = contexts;
+  ctx.state = "running"; // A resume can still be outstanding when the state changes.
+  idle.run();
+  assert.equal(contexts.length, 1);
+  assert.deepEqual(ctx.calls, ["resume"]);
+});
+
+test("prewarm leaves a running context alone while held", async () => {
+  const idle = mockIdleCallbacks();
+  const view = renderHook(useAudio);
+  const release = view.result.holdAudio();
+  const [ctx] = contexts;
+  await resolveResumes(ctx);
+  mock.timers.tick(AUDIO_PREWARM_QUIET_MS);
+  idle.run();
+  assert.equal(contexts.length, 1);
+  assert.deepEqual(ctx.calls, ["resume"]);
+  release();
+});
+
+test("without idle callbacks, a prewarmed running context is suspended immediately", () => {
+  globalThis.AudioContext = class extends FakeAudioContext {
+    constructor() {
+      super();
+      this.state = "running";
+    }
+  };
+  renderHook(useAudio);
+  mock.timers.tick(AUDIO_PREWARM_QUIET_MS - 1);
+  assert.equal(contexts.length, 0);
+  mock.timers.tick(1);
+  assert.equal(contexts.length, 1);
+  assert.deepEqual(contexts[0].calls, ["suspend"]);
+});
+
+for (const queued of [false, true]) {
+  for (const action of ["unmount", "disable"]) {
+    test(`${action} cancels pending prewarm ${queued ? "idle work" : "timer"} and removes listeners`, (t) => {
+      const idle = mockIdleCallbacks();
+      const add = t.mock.method(window, "addEventListener");
+      const remove = t.mock.method(window, "removeEventListener");
+      const view = renderHook(useAudio);
+      mock.timers.tick(queued ? AUDIO_PREWARM_QUIET_MS : 1);
+      assert.equal(idle.pending.size, queued ? 1 : 0);
+      if (action === "unmount") view.unmount();
+      else {
+        view.result.onSoundToggle();
+        view.flush();
+      }
+      assert.deepEqual(add.mock.calls.map(({ arguments: [event, , options] }) => [event, options]), [
+        ["load", undefined],
+        ...["pointerdown", "keydown", "wheel"].map((event) => [event, { capture: true, passive: true }]),
+      ]);
+      assert.deepEqual(remove.mock.calls.map((call) => call.arguments), add.mock.calls.map((call) => call.arguments));
+      mock.timers.tick(AUDIO_PREWARM_QUIET_MS * 2);
+      assert.equal(idle.pending.size, 0);
+      assert.equal(contexts.length, 0);
+    });
+  }
+}
 
 test("a chime resumes the context, plays, and suspends it once the chime is over", async () => {
   const view = renderHook(() => useAudio());

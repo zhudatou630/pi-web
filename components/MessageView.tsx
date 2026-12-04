@@ -20,7 +20,7 @@ import { LivePulseBeacon } from "./LivePulseBeacon";
 import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { usePrismLanguages } from "@/hooks/usePrismLanguages";
+import { usePrismLanguage, usePrismLanguages } from "@/hooks/usePrismLanguages";
 import { useTheme } from "@/hooks/useTheme";
 import { ExportImageIcon, useExportImage } from "./ExportImage";
 import { formatDuration } from "@/lib/i18n/format";
@@ -1954,7 +1954,7 @@ export function SplitDiffFiles({ files, hideLineNumbers, fallbackPath, defaultSp
     }
     return true;
   }, [files, fileLanguages]);
-  const prismReady = usePrismLanguages(canHighlight);
+  const prismReady = usePrismLanguages(fileLanguages, canHighlight);
   const layouts = useMemo(() => files.map((file) => (split ? file.rows : unifiedDiffRows(file.rows))
     .filter((row) => row.type !== "hunk" || row.skippedLines !== undefined || row.noteSide !== undefined)), [files, split]);
   const total = layouts.reduce((n, rows) => n + rows.length, 0);
@@ -2185,7 +2185,7 @@ function PatchTextView({ text, fallbackPath }: { text: string; fallbackPath?: st
     && text.length <= CHAT_DIFF_HIGHLIGHT_MAX_BYTES
     && new TextEncoder().encode(text).byteLength <= CHAT_DIFF_HIGHLIGHT_MAX_BYTES
   ), [language, lines.length, text]);
-  const prismReady = usePrismLanguages(canHighlight);
+  const prismReady = usePrismLanguage(language, canHighlight);
   const highlight = canHighlight && prismReady;
   const { shown, controls } = useDiffPage(text, lines.length);
 

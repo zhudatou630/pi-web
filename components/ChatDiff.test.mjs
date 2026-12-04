@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createJiti } from "jiti";
+import { refractor } from "refractor/core";
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
 const { parseUnifiedPatch, unifiedDiffRows } = await jiti.import("../lib/patch.ts");
 const { parseApplyPatch } = await jiti.import("../lib/apply-patch.ts");
@@ -66,8 +67,24 @@ test("V4A anchors mark unknown gaps and do not fabricate line numbers", () => {
   assert.ok(unifiedDiffRows(files[0].rows).filter(r => r.type === "line").every(r => r.cell.lineNo === null));
 });
 
+test("multi-file diffs highlight with just the grammars for the changed files", async () => {
+  const files = parseUnifiedPatch([
+    "--- a/demo.ts", "+++ b/demo.ts", "@@ -1 +1 @@", "-const x = 1;", "+const x = 2;",
+    "--- a/demo.py", "+++ b/demo.py", "@@ -1 +1 @@", "-return 1", "+return 2",
+  ].join("\n"));
+  const render = () => renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(SplitDiffFiles, { files })));
+  await loadPrismLanguages(["typescript"]);
+  assert.doesNotMatch(render(), /class="token"/, "the Python grammar has not loaded yet");
+  await loadPrismLanguages(["typescript", "python"]);
+  const html = render();
+  assert.match(html, /class="token"[^>]*>const<\/span>/);
+  assert.match(html, /class="token"[^>]*>return<\/span>/);
+  assert.equal(refractor.registered("rust"), false);
+});
+
 test("step diffs match FileViewer modern gutter, syntax highlighting and container-width split", async () => {
-  await loadPrismLanguages();
+  await loadPrismLanguages(["typescript"]);
   const files = parseUnifiedPatch("@@ -1,2 +1,2 @@\n-const oldVal = 1;\n+const newVal = 2;\n export { newVal };");
   const html = renderToStaticMarkup(React.createElement(I18nProvider, null,
     React.createElement(SplitDiffFiles, { files, fallbackPath: "app/demo.ts" })));

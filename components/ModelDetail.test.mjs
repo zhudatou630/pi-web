@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
+import { createJiti } from "jiti";
+
+const { readJsonBody, readJsonOrThrow } = await createJiti(import.meta.url).import("../lib/fetch-json.ts");
 
 const source = await readFile(new URL("./models/ModelDetail.tsx", import.meta.url), "utf8");
 const file = ts.createSourceFile("ModelDetail.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -36,7 +39,7 @@ test("connection test ignores late success, HTTP failure and rejection after edi
       testRequestIdRef, setTestState: (next) => { state = next; },
       providerName: "fixture", provider: { baseUrl: "https://provider.invalid" },
       model: { id: "one", baseUrl: "https://model.invalid/v1" }, cwd: null,
-      testState: { phase: "idle" }, t: (key) => key,
+      testState: { phase: "idle" }, t: (key) => key, readJsonBody,
       fetch: async (_url, options) => {
         assert.equal(JSON.parse(options.body).model.baseUrl, "https://model.invalid/v1");
         const deferred = Promise.withResolvers();
@@ -77,7 +80,7 @@ test("catalog Fill queries the effective model URL, falling back to the provider
     await callback("handleCatalogFill", {
       model, providerName: "fixture", effectiveBaseUrl, effectiveApi: "openai-responses", cwd: null,
       catalogState: { phase: "idle" }, catalogRequestIdRef: { current: 0 },
-      setCatalogState: () => {},
+      setCatalogState: () => {}, readJsonOrThrow,
       fetch: async (url) => { queried = new URL(url, "http://localhost"); return { ok: false, status: 400, json: async () => ({ error: "fixture" }) }; },
     })();
     assert.equal(queried.searchParams.get("baseUrl"), baseUrl ?? provider.baseUrl);

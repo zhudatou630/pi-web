@@ -11,23 +11,87 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 export const MASK = "•••";
 const SECRET_FLAG = /^--?[\w-]*(?:key|token|secret|password|passwd|auth)[\w-]*$/i;
+const SECRET_MEMBER = /(?:key|token|secret|password|passwd|auth|credential|cookie|bearer)/i;
+const ENV_REFERENCE = /^\$(?:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})$/;
 
 /** Origin and path only: userinfo, query, and fragment often carry credentials. */
 export function redactUrl(value: string): string {
+  if (!value.includes("://")) return value;
   let url: URL;
   try { url = new URL(value); } catch { return value; }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return value;
-  return `${url.origin}${url.pathname}${url.search ? `?${MASK}` : ""}`;
+  if (!url.host) return value;
+  const origin = (url.protocol === "http:" || url.protocol === "https:") ? url.origin : `${url.protocol}//${url.host}`;
+  return `${origin}${url.pathname}${url.search ? `?${MASK}` : ""}`;
 }
 
-/** Argument values after key/token/secret/password-like flags, and URLs, masked. */
+function redactInlineString(value: string): string {
+  if (!value || ENV_REFERENCE.test(value)) return value;
+  if (/^\s*(?:Bearer|Basic|Token)\s+\S/i.test(value)) return MASK;
+  if (/^\s*(?:\{|\[)/.test(value)) return redactJsonArg(value);
+  // Header form: "Authorization: Bearer ..." or "X-Api-Key: secret"
+  const header = /^([A-Za-z0-9_-]+):(\s*)(.+)$/.exec(value);
+  if (header && !header[3]!.startsWith("//") && SECRET_MEMBER.test(header[1]!)) {
+    return ENV_REFERENCE.test(header[3]!.trim()) ? value : `${header[1]}:${header[2]}${MASK}`;
+  }
+  // Key=value / connection-string segments: "api_key=secret" or "Host=h;Password=p"
+  if (value.includes("=") && !value.includes("://")) {
+    let changed = false;
+    const parts = value.split(";").map((part) => {
+      const assign = /^(\s*[\w.-]+)=(.+)$/.exec(part);
+      if (!assign || !SECRET_MEMBER.test(assign[1]!) || ENV_REFERENCE.test(assign[2]!.trim())) return part;
+      changed = true;
+      return `${assign[1]}=${MASK}`;
+    });
+    if (changed) return parts.join(";");
+  }
+  return redactUrl(value);
+}
+
+function redactJsonArg(value: string): string {
+  if (!/^\s*(?:\{|\[)/.test(value)) return value;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    // Malformed JSON-like argument: fail closed if it looks like it contains credentials or URLs.
+    return (SECRET_MEMBER.test(value) || value.includes("://")) ? MASK : value;
+  }
+  let changed = false;
+  function redact(member: unknown, secret: boolean): unknown {
+    if (typeof member === "string") {
+      if (!member || ENV_REFERENCE.test(member)) return member;
+      const masked = secret ? MASK : redactInlineString(member);
+      changed ||= masked !== member;
+      return masked;
+    }
+    if (secret && (typeof member === "number" || typeof member === "boolean")) {
+      changed = true;
+      return MASK;
+    }
+    if (Array.isArray(member)) return member.map((item) => redact(item, secret));
+    if (isRecord(member)) {
+      // Only overwrite existing own properties, including a literal __proto__ key.
+      for (const [key, item] of Object.entries(member)) member[key] = redact(item, secret || SECRET_MEMBER.test(key));
+    }
+    return member;
+  }
+  try {
+    const redacted = redact(parsed, false);
+    return changed ? JSON.stringify(redacted) : value;
+  } catch {
+    // Deep JSON can exceed the stack limit; never fall back to showing secrets.
+    return MASK;
+  }
+}
+
+/** Mask argument values after secret flags, and secrets in URLs or structured arguments. */
 export function redactArgs(args: readonly string[]): string[] {
   return args.map((arg, index) => {
     if (index > 0 && SECRET_FLAG.test(args[index - 1]!) && !arg.startsWith("-")) return MASK;
-    const [, flag, value] = /^(--?[\w-]+)=(.*)$/.exec(arg) ?? [];
+    const [, flag, value = arg] = /^(--?[\w-]+)=([\s\S]*)$/.exec(arg) ?? [];
     if (flag && SECRET_FLAG.test(flag)) return `${flag}=${MASK}`;
-    if (flag && /^https?:\/\//i.test(value!)) return `${flag}=${redactUrl(value!)}`;
-    return /^https?:\/\//i.test(arg) ? redactUrl(arg) : arg;
+    const redacted = redactJsonArg(redactUrl(value));
+    return flag ? `${flag}=${redacted}` : redacted;
   });
 }
 

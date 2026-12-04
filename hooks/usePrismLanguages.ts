@@ -1,23 +1,25 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { loadPrismLanguages, prismLanguagesLoaded } from "@/lib/prism-languages";
+import { useEffect, useReducer } from "react";
+import { loadPrismLanguages, prismLanguagesReady } from "@/lib/prism-languages";
 
-/**
- * True once every Prism language is registered (lib/prism-languages.ts). While
- * `enabled`, a highlighter mounting before that starts the load and renders
- * again when it is done; until then it should render its code as plain text.
- */
-export function usePrismLanguages(enabled = true): boolean {
-  const [ready, setReady] = useState(prismLanguagesLoaded);
+export function usePrismLanguage(lang: string | undefined, enabled = true): boolean {
+  return usePrismLanguages([lang], enabled);
+}
+
+export function usePrismLanguages(langs: readonly (string | undefined)[], enabled = true): boolean {
+  const [, refresh] = useReducer((version: number) => version + 1, 0);
+  const ready = prismLanguagesReady(langs);
+  // Depend on the requested names, not the array identity or file order.
+  const pending = enabled && !ready ? JSON.stringify([...new Set(langs.map((lang) => lang?.toLowerCase() ?? ""))].sort()) : "";
   useEffect(() => {
-    if (ready || !enabled) return;
+    if (!pending) return;
     let active = true;
-    loadPrismLanguages().then(
-      () => { if (active) setReady(true); },
-      () => { /* Stays plain text; the next highlighter to mount retries. */ },
+    loadPrismLanguages(JSON.parse(pending)).then(
+      () => { if (active) refresh(); },
+      () => { /* Keep plain text; the next highlighter to mount retries. */ },
     );
     return () => { active = false; };
-  }, [enabled, ready]);
+  }, [pending]);
   return ready;
 }

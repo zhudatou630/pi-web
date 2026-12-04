@@ -12,7 +12,7 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import { createPortal } from "react-dom";
 import { findQuoteInSegments, selectedTextWithTex } from "@/lib/quoted-selection";
 import { useTheme } from "@/hooks/useTheme";
-import { usePrismLanguages } from "@/hooks/usePrismLanguages";
+import { usePrismLanguage } from "@/hooks/usePrismLanguages";
 import {
   BINARY_FILE_ERROR,
   DOCX_PREVIEW_MAX_BYTES,
@@ -1742,7 +1742,7 @@ function TextFileViewer({
   const sourceLines = useMemo(() => viewerContent.split("\n"), [viewerContent]);
   const language = data?.language ?? getFileLanguage(filePath);
   // Deleted files still have a language even though the reader returned no data.
-  const prismReady = usePrismLanguages((Boolean(data) || hasGitDiff) && language !== "text");
+  const prismReady = usePrismLanguage(language, (Boolean(data) || hasGitDiff) && language !== "text");
   const isHtml = language === "html";
   const isMarkdown = language === "markdown";
   // A CSV/TSV table shows a loaded prefix too; its cut last record waits for "Load more".

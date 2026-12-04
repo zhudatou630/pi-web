@@ -17,23 +17,25 @@ const declarations = file.statements.filter((node) =>
 const { outputText } = ts.transpileModule(`${declarations}\nreturn { getLanguage: getFileLanguage, EXT_TO_LANGUAGE };`, {});
 const { getLanguage, EXT_TO_LANGUAGE } = new Function(outputText)();
 const jiti = createJiti(import.meta.url);
-const { loadPrismLanguages } = await jiti.import("../../../lib/prism-languages.ts");
-await loadPrismLanguages();
+const { loadPrismLanguage } = await jiti.import("../../../lib/prism-languages.ts");
 
-test("every source language is registered in the lazy-loaded PrismLight core", () => {
+test("every source language can be loaded into the PrismLight core", async () => {
   for (const [ext, language] of Object.entries(EXT_TO_LANGUAGE)) {
     assert.equal(getLanguage(`sample.${ext}`), language, ext);
     if (!["text", "pdf", "word"].includes(language)) {
+      await loadPrismLanguage(language);
       assert.equal(refractor.registered(language), true, `${ext}: ${language}`);
       assert.doesNotThrow(() => refractor.highlight("example = 1", language), ext);
     }
   }
   for (const name of ["Dockerfile", "Dockerfile.dev", "Makefile", "GNUmakefile", ".env", ".env.local"]) {
-    assert.equal(refractor.registered(getLanguage(name)), true, name);
+    const language = getLanguage(name);
+    await loadPrismLanguage(language);
+    assert.equal(refractor.registered(language), true, name);
   }
 });
 
-test("common extensions use their own supported grammars", () => {
+test("common extensions use their own supported grammars", async () => {
   const expected = {
     tsx: "tsx", jsx: "jsx", php: "php", lua: "lua", dart: "dart",
     ini: "ini", cfg: "ini", conf: "ini", ps1: "powershell", psm1: "powershell",
@@ -47,6 +49,7 @@ test("common extensions use their own supported grammars", () => {
   assert.equal(getLanguage("/repo/deleted.ts"), "typescript");
   assert.equal(getLanguage("unknown.extension"), "text");
   for (const ext of ["tsx", "jsx"]) {
+    await loadPrismLanguage(getLanguage(`App.${ext}`));
     const tokens = JSON.stringify(refractor.highlight('const a = <a href="x">text</a>;', getLanguage(`App.${ext}`)));
     assert.match(tokens, /"tag"/);
     assert.match(tokens, /"attr-name"/);
@@ -63,6 +66,7 @@ test("component templates never opt into HTML or Markdown preview", () => {
 test("PrismLight renders JSX tags and safely falls back for an unknown grammar", async () => {
   const { default: SyntaxHighlighter } = await jiti.import("react-syntax-highlighter/dist/esm/prism-light.js");
   for (const language of ["jsx", "tsx", "not-a-registered-grammar"]) {
+    await loadPrismLanguage(language);
     const html = renderToStaticMarkup(React.createElement(SyntaxHighlighter, { language }, '<a href="x">text</a>'));
     assert.match(html, /&lt;/);
     if (language !== "not-a-registered-grammar") assert.match(html, /class="[^"]*token[^"]*tag/);

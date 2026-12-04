@@ -219,6 +219,7 @@ export interface RpcSessionStartOptions {
   persistStartupPreferences?: boolean;
 }
 
+const EXTENSION_MODE = "tui" as const;
 const MAX_UNDELIVERED_NOTICES = 10;
 const UNDELIVERED_NOTICE_MAX_AGE_MS = 2 * 60_000;
 
@@ -763,14 +764,14 @@ export class AgentSessionWrapper {
       if (typeof this.inner.bindExtensions === "function") {
         const bindExtensions = this.inner.bindExtensions as (bindings: {
           uiContext?: ExtensionUiContextLike;
-          mode?: "rpc";
+          mode?: typeof EXTENSION_MODE;
           commandContextActions?: ExtensionCommandContextActionsLike;
           shutdownHandler?: () => void;
           onError?: (error: { extensionPath: string; event: string; error: string }) => void;
         }) => Promise<void>;
         await bindExtensions.call(this.inner, {
           uiContext,
-          mode: "rpc",
+          mode: EXTENSION_MODE,
           commandContextActions: this.createExtensionCommandContextActions(),
           shutdownHandler: () => {
             this.extensionShutdownRequested = true;
@@ -784,7 +785,7 @@ export class AgentSessionWrapper {
           }),
         });
       } else {
-        this.inner.extensionRunner.setUIContext?.(uiContext, "rpc");
+        this.inner.extensionRunner.setUIContext?.(uiContext, EXTENSION_MODE);
       }
       if (!this._alive) return;
       this.extensionsBound = true;
@@ -1728,7 +1729,7 @@ export class AgentSessionWrapper {
         try { await this.inner.reload(); } finally { this.reportExtensionIssues(); }
         this.setActiveToolSelection(activeToolNames);
         if (typeof this.inner.bindExtensions !== "function") {
-          this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
+          this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), EXTENSION_MODE);
         }
         invalidateModelsCache();
         return { success: true };
@@ -2191,13 +2192,25 @@ export class AgentSessionWrapper {
         opts?.signal,
       ),
       notify: (message, type) => {
-        const event = {
+        const notice = {
           type: "extension_ui_request",
-          id: randomUUID(),
           method: "notify",
           message: stripAnsi(message),
           notifyType: type,
-        } as ExtensionUiRequest as AgentEvent;
+        } as const;
+        if (!this.extensionBindingSettled) {
+          const id = `startup-notify:${this.sessionId}:${this.diagnosticGeneration}:${createHash("sha256").update(JSON.stringify(notice)).digest("hex").slice(0, 16)}`;
+          const retained = this.undeliveredNotices.filter((item) => typeof item.event.id === "string" && item.event.id.startsWith("startup-notify:"));
+          if (retained.some((item) => item.event.id === id)) return;
+          const event = { ...notice, id } as ExtensionUiRequest as AgentEvent;
+          // Bound replay retention without suppressing live delivery or consuming diagnostic error slots.
+          if (retained.length < MAX_UNDELIVERED_NOTICES) {
+            this.undeliveredNotices.push({ event, at: Infinity });
+          }
+          this.emit(event, true);
+          return;
+        }
+        const event = { ...notice, id: randomUUID() };
         this.undeliveredNotices = [
           ...this.undeliveredNotices.filter((item) => item.at === Infinity),
           ...this.undeliveredNotices.filter((item) => item.at !== Infinity).concat({ event, at: Date.now() }).slice(-MAX_UNDELIVERED_NOTICES),
@@ -2297,7 +2310,7 @@ export class AgentSessionWrapper {
         try {
           await this.inner.reload({
             beforeSessionStart: () => {
-              this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
+              this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), EXTENSION_MODE);
             },
           });
         } finally { this.reportExtensionIssues(); }
@@ -2308,7 +2321,7 @@ export class AgentSessionWrapper {
   private reportDiagnosticEvent(event: AgentEvent): void {
     const id = `extension-diagnostic:${this.sessionId}:${this.diagnosticGeneration}:${createHash("sha256").update(JSON.stringify(event)).digest("hex").slice(0, 16)}`;
     if (this.undeliveredNotices.some((item) => item.event.id === id)) return;
-    const count = this.undeliveredNotices.filter((item) => item.at === Infinity).length;
+    const count = this.undeliveredNotices.filter((item) => item.at === Infinity && typeof item.event.id === "string" && item.event.id.startsWith("extension-diagnostic:")).length;
     if (count >= 8) return;
     const notice = count === 7 ? {
       type: "extension_ui_request", id: `extension-diagnostic:${this.sessionId}:${this.diagnosticGeneration}:overflow`,

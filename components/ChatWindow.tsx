@@ -13,6 +13,8 @@ import type { ThinkingLevel } from "@/lib/thinking-level";
 import type { ModelSelectorThinking } from "./ModelSelector";
 import { splitNoticeLinks, splitNoticeText } from "@/lib/notice-text";
 import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
+import { applyTerminalModifiers, terminalExtraKeySequence, type TerminalExtraKey } from "@/lib/terminal-extra-keys";
+import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } from "./TerminalExtraKeys";
 import { isImeComposing } from "@/lib/ime";
 import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, hasTrailingFinalAnswer, isAbortedAssistantError, getMessageGroupBoundaries, isHiddenCustomMessage, isInRunSubagentNotification, isSubagentNotificationMessage, partitionAssistantMessage } from "@/lib/message-display";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
@@ -1107,7 +1109,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     handleRecallQueue,
     handleBuiltinSlashCommand,
     handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands, loadArgumentCompletions,
-    loadContext, isOlderPageRequested, activeLeafId, scrollToBottom, scrollToMessage, syncFollowAfterReflow,
+    loadContext, isOlderPageRequested, activeLeafId, scrollToBottom, scrollToLatest, scrollToMessage, syncFollowAfterReflow,
   } = useAgentSession({
     session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onToolEnd, onAttentionNeeded: wrappedOnAttentionNeeded, onSessionCreated, onSessionForked: wrappedOnSessionForked,
     modelsRefreshKey, chatInputRef: ownChatInputRef, onBranchDataChange: onBranchDataChange ? branchDataChange : undefined, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen,
@@ -1121,6 +1123,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   // An expanded dialog or panel covers the composer's menus; collapsed, it leaves the composer alone.
   const extensionUiOpen = Boolean((extensionDialog && !routineApproval && !extensionDialogCollapsed)
     || (extensionCustomUi && !extensionCustomUiCollapsed));
+  const extensionUiWaiting = Boolean(extensionDialog || extensionCustomUi);
   const sessionBusy = agentRunning || directImageRunning || bashRunning;
   // A side chat's divider sits above its first question, after the hidden marker.
   const sideChatStartIdx = useMemo(() => {
@@ -2379,6 +2382,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     <ChatInput
       ref={setChatInputElement}
       extensionUiOpen={extensionUiOpen}
+      extensionUiWaiting={extensionUiWaiting}
       isEditing={editEntryId !== null}
       onSend={handleChatSend}
       onOpenImageGeneration={imageConfig && !sessionEnded && !isSessionLoading && !sessionBusy && !isQueuedSubagent ? (sourceImages) => { setImageEdit(null); setImageSourceSeed(sourceImages); setImageConfigRefreshKey((value) => value + 1); setImageDialogOpen(true); } : undefined}
@@ -2893,7 +2897,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
               setPendingSearchScroll(null);
               setUnmountedNewerCount(0);
               setMountLimit(MOUNTED_GROUP_LIMIT);
-              requestAnimationFrame(() => scrollToBottom("smooth"));
+              isNearBottomRef.current = true;
+              requestAnimationFrame(scrollToLatest);
             }}
             className="absolute bottom-3 right-5 z-30 inline-flex h-7 w-7 items-center justify-center rounded-[4px] border border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] transition-colors hover:[background:linear-gradient(var(--bg-hover),var(--bg-hover)),var(--bg)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
             title={t("chat.scrollToBottom")}
@@ -3320,6 +3325,10 @@ function ExtensionCustomPanel({
   const { t } = useI18n();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
+  const showExtraKeys = useTerminalExtraKeysVisible();
+  const { modifiers, consumeModifiers, toggleModifier } = useTerminalModifiers();
+  const sendExtraKey = (key: TerminalExtraKey) => onInput(request, terminalExtraKeySequence(key, consumeModifiers(), false));
+  const sendInput = (data: string) => onInput(request, applyTerminalModifiers(data, consumeModifiers()));
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => onCollapsedChange(collapsed), [collapsed, onCollapsedChange]);
   const displayLines = normalizeCustomPanelLines(request.lines);
@@ -3361,7 +3370,7 @@ function ExtensionCustomPanel({
         onClick={(event) => {
           if (!(event.target as HTMLElement).closest("button")) inputRef.current?.focus();
         }}
-        className="models-dialog extension-dialog"
+        className="models-dialog extension-dialog extension-custom-panel"
         style={{
           pointerEvents: "auto",
           position: "relative",
@@ -3382,13 +3391,13 @@ function ExtensionCustomPanel({
             if (!data) return;
             event.preventDefault();
             event.stopPropagation();
-            onInput(request, data);
+            sendInput(data);
           }}
           onInput={(event) => {
             if (composingRef.current || event.nativeEvent.isComposing) return;
             const text = event.currentTarget.value;
             event.currentTarget.value = "";
-            if (text) onInput(request, text);
+            if (text) sendInput(text);
           }}
           onCompositionStart={() => {
             composingRef.current = true;
@@ -3399,13 +3408,13 @@ function ExtensionCustomPanel({
             queueMicrotask(() => {
               const text = input.value;
               input.value = "";
-              if (text) onInput(request, text);
+              if (text) sendInput(text);
             });
           }}
           onPaste={(event) => {
             event.preventDefault();
             const text = event.clipboardData.getData("text");
-            if (text) onInput(request, asBracketedPaste(text));
+            if (text) sendInput(asBracketedPaste(text));
           }}
           style={{
             position: "absolute",
@@ -3441,6 +3450,7 @@ function ExtensionCustomPanel({
         >
           <AnsiText text={displayLines.join("\n")} />
         </pre>
+        {showExtraKeys && <TerminalExtraKeys modifiers={modifiers} onKey={sendExtraKey} onToggleModifier={toggleModifier} />}
       </div>
       )}
     </div>

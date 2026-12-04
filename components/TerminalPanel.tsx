@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
@@ -10,14 +10,11 @@ import { createTerminalWriter, terminalRequest } from "@/lib/terminal-client";
 import { stripPasteMarkers } from "@/lib/terminal-input";
 import {
   applyTerminalModifiers,
-  NO_TERMINAL_MODIFIERS,
   terminalExtraKeySequence,
   type TerminalExtraKey,
-  type TerminalModifier,
-  type TerminalModifiers,
 } from "@/lib/terminal-extra-keys";
 import type { TerminalEvent } from "@/lib/terminal-manager";
-import { TerminalExtraKeys, useTerminalExtraKeysVisible } from "./TerminalExtraKeys";
+import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } from "./TerminalExtraKeys";
 import type { TerminalTab } from "./terminal-tab-state";
 import { isTerminalLight, setTerminalLight, subscribeTerminalTheme, TERMINAL_THEMES } from "./terminal-theme";
 
@@ -79,32 +76,17 @@ export function TerminalPanel({ tab, active, actionsSlot, onRestart, onClosed, o
   const [error, setError] = useState<string | null>(null);
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [reconnectKey, setReconnectKey] = useState(0);
-  // CTRL / ALT are one-shot: they modify the next extra key or soft-keyboard character.
-  const [modifiers, setModifiers] = useState<TerminalModifiers>(NO_TERMINAL_MODIFIERS);
-  const modifiersRef = useRef(modifiers);
+  const { modifiers, consumeModifiers, toggleModifier } = useTerminalModifiers();
   const showExtraKeys = useTerminalExtraKeysVisible();
   const light = useSyncExternalStore(subscribeTerminalTheme, isTerminalLight, () => false);
   const theme = light ? "light" : "dark";
   const themeLabel = light ? "terminal.darkTheme" : "terminal.lightTheme";
 
-  const consumeModifiers = useCallback(() => {
-    const current = modifiersRef.current;
-    if (current.ctrl || current.alt) {
-      modifiersRef.current = NO_TERMINAL_MODIFIERS;
-      setModifiers(NO_TERMINAL_MODIFIERS);
-    }
-    return current;
-  }, []);
   // Through terminal.input(), so a key takes the same onData path (and checks) as typing.
   const sendExtraKey = (key: TerminalExtraKey) => {
     const terminal = terminalRef.current;
     if (!terminal) return;
     terminal.input(terminalExtraKeySequence(key, consumeModifiers(), terminal.modes.applicationCursorKeysMode), true);
-  };
-  const toggleModifier = (modifier: TerminalModifier) => {
-    const next = { ...modifiersRef.current, [modifier]: !modifiersRef.current[modifier] };
-    modifiersRef.current = next;
-    setModifiers(next);
   };
 
   useEffect(() => {

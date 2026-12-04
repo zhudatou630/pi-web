@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { Script } from "node:vm";
+import ts from "typescript";
+import { CHAT_SCROLL_REATTACH_TOLERANCE, CHAT_SCROLL_TAIL_TOLERANCE, getLiveFollowAttached } from "../lib/chat-lazy-load.ts";
 
 const source = await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8");
 const chatWindowSource = await readFile(new URL("../components/ChatWindow.tsx", import.meta.url), "utf8");
@@ -750,6 +753,44 @@ test("keeps live following cancellable when the user scrolls away from the tail"
   assert.match(scrollHandlerSource, /!wasAttached && isAttached && isAgentRunning[\s\S]*?scrollToBottom\("instant"\)/);
   assert.match(source, /previousScrollTopRef\.current = container\.scrollTop;\s*container\.addEventListener\("scroll", handleScrollPositionChange/);
   assert.doesNotMatch(source, /SCROLL_BOTTOM_THRESHOLD|completionScrollAllowedRef|ignoreProgrammaticScrollUntilRef/);
+});
+
+test("scrolling to latest during a reply immediately reattaches live follow", () => {
+  assert.match(chatWindowSource, /isNearBottomRef\.current = true;\s*requestAnimationFrame\(scrollToLatest\);/);
+  const callbacks = source.slice(source.indexOf("  const scrollToBottom ="), source.indexOf("  const currentModel ="))
+    + source.slice(source.indexOf("  const handleScrollPositionChange ="), source.indexOf("  // Load session on mount"));
+  const follow = source.slice(source.indexOf("useLayoutEffect(() => {\n    if (messages.length > 0)"), source.indexOf("  // A draft shows the default model"));
+  const isNearBottomRef = { current: false };
+  const scrolls = [];
+  const container = {
+    scrollTop: 100, scrollHeight: 1500, clientHeight: 500,
+    scrollTo: ({ top, behavior }) => {
+      scrolls.push([top, behavior]);
+      if (behavior === "instant") container.scrollTop = top;
+    },
+  };
+  let streamUpdate;
+  const { scrollToLatest, handleScrollPositionChange } = new Script(ts.transpileModule(
+    callbacks + follow + "\n({ scrollToLatest, handleScrollPositionChange });",
+    { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
+  ).outputText).runInNewContext({
+    useCallback: (callback) => callback, useLayoutEffect: (callback) => { streamUpdate = callback; },
+    scrollContainerRef: { current: container }, previousScrollTopRef: { current: container.scrollTop },
+    isNearBottomRef, agentRunningRef: { current: true }, messages: [{}], agentRunning: true, streamState: {},
+    pendingScrollToBottomRef: { current: false }, initialScrollDoneRef: { current: true },
+    getLiveFollowAttached, CHAT_SCROLL_REATTACH_TOLERANCE, CHAT_SCROLL_TAIL_TOLERANCE,
+  });
+  scrollToLatest();
+  assert.equal(isNearBottomRef.current, true);
+  container.scrollHeight = 2100;
+  container.scrollTop = 300; // A smooth-scroll tick still far from the new tail.
+  handleScrollPositionChange();
+  assert.equal(isNearBottomRef.current, true);
+  streamUpdate();
+  assert.deepEqual(scrolls, [[1000, "smooth"], [1600, "instant"]]);
+  container.scrollTop -= 250;
+  handleScrollPositionChange();
+  assert.equal(isNearBottomRef.current, false, "scrolling upward still detaches");
 });
 
 test("restores an in-page session viewport without the default tail jump", () => {
