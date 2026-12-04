@@ -111,6 +111,52 @@ test("ACP frames several lines per chunk and keeps the partial tail", () => {
   assert.deepEqual(frames, [1, 2, 34]);
 });
 
+test("AcpProcess.request routes synchronous send errors through onSettled and clears pending", async () => {
+  const proc = Object.create(AcpProcess.prototype);
+  Object.assign(proc, {
+    exited: false,
+    nextId: 0,
+    pending: new Map(),
+    opts: { debug: { write() {} } },
+    child: { stdin: { writableEnded: false, write() {} } },
+  });
+  const circular: any = {};
+  circular.self = circular;
+  let settled: Error | undefined;
+  await assert.rejects(
+    proc.request("session/prompt", { prompt: circular }, 1000, (err: Error | undefined) => { settled = err; }),
+    TypeError,
+  );
+  assert.ok(settled instanceof TypeError, "onSettled receives the synchronous serialization error");
+  assert.equal(proc.pending.size, 0, "pending entry is cleaned up");
+});
+
+test("queued wakes stay strictly FIFO across a closed head", () => {
+  const proc: any = { alive: true, busy: false, request: () => new Promise(() => {}) };
+  const s = new AcpSession("s1", "/tmp", {}, proc, {});
+  const rt = Object.create(Runtime.prototype);
+  rt.sessions = new Map([[s.id, s]]);
+  rt.timing = TIMING;
+  rt.activity = () => {};
+  rt.armWatchdog = () => {};
+
+  // Head turn A is closed while failed wake B is still queued: wake C must queue behind B, not jump ahead
+  const a = new Turn();
+  a.ended = true;
+  a.closed = true;
+  const b = new Turn();
+  b.ended = true;
+  b.failed = true;
+  s.turn = a;
+  s.queuedTurns.push(b);
+
+  const c: Turn = rt.startWake(s);
+  assert.equal(s.activeTurn, b, "B stays ahead of C");
+  assert.equal(s.latestTurn, c, "new updates route to C");
+  b.closed = true;
+  assert.equal(s.activeTurn, c, "C is promoted once B closes");
+});
+
 test("thinking level mapping clamps to what the model offers", () => {
   const flash = ["low", "medium", "high"];
   assert.equal(mapThinkingLevel("high", flash), "high");
@@ -506,6 +552,72 @@ test("watchdog: a held reply is released after long silence, a silent prompt is 
   t.phase = "grace";
   assert.equal(t.watchdog(true, at(29), TIMING), "ok", "the background command may take this long");
   assert.equal(t.watchdog(true, at(31), TIMING), "release", "its final status was probably dropped");
+});
+
+test("Turn.hold catches single- and multi-line agy reports after thought chunks, invariant to chunk splits", () => {
+  const chunk = (sessionUpdate: string, text: string) => ({ sessionUpdate, content: { type: "text", text } });
+  const feed = (t: Turn, u: any) => { if (!t.hold(u)) t.push(u); };
+
+  // Multi-line executor report preceded by thinking works identically whether sent in one chunk,
+  // split right after the first newline, or split character-by-character.
+  const executorBody = "agent executor error: generating and executing: A response attempt was discarded due to an unspecified provider stop reason\nOutput retries exhausted after 4 attempts";
+  const executorFull = `\n⚠ ${executorBody}\n`;
+  for (const parts of [
+    [executorFull],
+    ["\n⚠ agent executor error: generating and executing: A response attempt was discarded due to an unspecified provider stop reason\n", "Output retries exhausted after 4 attempts\n"],
+    [...executorFull],
+  ]) {
+    const t = new Turn();
+    feed(t, chunk("agent_thought_chunk", "attempt 1 thinking"));
+    feed(t, chunk("agent_thought_chunk", "attempt 2 thinking"));
+    for (const part of parts) feed(t, chunk("agent_message_chunk", part));
+    feed(t, chunk("agent_message_chunk", "")); // empty delta must not release a held report
+    assert.equal(t.reported, executorBody);
+    assert.equal(t.queue.drain().length, 2, "only the thought chunks were streamed");
+  }
+
+  // Ordinary multi-line prose starting with "\n⚠ …\n" is NOT treated as an error, whether single-chunk or split
+  const prose = "\n⚠ Back up first.\nThen restart.\n";
+  for (const parts of [
+    [prose],
+    ["\n⚠ Back up first.\n", "Then restart.\n"],
+    ["\n⚠ Back up first.", "\nThen restart.\n"],
+  ]) {
+    const t = new Turn();
+    for (const part of parts) feed(t, chunk("agent_message_chunk", part));
+    assert.equal(t.reported, undefined);
+    assert.equal(t.queue.drain().map((i: any) => i.update.content.text).join(""), prose);
+  }
+
+  // Once reply text was emitted, later thought + ⚠ text is ordinary reply content, not a report
+  const t2 = new Turn();
+  feed(t2, chunk("agent_message_chunk", "Normal answer."));
+  feed(t2, chunk("agent_thought_chunk", "stray thought"));
+  feed(t2, chunk("agent_message_chunk", "\n⚠ note\n"));
+  assert.equal(t2.reported, undefined);
+  assert.equal(t2.queue.drain().length, 3);
+
+  // Split single-line report still works
+  const t4 = new Turn();
+  for (const part of ["\n", "⚠", " transient ", "error", "\n"]) feed(t4, chunk("agent_message_chunk", part));
+  assert.equal(t4.reported, "transient error");
+  feed(t4, chunk("agent_message_chunk", ""));
+  assert.equal(t4.reported, "transient error");
+
+  // Blank report ("\n⚠ \n") is never reported as an error and releases if followed by text
+  const t6 = new Turn();
+  feed(t6, chunk("agent_message_chunk", "\n⚠ \n"));
+  assert.equal(t6.reported, undefined);
+  feed(t6, chunk("agent_message_chunk", "actual text"));
+  assert.deepEqual(t6.queue.drain().map((i: any) => i.update.content.text), ["\n⚠ \n", "actual text"]);
+
+  // A thought arriving after held text releases that text and clears `fresh`
+  const t7 = new Turn();
+  feed(t7, chunk("agent_message_chunk", "\n⚠ Note\n"));
+  feed(t7, chunk("agent_thought_chunk", "more thinking"));
+  feed(t7, chunk("agent_message_chunk", "\n⚠ Another\n"));
+  assert.equal(t7.reported, undefined);
+  assert.equal(t7.queue.drain().length, 3);
 });
 
 test("debug redaction replaces image bytes", () => {

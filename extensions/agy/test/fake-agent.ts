@@ -135,6 +135,44 @@ function serve() {
         await sleep(200);
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ UNAVAILABLE (code 503): The service is temporarily unavailable.\n" } });
         return finish("end_turn");
+      case "thoughtwarn": // multi-line executor error after discarded thinking attempts
+        u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "first attempt thinking" } });
+        u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "second attempt thinking" } });
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ agent executor error: generating and executing: A response attempt was discarded due to an unspecified provider stop reason\nOutput retries exhausted after 4 attempts\n" } });
+        return finish("end_turn");
+      case "bgwarn": {
+        // a running background command must not mask a confirmed terminal error report into grace
+        const cmd = { toolCallId: "bgw", kind: "execute", title: "sleep 10", rawInput: { CommandLine: "sleep 10", IsDaemon: false } };
+        u({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+        await sleep(200);
+        u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "checking progress" } });
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ agent executor error: generating and executing: A response attempt was discarded due to an unspecified provider stop reason\nOutput retries exhausted after 4 attempts\n" } });
+        finish("end_turn");
+        await sleep(200);
+        u({ sessionUpdate: "tool_call_update", ...cmd, status: "completed", rawOutput: { output: "done", exit_code: 0 } });
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "background finished later" } });
+        u({ sessionUpdate: "usage_update", used: 1500, size: 1048576 });
+        return;
+      }
+      case "bgwarnbatch":
+      case "bgwarnbatch_nousage": {
+        // same as bgwarn, but prompt result + background completion + follow-up text arrive in one stdout write
+        const cmd = { toolCallId: "bgwb", kind: "execute", title: "sleep 10", rawInput: { CommandLine: "sleep 10", IsDaemon: false } };
+        u({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+        await sleep(200);
+        u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "checking progress" } });
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ agent executor error: generating and executing: A response attempt was discarded due to an unspecified provider stop reason\nOutput retries exhausted after 4 attempts\n" } });
+        running.delete(sessionId);
+        const frames = [
+          ...(script === "bgwarnbatch" ? [{ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "usage_update", used: 1234, size: 1048576 } } }] : []),
+          { jsonrpc: "2.0", id: run.promptId, result: { stopReason: "end_turn", usage: { inputTokens: 900, outputTokens: 34, cachedReadTokens: 6000, cachedWriteTokens: 50, thoughtTokens: 20, totalTokens: 99999 } } },
+          { jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "tool_call_update", ...cmd, status: "completed", rawOutput: { output: "done", exit_code: 0 } } } },
+          { jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "batched background finished" } } } },
+          { jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate: "usage_update", used: 1500, size: 1048576 } } },
+        ];
+        process.stdout.write(frames.map((m) => JSON.stringify(m) + "\n").join(""));
+        return;
+      }
       case "text":
         u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking about it" } });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello " } });

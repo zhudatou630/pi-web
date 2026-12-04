@@ -313,7 +313,7 @@ steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 
 - **其他错误**：
   - 找不到 agy 可执行文件：提示安装方式。
   - 配额或 429（RESOURCE_EXHAUSTED、QUOTA_EXHAUSTED）：原文显示，不自动重试。agy 只在配额用尽时返回 `stopReason: refusal`（T3 Code 的结论），所以提示“配额已用完”并保留原始的 stopReason；文案避开 pi 自动重试的关键词。
-  - 其他上游报错：agy 先在内部重试（429 限流、断网），放弃后把错误作为一次模型调用里唯一的正文 `\n⚠ <原文>\n` 发出，再以 `end_turn` 结束（实测样本：`NOT_FOUND (code 404): Requested entity was not found.`、`Individual quota reached…`）。运行时在模型调用开头（turn 开始、`usage_update` 或工具调用之后）扣住形如这样的文字，后面再来别的输出就原样放回；turn 结束时它随结束项（`report`）交给 provider，不进回复正文：
+  - 其他上游报错：agy 先在内部重试（429 限流、断网、上游未指明停止原因），放弃后把错误作为一次模型调用里唯一的正文 `\n⚠ <原文>\n`（单行，或 `agent executor error: …` 的多行诊断，之前可能已有思考输出）发出，再以 `end_turn` 结束（实测样本：`NOT_FOUND (code 404): Requested entity was not found.`、`Individual quota reached…`、`agent executor error: …\nOutput retries exhausted after 4 attempts`）。运行时在当前模型调用尚未产出正文之前（turn 开始、`usage_update` 或工具调用之后，思考输出不破除该状态）扣住形如这样的文字，后面再来别的输出就原样放回；turn 结束时它随结束项（`report`）交给 provider，不进回复正文（也不会被进行中的后台命令拖入等待态）：
     - Google 后端偶发的 `NOT_FOUND (code 404)`（其他 agy 客户端也报告过，多见于 gemini-4-neon）：agy 不重试，但在同一对话里续一句几乎都能恢复。所以 turn 保持打开（pi 的回复也不结束），间隔 1.5 s、3 s 向 ACP 会话发一句继续，每个 turn 最多两次。Stop 立即结束，用户插话取代这次继续。两次都失败才显示错误。
     - 错误文案是 `agy: <原文>`。原文带有 pi 或 Pi Web 会自动重试（或压缩后重试）的字样（如 503、stream、prompt is too long）时，改用固定文案、原文放回正文：agy 已经重试过，再发一遍可能重复它的操作。
     - 压缩、摘要等后台请求只判为失败，不保存那段文字。

@@ -232,11 +232,13 @@ async function run(registered: Instance, model: Model<any>, messages: any[], opt
 
     let turn = session.activeTurn;
     const blocks = inputsToBlocks(inputs, { images: session.supportsImages, delivered: turn?.delivered, history });
-    if (turn?.ended && blocks.length) {
-      // agy finished while pi was busy and new input arrived: show what is left, then start fresh
+    while (turn?.ended && !turn.failed && blocks.length) {
+      // agy finished cleanly while pi was busy and new input arrived: show what is left, then start fresh.
+      // shortcut: an unread failed turn still wins over concurrent fresh input rather than auto-deferring with noAnchor;
+      // the user sees the error and can resend if needed.
       for (const item of turn.queue.drain()) if (item.kind === "update") appendChunk(writer, item.update);
       turn.closed = true;
-      turn = undefined;
+      turn = session.activeTurn;
     }
     if (!turn) {
       if (!blocks.length) return finish(rt, file, b!, writer, "stop"); // nothing new for agy
@@ -257,7 +259,7 @@ async function run(registered: Instance, model: Model<any>, messages: any[], opt
     } else if (blocks.length && !turn.ended) {
       // pi delivered input at a tool boundary while agy is still working: native steer
       const payload = await applyPayloadHook(options, { sessionId: session.id, prompt: blocks }, model);
-      if (!signal?.aborted) await rt.prompt(session, payload.prompt);
+      if (!signal?.aborted) turn = await rt.prompt(session, payload.prompt);
     }
     await pump(rt, session, turn, writer, file, b!, options, model);
   } catch (err) {
@@ -342,7 +344,7 @@ async function pump(rt: Runtime, s: AcpSession, turn: Turn, writer: Writer, file
       if (item.kind === "end") {
         turn.closed = true;
         const usage: Usage = {
-          used: s.usage.used,
+          used: item.used,
           acp: addUsage(turn.carriedUsage, item.result?.usage),
           ...(turn.carriedUsage ? { carried: true } : {}),
         };
@@ -469,7 +471,7 @@ async function runEphemeral(rt: Runtime, model: Model<any>, messages: any[], opt
       if (item === TIMEOUT) return writer.fail("aborted", "Cancelled"); // aborted; closeSession cancels agy
       if (item.kind === "end") {
         turn.closed = true;
-        const usage = { used: session.usage.used, acp: item.result?.usage };
+        const usage = { used: item.used, acp: item.result?.usage };
         const reported = reportedError(writer, item, model) && "agy reported an error after its own attempts; no summary was produced.";
         const end = turnOutcome(turn, item, reported);
         // pi saves only a "stop" summary: a refused or cut-off one must not become a checkpoint

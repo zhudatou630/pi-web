@@ -26,6 +26,11 @@ export type Timing = typeof TIMING;
 
 // Symbol.for: extension instances (and /reload) re-evaluate this module, the shared runtime does not.
 export const TIMEOUT = Symbol.for("pi-agy-acp.timeout");
+// Chunk-boundary-invariant shapes for agy's own error report ("\n⚠ <error>\n"):
+// any single line, or agy's multi-line "agent executor error: ..." diagnostic (no blank lines).
+const SINGLE_LINE_REPORT_PREFIX = /^\n(?:⚠(?: [^\n]*\n?)?)?$/;
+const EXECUTOR_REPORT_PREFIX = /^\n⚠ agent executor error: [^\n]+(?:\n[^\n]+)*\n?$/;
+const REPORTED_RE = /^\n⚠ ([^\n]+|agent executor error: [^\n]+(?:\n[^\n]+)*)\n$/;
 
 export class AsyncQueue<T> {
   private items: T[] = [];
@@ -76,7 +81,7 @@ export class AsyncQueue<T> {
 export type TurnItem =
   | { kind: "update"; update: any }
   /** `report`: agy's own error report that ended the turn (see Turn.hold), without the ⚠ framing. */
-  | { kind: "end"; result?: any; error?: Error; report?: string }
+  | { kind: "end"; result?: any; error?: Error; report?: string; used?: number }
   | { kind: "yield" };
 
 /**
@@ -101,6 +106,8 @@ export class Turn {
   ended = false;
   /** The end item has been consumed by a provider stream. */
   closed = false;
+  /** The turn ended in an error, report, or cancellation: later wake output must not join it. */
+  failed = false;
   cancelled = false;
   /** A provider stream is consuming the queue (steer may interrupt it). */
   pumping = false;
@@ -142,22 +149,27 @@ export class Turn {
   }
 
   /**
-   * agy reports a model error it gave up on as a lone text reply "\n⚠ <error>\n" and ends the turn.
-   * Hold such text back at the start of a model call; true if this chunk was held.
+   * agy reports a model error it gave up on as a lone text reply "\n⚠ <error>\n" (single-line, or
+   * multi-line for "agent executor error: …") and ends the turn. Hold such text back before any
+   * reply text has been emitted in the current model call; true if this chunk was held.
    */
   hold(u: any): boolean {
     const text = u.sessionUpdate === "agent_message_chunk" && u.content?.type === "text" ? u.content.text : undefined;
-    if (text === undefined || !(this.report || this.fresh) || !/^\n(?:⚠(?: [^\n]*\n?)?)?$/.test(this.report + text)) return false;
-    this.report += text;
+    if (text === undefined || !(this.report || this.fresh)) return false;
+    const next = this.report + text;
+    if (!SINGLE_LINE_REPORT_PREFIX.test(next) && !EXECUTOR_REPORT_PREFIX.test(next)) return false;
+    this.report = next;
     return true;
   }
 
   /** Queue an update for the stream, after any held text (it was not a report then). */
   push(u: any): void {
     if (u.content?.type === "text" && !u.content.text) return; // an empty delta says nothing
+    const released = !!this.report;
     this.release();
-    // tool calls close agy's model call, as usage_update does: text after them starts the next one
-    this.fresh = u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update";
+    // tool calls close agy's model call, as usage_update does; thought chunks precede reply text in the same call
+    if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") this.fresh = true;
+    else if (u.sessionUpdate !== "agent_thought_chunk" || released) this.fresh = false;
     this.queue.push({ kind: "update", update: u });
   }
 
@@ -174,7 +186,8 @@ export class Turn {
 
   /** The error agy reported, once its report is complete. */
   get reported(): string | undefined {
-    return /^\n⚠ ([^\n]+)\n$/.exec(this.report)?.[1];
+    const body = REPORTED_RE.exec(this.report)?.[1];
+    return body?.trim() ? body : undefined;
   }
 
   /** Silence after which agy's own work counts as over; undefined while a tool runs, a question is open, or a prompt is in flight. */

@@ -10,7 +10,7 @@ import { isFinished, isTerminal, mergeToolUpdate, type ToolState } from "./mirro
 import { SubagentHost } from "./subagents.ts";
 import { holdsTurn, runsForever, TIMING, type Timing, Turn } from "./turn.ts";
 
-export const VERSION = "0.6.2";
+export const VERSION = "0.6.3";
 // Google's backend answers this mid-turn now and then (other agy clients report it, mostly on gemini-4-neon).
 const TRANSIENT = /^NOT_FOUND \(code 404\): Requested entity was not found\.$/;
 const TRANSIENT_CONTINUE = "Continue from where you stopped.";
@@ -75,6 +75,8 @@ export class AcpSession {
   emitted = new Set<string>();
   private toolWaiters = new Map<string, Set<() => void>>();
   turn: Turn | undefined;
+  /** Wake turns opened while earlier failed turns are still waiting to be consumed by pi. */
+  queuedTurns: Turn[] = [];
   owner: SessionOwner | undefined;
   usage: { used?: number; size?: number } = {};
   /** The user pressed Stop: nothing agy says or asks afterwards opens a reply, until the next prompt. */
@@ -92,12 +94,22 @@ export class AcpSession {
   /** Unlike the UI owner, survives navigation to another branch. */
   cleanupOwner?: SessionOwner;
 
+  get latestTurn(): Turn | undefined {
+    return this.queuedTurns.at(-1) ?? this.turn;
+  }
+
+  get allTurns(): Turn[] {
+    return [...(this.turn ? [this.turn] : []), ...this.queuedTurns];
+  }
+
   get busy(): boolean {
-    return !!((this.turn && !this.turn.ended && !this.broken) || this.command || this.proc.busy);
+    const t = this.latestTurn;
+    return !!((t && !t.ended && !this.broken) || this.command || this.proc.busy);
   }
 
   pinRemaining(maxIdlePin: number): number | undefined {
-    return this.toolsRunning || (this.activeTurn?.pendingPermissions ?? 0) > 0
+    const pending = this.allTurns.reduce((sum, t) => sum + (t.closed ? 0 : t.pendingPermissions), 0);
+    return this.toolsRunning || pending > 0
       ? Math.max(0, this.lastActivity + maxIdlePin - performance.now()) : undefined;
   }
 
@@ -141,6 +153,7 @@ export class AcpSession {
   }
 
   get activeTurn(): Turn | undefined {
+    while (this.turn?.closed && this.queuedTurns.length) this.turn = this.queuedTurns.shift();
     return this.turn && !this.turn.closed ? this.turn : undefined;
   }
 
@@ -516,9 +529,11 @@ export class Runtime {
     if (this.sessions.get(s.id) !== s || !s.proc.alive || s.broken) throw new AcpExitError("agy session is no longer live");
     const proc = s.proc;
     s.command = undefined; // agy ends a command's prompt when this one arrives
-    let turn = s.activeTurn && !s.activeTurn.ended ? s.activeTurn : undefined;
+    const cur = s.latestTurn;
+    let turn = cur && !cur.ended ? cur : undefined;
     if (!turn) {
       s.turn = turn = new Turn();
+      s.queuedTurns.length = 0;
       s.pruneTools();
       s.usage.used = undefined; // turns without usage_update (e.g. /compact) must not reuse the last value
       this.armWatchdog(s, turn);
@@ -532,10 +547,13 @@ export class Runtime {
     turn.phase = "prompt"; // a prompt is in flight again (steer)
     clearTimeout(turn.wakeTimer);
     s.stopped = false;
-    proc.request("session/prompt", { sessionId: s.id, prompt: blocks }).then(
-      (result) => this.endTurn(s, turn, n, { result }),
-      (error: Error) => this.endTurn(s, turn, n, { error: isAuthError(error) ? new AuthRequiredError() : error }),
-    );
+    // Settle synchronously inside stdout framing so a batched notification after end_turn sees the ended turn.
+    proc.request(
+      "session/prompt",
+      { sessionId: s.id, prompt: blocks },
+      undefined,
+      (error, result) => this.endTurn(s, turn, n, error ? { error: isAuthError(error) ? new AuthRequiredError() : error } : { result }),
+    ).catch(() => {});
     return turn;
   }
 
@@ -558,7 +576,7 @@ export class Runtime {
       }, (this.timing.transientRetry ?? 1_500) * ++turn.nudges);
       return;
     }
-    if (!s.ephemeral && !turn.cancelled && item.result?.stopReason === "end_turn" && [...s.tools.values()].some(holdsTurn)) {
+    if (!reported && !s.ephemeral && !turn.cancelled && item.result?.stopReason === "end_turn" && [...s.tools.values()].some(holdsTurn)) {
       // agy moved a command to the background and reports when it is done: keep the pi reply
       // open, like pi's own bash. Daemons and schedules do not hold it.
       turn.phase = "grace";
@@ -585,19 +603,23 @@ export class Runtime {
     const report = turn.reported;
     if (!report) turn.release();
     turn.report = "";
-    turn.queue.push({ kind: "end", ...item, ...(report ? { report } : {}) });
+    const stop = item.result?.stopReason;
+    turn.failed = Boolean(item.error || report || turn.cancelled || stop === "refusal" || stop === "cancelled");
+    turn.queue.push({ kind: "end", ...item, ...(report ? { report } : {}), used: s.usage.used });
   }
 
   /** End the running turn locally (watchdog, close, exit) and ignore whatever agy returns later. */
   private endTurnNow(s: AcpSession, error: Error): void {
-    const turn = s.turn;
-    if (!turn || turn.ended) return;
-    turn.latestPrompt++;
-    clearTimeout(turn.wakeTimer);
-    turn.ended = true;
-    turn.abort.abort();
-    turn.release(); // without end_turn, held text is not a confirmed report
-    turn.queue.push({ kind: "end", error });
+    for (const turn of s.allTurns) {
+      if (turn.ended) continue;
+      turn.latestPrompt++;
+      clearTimeout(turn.wakeTimer);
+      turn.ended = true;
+      turn.failed = true;
+      turn.abort.abort();
+      turn.release(); // without end_turn, held text is not a confirmed report
+      turn.queue.push({ kind: "end", error, used: s.usage.used });
+    }
   }
 
   /** A reply agy starts on its own (no prompt): opened in pi through the owner. */
@@ -605,8 +627,12 @@ export class Runtime {
     const turn = new Turn();
     turn.phase = "quiet";
     turn.endResult = { stopReason: "end_turn" };
-    s.turn = turn;
-    s.pruneTools();
+    if (s.activeTurn) {
+      s.queuedTurns.push(turn);
+    } else {
+      s.turn = turn;
+      s.pruneTools();
+    }
     s.usage.used = undefined;
     this.armWatchdog(s, turn);
     s.owner?.onWake?.();
@@ -622,17 +648,21 @@ export class Runtime {
   }
 
   cancel(s: AcpSession): void {
-    const turn = s.activeTurn;
-    if (!turn || turn.ended || turn.cancelled) return;
-    turn.cancelled = true;
+    const turns = s.allTurns.filter((t) => !t.closed && !t.ended && !t.cancelled);
+    if (!turns.length) return;
     s.stopped = true;
-    turn.abort.abort(); // dismiss permission dialogs
+    for (const turn of turns) {
+      turn.cancelled = true;
+      turn.abort.abort(); // dismiss permission dialogs
+    }
     s.proc.notify("session/cancel", { sessionId: s.id });
-    // no prompt in flight to return "cancelled": end it here (agy stops the background command)
-    if (turn.awaitingWake) this.finishTurn(s, turn, { result: turn.endResult });
-    else if (turn.nudgeTimer) {
-      clearTimeout(turn.nudgeTimer);
-      this.finishTurn(s, turn, { result: { stopReason: "cancelled" } });
+    for (const turn of turns) {
+      // no prompt in flight to return "cancelled": end it here (agy stops the background command)
+      if (turn.awaitingWake) this.finishTurn(s, turn, { result: turn.endResult });
+      else if (turn.nudgeTimer) {
+        clearTimeout(turn.nudgeTimer);
+        this.finishTurn(s, turn, { result: { stopReason: "cancelled" } });
+      }
     }
   }
 
@@ -673,13 +703,14 @@ export class Runtime {
     this.activity(s);
     // the command's own model call: not the close of a reply's step, nor the context size of one
     if (s.command && u.sessionUpdate === "usage_update") return;
-    let turn = s.turn && !s.turn.ended ? s.turn : undefined;
+    const cur = s.latestTurn;
+    let turn = cur && !cur.ended ? cur : undefined;
     if (u.sessionUpdate === "tool_call_update" && s.tools.get(u.toolCallId)?.background) turn = undefined;
     const speaks = ["agent_message_chunk", "agent_thought_chunk", "plan"].includes(u.sessionUpdate)
       || (u.sessionUpdate === "tool_call" && !s.tools.has(u.toolCallId));
     if (!turn && speaks && !s.ephemeral && !s.stopped) {
-      const prev = s.turn;
-      if (prev && !prev.closed) {
+      const prev = cur;
+      if (prev && !prev.closed && !prev.failed) {
         // pi has not finished the previous reply yet: let this join it, before its end
         if (u.sessionUpdate === "tool_call") s.tools.set(u.toolCallId, mergeToolUpdate(undefined, u));
         prev.queue.insertBeforeEnd({ kind: "update", update: u });
@@ -764,7 +795,8 @@ export class Runtime {
       return pick ? { outcome: { outcome: "selected", optionId: pick.optionId } } : cancelled;
     }
     // agy asking the user a question (pick one of its options) is not an approval: ask.
-    const turn = s.activeTurn;
+    const latest = s.latestTurn;
+    const turn = latest && !latest.closed ? latest : undefined;
     if (turn) {
       turn.pendingPermissions++;
       clearTimeout(turn.wakeTimer); // a reply waiting on the user does not end on silence

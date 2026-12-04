@@ -213,6 +213,50 @@ test("other errors agy reports as its own reply end the turn as an error, not re
   // a normal reply that merely mentions the sign is not an error
   await session.prompt("⚠ careful");
   assert.equal(assistants(session).at(-1).stopReason, "stop");
+  // multi-line executor error emitted after thought chunks is still reported as an error, keeping the thinking
+  await session.prompt("SCRIPT:thoughtwarn");
+  await until(() => !session.isStreaming, 5000);
+  const tw = assistants(session).at(-1);
+  assert.equal(tw.stopReason, "error");
+  assert.equal(
+    tw.errorMessage,
+    "agy: agent executor error: generating and executing: A response attempt was discarded due to an unspecified provider stop reason\nOutput retries exhausted after 4 attempts",
+  );
+  assert.equal(isRetryableAssistantError(tw), false, tw.errorMessage);
+  assert.ok(tw.content.some((c: any) => c.type === "thinking" && c.thinking.includes("first attempt thinking")));
+  assert.ok(!tw.content.some((c: any) => c.type === "text" && c.text.includes("⚠")), "error is reported via errorMessage, not reply text");
+
+  // a running background command must not hold a confirmed error report in grace until later output turns it into prose
+  const { session: bgSession } = await createSession(env, { settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 10 } } });
+  await bgSession.prompt("SCRIPT:bgwarn");
+  await until(() => !bgSession.isStreaming, 5000);
+  const bgErr = assistants(bgSession).find((m: any) => m.stopReason === "error");
+  assert.ok(bgErr, "the failed turn ends as an error rather than waiting in grace");
+  assert.match(bgErr.errorMessage, /^agy: agent executor error:[\s\S]*Output retries exhausted after 4 attempts$/);
+  assert.ok(!bgErr.content.some((c: any) => c.type === "text" && c.text.includes("⚠")));
+  // let the background command's later wake report settle cleanly without turning the error into a normal reply
+  await until(() => lastText(bgSession).includes("background finished later") && !bgSession.isStreaming, 5000);
+  assert.equal(assistants(bgSession).filter((m: any) => m.stopReason === "error").length, 1);
+  assert.ok(!lastText(bgSession).includes("⚠"), "the error diagnostic must not leak into later output");
+
+  // the same holds even when end_turn, tool completion, and follow-up text arrive in a single stdout read
+  const { session: batchSession } = await createSession(env, { settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 10 } } });
+  await batchSession.prompt("SCRIPT:bgwarnbatch");
+  await until(() => lastText(batchSession).includes("batched background finished") && !batchSession.isStreaming, 5000);
+  const batchErr = assistants(batchSession).find((m: any) => m.stopReason === "error");
+  assert.ok(batchErr, "batched background completion must not mask the failed turn");
+  assert.match(batchErr.errorMessage, /^agy: agent executor error:[\s\S]*Output retries exhausted after 4 attempts$/);
+  assert.equal(batchErr.usage.totalTokens, 1234, "failed turn keeps its own usage snapshot");
+  assert.ok(!batchErr.content.some((c: any) => c.type === "text" && c.text.includes("⚠")));
+  assert.ok(!lastText(batchSession).includes("⚠"));
+
+  // when the failed turn emitted no usage_update, a batched wake's usage_update must not leak onto it
+  const { session: noUsageSession } = await createSession(env, { settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 10 } } });
+  await noUsageSession.prompt("SCRIPT:bgwarnbatch_nousage");
+  await until(() => lastText(noUsageSession).includes("batched background finished") && !noUsageSession.isStreaming, 5000);
+  const noUsageErr = assistants(noUsageSession).find((m: any) => m.stopReason === "error");
+  assert.ok(noUsageErr);
+  assert.equal(noUsageErr.usage.totalTokens, 0, "failed turn without usage_update must not inherit the wake's context size");
 });
 
 test("question requests go to a select dialog even in yolo mode", async () => {

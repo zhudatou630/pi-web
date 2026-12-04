@@ -1,6 +1,6 @@
 {
   "name": "pi-web-agy",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Antigravity CLI (agy acp) as Pi Web's built-in antigravity provider. Formerly pi-agy-acp.",
   "license": "MIT",
   "private": true,

@@ -86,8 +86,12 @@ export class AcpProcess {
     return false;
   }
 
-  request<T = any>(method: string, params: unknown, timeoutMs?: number): Promise<T> {
-    if (this.exited) return Promise.reject(new AcpExitError(`agy acp process has exited; cannot call ${method}`));
+  request<T = any>(method: string, params: unknown, timeoutMs?: number, onSettled?: (err: Error | undefined, result?: T) => void): Promise<T> {
+    if (this.exited) {
+      const err = new AcpExitError(`agy acp process has exited; cannot call ${method}`);
+      try { onSettled?.(err); } catch (e) { this.opts.debug.write("handler-error", String(e)); }
+      return Promise.reject(err);
+    }
     const id = ++this.nextId;
     return new Promise<T>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
@@ -98,13 +102,23 @@ export class AcpProcess {
       };
       this.pending.set(id, {
         method,
-        resolve: (v) => done(() => resolve(v)),
-        reject: (e) => done(() => reject(e)),
+        resolve: (v) => done(() => {
+          try { onSettled?.(undefined, v); } catch (e) { this.opts.debug.write("handler-error", String(e)); }
+          resolve(v);
+        }),
+        reject: (e) => done(() => {
+          try { onSettled?.(e); } catch (err) { this.opts.debug.write("handler-error", String(err)); }
+          reject(e);
+        }),
       });
       if (timeoutMs) {
         timer = setTimeout(() => this.pending.get(id)?.reject(new AcpError(method, -32001, `${method} timed out (${timeoutMs} ms)`)), timeoutMs);
       }
-      this.send({ jsonrpc: "2.0", id, method, params });
+      try {
+        this.send({ jsonrpc: "2.0", id, method, params });
+      } catch (e) {
+        this.pending.get(id)?.reject(e instanceof Error ? e : new Error(String(e)));
+      }
     });
   }
 
@@ -194,9 +208,10 @@ export class AcpProcess {
     const stderr = (extra ? extra + "\n" : "") + this.stderrTail;
     this.opts.debug.write("exit", { code, signal, stderr: stderr.slice(-500) });
     const err = new AcpExitError(`agy acp process exited (code=${code}, signal=${signal})${extra ? ": " + extra : ""}`);
-    for (const p of [...this.pending.values()]) p.reject(err);
+    const pending = [...this.pending.values()];
     this.pending.clear();
-    for (const w of this.exitWaiters) w();
     this.opts.onExit({ code, signal, stderr });
+    for (const p of pending) p.reject(err);
+    for (const w of this.exitWaiters) w();
   }
 }
