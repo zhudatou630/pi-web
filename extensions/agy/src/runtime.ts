@@ -8,9 +8,9 @@ import { type Catalog, loadCatalog, mapThinkingLevel, saveCatalog } from "./cata
 import { DebugLog } from "./debug.ts";
 import { isFinished, isTerminal, mergeToolUpdate, type ToolState } from "./mirror.ts";
 import { SubagentHost } from "./subagents.ts";
-import { holdsTurn, runsForever, TIMING, type Timing, Turn } from "./turn.ts";
+import { dispatchesBackgroundAgent, holdsTurn, runsForever, TIMING, type Timing, Turn } from "./turn.ts";
 
-export const VERSION = "0.6.4";
+export const VERSION = "0.6.5";
 // Google's backend answers this mid-turn now and then (other agy clients report it, mostly on gemini-4-neon).
 const TRANSIENT = /^NOT_FOUND \(code 404\): Requested entity was not found\.$/;
 const TRANSIENT_CONTINUE = "Continue from where you stopped.";
@@ -689,7 +689,8 @@ export class Runtime {
     } else {
       s.stopped = true;
       s.proc.notify("session/cancel", { sessionId: s.id });
-      this.endTurnNow(s, new Error(`agy produced no output for ${this.timing.watchdog / 60000} minutes; cancelled this turn`));
+      const limitMin = turn.watchdogLimit(this.timing) / 60_000;
+      this.endTurnNow(s, new Error(`agy produced no output for ${limitMin} minutes; cancelled this turn`));
       this.retire(s);
     }
     return false;
@@ -738,6 +739,7 @@ export class Runtime {
         const held = !!prev && holdsTurn(prev); // before the merge, which updates prev in place
         const state = mergeToolUpdate(prev, u);
         s.tools.set(state.id, state);
+        if (turn && dispatchesBackgroundAgent(state)) turn.delegated = true;
         if (held && isTerminal(state)) turn?.note("command-done");
         // nothing waits for daemons/timers once agy has handed control back, or for tools outside a reply
         if (!isTerminal(state) && (!turn || (turn.awaitingWake && runsForever(state)))) state.background = true;

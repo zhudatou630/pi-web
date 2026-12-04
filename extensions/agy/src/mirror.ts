@@ -70,7 +70,7 @@ function primaryPath(s: ToolState): string | undefined {
 }
 
 const AGY_SUBAGENT = "invoke_subagent";
-const AGY_SUBAGENT_NOTE = "Dispatched to an agy built-in subagent. It runs inside agy: its model, tool calls and output are not visible in pi; agy relays the result in its reply.";
+const AGY_SUBAGENT_NOTE = "Dispatched to an agy built-in subagent. It runs inside agy: its resolved model, tool calls and output are not visible in pi; agy relays the result in its reply.";
 const MAX_WRITE_PREVIEW = 32_000;
 const MAX_EDIT_ARG = 24_000;
 const MAX_PATCH_CHARS = 40_000;
@@ -221,9 +221,10 @@ export function mirrorCall(s: ToolState): { name: string; args: Record<string, a
     return { name: "agy_read", args };
   }
   if (s.name === AGY_SUBAGENT) {
-    // agy's built-in subagent: the task is all ACP shows; its model, tools and output stay inside agy
+    // agy's built-in subagent: only the dispatch inputs appear over ACP; its resolved model, tools and output stay inside agy
     const args: Record<string, any> = { title: `agy subagent: ${input.Role || input.TypeName || "task"}` };
     if (input.TypeName) args.type = input.TypeName;
+    args.model = typeof input.Model === "string" && input.Model.trim() ? input.Model.trim() : "inherit";
     if (input.Prompt) args.task = preview(String(input.Prompt), MAX_EDIT_ARG);
     if (s.kind) args.kind = s.kind;
     return { name: "agy_tool", args };

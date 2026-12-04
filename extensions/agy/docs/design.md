@@ -288,7 +288,7 @@ steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 
   - agyPath 的查找顺序：配置项 → `PI_AGY_BIN` → PATH 里的 `agy` → `~/.local/bin/agy`。
 - **复用**：仅复用同一 ACP 会话的健康进程。冷恢复先在新进程上 `initialize`、`session/list`，确认 id 存在后再 `session/resume`；同一 id 的并发恢复只启动一次。
 - **崩溃**：进程 `exit` 时，所有 pending RPC 都 reject；正在进行的 turn 结束为 `error`，提示“agy 进程退出（code/signal），下次发送会自动重启并接回会话”；该会话保留 binding，其他会话不受影响。**不自动重发**那条 prompt，因为它可能已经产生了副作用。下一次请求时再重新拉起进程。
-- **卡死保护**：一个 turn 在 10 分钟内没有任何事件，且没有正在进行的工具或待处理的权限请求时，判定为卡死：发 cancel，并以 error 结束。静默时长用单调时钟（`performance.now()`）计算：在 Linux 上主机休眠和手动调整系统时间都不算静默（agy 也在睡），pi 自己的事件循环被阻塞则照常计入；后台命令 30 分钟的上限同样如此。
+- **卡死保护**：一个 turn 在静默阈值内没有任何事件，且没有正在进行的工具或待处理的权限请求时，判定为卡死：发 cancel，并以 error 结束。普通回合阈值为 10 分钟；已派出或唤醒内置子代理／工作流（`invoke_subagent`、`send_message`、`run_workflow`、`swarm`）的回合放宽为 30 分钟。静默时长用单调时钟（`performance.now()`）计算：在 Linux 上主机休眠和手动调整系统时间都不算静默（agy 也在睡），pi 自己的事件循环被阻塞则照常计入；后台命令 30 分钟的上限同样如此。
 - **版本变化**：agy 会自己更新。握手报告的版本和上次运行记下的不同时，在下一次对话里提示一次，提醒协议行为可能有变。
 - **空闲退出**：每个会话独立计时，不看标签页租约。10 分钟无活动时，如有活动 turn、命令或配置请求则续期；只有后台工具或待答权限时，从最后一次活动起最多保护 4 小时（单调时钟）。新 prompt、命令、更新或权限活动重置预算。否则关闭会话并终止进程组，保留 binding。通过宿主可选的 liveness 注册表保护仍有工作的分支，避免无标签页时被宿主的空闲计时器提前回收；显式关闭仍立即释放所有分支和握手中的进程。
 - **退出清理**：
@@ -368,13 +368,13 @@ agy 按用户要求调用 pi-web 的子代理。父会话的委派卡片可以�
   - `get_subagent_result`（`agent_id`、`wait`、`timeout_ms`）：读结果或查状态，不用于轮询。只消费终态结果；等待超时不会停止子代理。
   - `steer_subagent`（`agent_id`、`message`）：向正在运行的子代理补充指令。
   - `abort_subagent`（`agent_id`）：停止排队或运行中的子代理，保留记录以便查看或恢复。查询、补充指令和停止都由宿主按 token 绑定的父会话校验归属。
-- **agy 的差异**：MCP 调用最多 180 秒，`Agent` 只能后台运行，不提供 `run_in_background` 或 `timeout_ms`。`get_subagent_result` 在 `wait: true` 时默认等 120 秒，超过 170 秒的值截断为 170 秒。只在用户明确要求用 pi 子代理或 pi 模型时委派。委派后不必等待、轮询或执行命令，更不要重做已委派的工作；要接手，先用 `abort_subagent` 并确认已停止。
+- **agy 的差异**：MCP 调用最多 180 秒，`Agent` 只能后台运行，不提供 `run_in_background` 或 `timeout_ms`。`get_subagent_result` 在 `wait: true` 时默认等 120 秒，超过 170 秒的值截断为 170 秒。工具描述引导优先于 agy 内置子代理使用（便于在 Pi Web 中查看子会话、跟踪进度和使用已配置的 profile/模型）。委派后不必等待、轮询或执行命令，更不要重做已委派的工作；要接手，先用 `abort_subagent` 并确认已停止。
 - **固定挂载配置**：server 名是 `pi_<完整 pi 会话 id 的 sha256 前 16 位>`，token 也按 pi 会话固定（pi 进程内存里）。agy 给配置不同的同名 server 加哈希后缀、重启后哈希会变，名字一变，模型照抄历史里的旧名就会收到 agy 的 `unknown tool`；配置每次相同，名字就跨 agy 重启、挂载顺序、resume 和 `/tree` 都不变，旧会话仍可使用历史里的工具名（实测见 research 13 节）。token 只用来认会话：能读到它的只有同一系统用户的进程，它们本来就能直接操作 pi。
 - **调用方校验**：agy 按工具名在整个进程里路由，不分会话。虽然会话已有进程隔离，仍保留原有的归属校验： `tools/call` 按 `_meta` 的 `conversation_id` 和 `root_conversation_id`（agy 内置子代理只有 root 是我们的）找调用方的 ACP 会话，至少找到一个、且每个的 owner 都是 token 绑定的 pi 会话时才服务，否则拒绝。
 - **卡片**：只有 `Agent` 的发起和恢复会链接到子会话。agy 在 MCP 调用前发工具卡，也可能发权限请求，工具名为 `mcp_pi_<16位hex>_Agent`（旧会话历史里的 `mcp_pi_Agent`、`mcp_pi_<hex>_Agent` 也认）。插件把卡片 id 传给宿主作父工具调用，把返回的 `kind: "pi-web-subagent"` details 放进镜像结果。另外三个工具的卡片标题为 `pi agent: get result | steer | stop`，镜像结果带 `kind: "pi-web-subagent-followup"`，pi-web 据此不把它们计入本轮的工具数。
 - **结果投递**：pi-web 的 wave 自动把完成通知作为 `pi-web:subagent-notification` 自定义消息投递给父会话，跨回合也会送达。空闲时用 follow-up 开新一轮，运行中用 steer。pi 把通知转成用户文本，provider 按普通消息发给 agy，不加特判。`agy-wake` 只用于显示 agy 自己的后台汇报，仍由 `context` 钩子过滤。
 - **停止**：遵守 pi-web 原生规则。父会话按 Stop 不停子代理，只暂停通知投递，直到用户下一次发消息。要停子代理，用 `abort_subagent` 或点进子会话停止。
-- **agy 内置子代理（`invoke_subagent`）不是 pi agent**：agy 自己决定是否使用，pi 管不到也看不到。ACP 里只有任务（`Prompt`）、`Role`、`TypeName`；模型、子代理的工具调用和输出都不经 ACP，由父代理在回复里转述（handshake §14）。卡片标成“agy subagent: <Role>”，显示任务，结果写明这些看不到；`completed` 只表示已派出，ACP 回合会开到子代理做完。它不走权限请求，也没有全局开关，所以不禁用；只有 `--agent` 换掉整个主代理才能去掉它，不在本设计范围内。不读 agy 私有存储去补齐它的输出。
+- **agy 内置子代理（`invoke_subagent`）不是 pi agent**：agy 自己决定是否使用，pi 管不到也看不到。ACP 里只有任务（`Prompt`）、`Role`、`TypeName` 及可选的 `Model` 档位（默认 `inherit`）；实际解析的模型、子代理的工具调用和输出都不经 ACP，由父代理在回复里转述（handshake §14）。卡片标成“agy subagent: <Role>”，显示 `Model` 档位和任务，结果写明过程看不到；`completed` 只表示已派出，ACP 回合会开到子代理做完，因此本回合一旦派出或唤醒内置子代理（`invoke_subagent` / `send_message` / `run_workflow` / `swarm`），卡死保护阈值从 10 分钟放宽到 30 分钟。它不走权限请求，也没有全局开关，所以不禁用；只有 `--agent` 换掉整个主代理才能去掉它，不在本设计范围内。不读 agy 私有存储去补齐它的输出。
 - **限制**：工具列表在 agy 启动 relay 时读一次；同一 pi 会话的 relay 在 agy 进程里一直复用，profile 或模型的改动要等 agy 重启（或新的 pi 会话）才生效。
 
 ## 4. 发给 agy 的内容（干净性约定）
@@ -401,7 +401,7 @@ agy 按用户要求调用 pi-web 的子代理。父会话的委派卡片可以�
 { "agyPath": null, "extraArgs": [] }
 ```
 
-replay 上限（6 万字符）、空闲退出（10 分钟，后台静默保护 4 小时）、卡死保护（10 分钟）、取消等待（10 秒）都是代码里的常量，没人需要调就不做成配置。turn 引擎的几个等待时长放在 Runtime 的 `timing` 上，只是为了让测试把它们调短。
+replay 上限（6 万字符）、空闲退出（10 分钟，后台静默保护 4 小时）、卡死保护（普通回合 10 分钟，含内置子代理委派的回合 30 分钟）、取消等待（10 秒）都是代码里的常量，没人需要调就不做成配置。turn 引擎的几个等待时长放在 Runtime 的 `timing` 上，只是为了让测试把它们调短。
 
 `extraArgs` 留给 `--disable-telemetry`、`--sandbox`、`--process-per-session` 这类参数，默认为空。
 

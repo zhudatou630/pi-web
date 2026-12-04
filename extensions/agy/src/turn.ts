@@ -10,6 +10,8 @@ export const TIMING = {
   commandTimeout: 5 * 60_000,
   /** No output, no running tool and no open question for this long: the turn is stuck. */
   watchdog: 600_000,
+  /** Turn dispatched/woke an agy built-in subagent or workflow: ACP goes silent while it runs. */
+  subagentWatchdog: 30 * 60_000,
   /** After a background command finishes, how long agy may take to start its own report. */
   wakeGrace: 20_000,
   /** agy ends every model call with usage_update, followed at once by that call's tool calls, if any.
@@ -135,6 +137,8 @@ export class Turn {
   /** Nudges after a transient error in this turn (at most two). */
   nudges = 0;
   nudgeTimer: NodeJS.Timeout | undefined;
+  /** This turn dispatched or woke an agy built-in subagent/workflow whose progress is invisible over ACP. */
+  delegated = false;
   readonly abort = new AbortController();
   /** Monotonic (performance.now): host sleep and wall-clock changes are not agy silence. */
   lastActivity = performance.now();
@@ -202,13 +206,25 @@ export class Turn {
     return this.phase === "grace" ? timing.wakeGrace : this.phase === "settle" ? timing.wakeSettle : timing.wakeQuiet;
   }
 
+  /** Inactivity limit for this turn: extended once agy dispatches an internal background agent. */
+  watchdogLimit(timing: Timing): number {
+    return this.delegated ? timing.subagentWatchdog : timing.watchdog;
+  }
+
   /** "release": stop holding the reply, without a cancel. "stuck": cancel the turn. `now` is monotonic. */
   watchdog(toolsRunning: boolean, now: number, timing: Timing): "ok" | "release" | "stuck" {
     const silent = now - this.lastActivity;
     if (this.awaitingWake && this.pendingPermissions === 0 && silent > timing.holdSilent) return "release";
-    if (!toolsRunning && this.pendingPermissions === 0 && silent > timing.watchdog) return "stuck";
+    if (!toolsRunning && this.pendingPermissions === 0 && silent > this.watchdogLimit(timing)) return "stuck";
     return "ok";
   }
+}
+
+const ASYNC_DELEGATION_TOOLS = new Set(["invoke_subagent", "send_message", "run_workflow", "swarm"]);
+
+/** agy tools that dispatch/wake internal agents and report `completed` before the child finishes. */
+export function dispatchesBackgroundAgent(t: ToolState): boolean {
+  return typeof t.name === "string" && ASYNC_DELEGATION_TOOLS.has(t.name) && t.status === "completed";
 }
 
 /** Daemons and timers: they may never finish, so nothing waits for them. */

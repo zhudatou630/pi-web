@@ -386,6 +386,12 @@ function serve() {
         // a stuck agy: ignores session/cancel and never answers this prompt
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "stuck " } });
         return;
+      case "builtin_subagent_hang":
+        // agy dispatches a built-in subagent (completed immediately) and waits silently for it
+        u({ sessionUpdate: "tool_call", toolCallId: "bs1", name: "invoke_subagent", kind: "other", title: "Run invoke_subagent", status: "in_progress", rawInput: { Prompt: "audit", Role: "Auditor", TypeName: "research", Model: "flash" } });
+        u({ sessionUpdate: "tool_call_update", toolCallId: "bs1", status: "completed" });
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "waiting on subagent" } });
+        return;
       case "crash":
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "about to crash" } });
         await sleep(50);

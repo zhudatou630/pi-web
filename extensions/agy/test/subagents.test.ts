@@ -79,8 +79,10 @@ test("agy starts a pi-web subagent through its MCP tool", async () => {
   assert.deepEqual(news(from).map((f) => f.params.mcpServers[0]?.name).filter(Boolean).map((n) => /^pi_[0-9a-f]{16}$/.test(n)), [true], "only the chat's session gets it, not the catalog probe");
   const tools = env.frames().findLast((f) => f.mcpTools).mcpTools;
   assert.deepEqual(tools.map((t: any) => t.name), ["Agent", "get_subagent_result", "steer_subagent", "abort_subagent"]);
-  assert.match(tools[0].description, /Only call this when the user explicitly asks/);
-  assert.match(tools[0].description, /180 seconds/);
+  assert.match(tools[0].description, /prefer this over built-in subagents \(such as invoke_subagent\)/i);
+  assert.match(tools[0].description, /delegate on your own/i);
+  assert.doesNotMatch(tools[0].description, /Only call this when the user explicitly asks|Never delegate on your own/);
+  assert.match(tools[0].description, /Always runs in the background/);
   assert.deepEqual(tools[0].inputSchema.required, ["prompt", "description"]);
   assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ["description", "input_files", "isolation", "model", "prompt", "resume", "subagent_type", "thinking"]);
   assert.match(tools[0].inputSchema.properties.subagent_type.description, /explore/);

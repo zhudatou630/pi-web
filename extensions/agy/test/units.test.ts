@@ -11,7 +11,7 @@ import { isSubagentTool, mergeToolUpdate, mirrorCall, mirrorResult, unifiedDiff 
 import { historyTranscript, inputsToBlocks, promptHash, REPLAY_MAX_CHARS, type AcpBlock } from "../src/replay.ts";
 import { AcpProcess } from "../src/acp.ts";
 import { AcpSession, Runtime } from "../src/runtime.ts";
-import { TIMING, Turn } from "../src/turn.ts";
+import { dispatchesBackgroundAgent, TIMING, Turn } from "../src/turn.ts";
 import { readAccount, readSpend, usageReport, type Spend } from "../src/usage.ts";
 
 test("only subagent start/resume tool names get subagent cards", () => {
@@ -350,10 +350,12 @@ test("real agy 1.5.14 tool shapes map to pi-web friendly mirrors", async () => {
   assert.deepEqual(mirrorCall(multiEdit), { name: "agy_edit", args: { path: "/w/a.ts", edits: [{ oldText: "drop-me", newText: "" }, { oldText: "", newText: "add-me" }] } });
   const move = mergeToolUpdate(undefined, { toolCallId: "mv", kind: "move", title: "Move file", rawInput: { SourcePath: "/w/a.ts", DestinationPath: "/w/b.ts" } });
   assert.deepEqual(mirrorCall(move), { name: "agy_tool", args: { source: "/w/a.ts", destination: "/w/b.ts", path: "/w/b.ts", title: "move", kind: "move" } });
-  // agy's built-in subagent (shape from agy 1.5.20): show the task even when long, and say what pi cannot see
+  // agy's built-in subagent (shape from agy 1.5.20): show the task even when long, model (default inherit), and say what pi cannot see
   const task = "Read x.txt and summarize it. ".repeat(30);
   const sub = mergeToolUpdate(undefined, { toolCallId: "s", name: "invoke_subagent", kind: "other", title: "Run invoke_subagent", status: "completed", rawInput: { Prompt: task, Role: "Codebase Researcher", TypeName: "research" } });
-  assert.deepEqual(mirrorCall(sub), { name: "agy_tool", args: { title: "agy subagent: Codebase Researcher", type: "research", task, kind: "other" } });
+  assert.deepEqual(mirrorCall(sub), { name: "agy_tool", args: { title: "agy subagent: Codebase Researcher", type: "research", model: "inherit", task, kind: "other" } });
+  const subFlash = mergeToolUpdate(undefined, { toolCallId: "sf", name: "invoke_subagent", kind: "other", title: "Run invoke_subagent", status: "completed", rawInput: { Prompt: "Quick check", Role: "Helper", TypeName: "research", Model: "flash" } });
+  assert.deepEqual(mirrorCall(subFlash), { name: "agy_tool", args: { title: "agy subagent: Helper", type: "research", model: "flash", task: "Quick check", kind: "other" } });
   assert.match((await mirrorResult(sub)).content[0].text, /not visible in pi/);
 });
 
@@ -552,6 +554,18 @@ test("watchdog: a held reply is released after long silence, a silent prompt is 
   t.phase = "grace";
   assert.equal(t.watchdog(true, at(29), TIMING), "ok", "the background command may take this long");
   assert.equal(t.watchdog(true, at(31), TIMING), "release", "its final status was probably dropped");
+
+  const d = new Turn();
+  d.delegated = true;
+  const dat = (minutes: number) => d.lastActivity + minutes * 60_000;
+  assert.equal(d.watchdog(false, dat(11), TIMING), "ok", "built-in subagent work gets 30 minutes of silence");
+  assert.equal(d.watchdog(false, dat(29), TIMING), "ok");
+  assert.equal(d.watchdog(false, dat(31), TIMING), "stuck");
+  assert.equal(dispatchesBackgroundAgent({ id: "1", name: "invoke_subagent", status: "completed", content: [], locations: [] }), true);
+  assert.equal(dispatchesBackgroundAgent({ id: "2", name: "send_message", status: "completed", content: [], locations: [] }), true);
+  assert.equal(dispatchesBackgroundAgent({ id: "3", name: "run_workflow", status: "completed", content: [], locations: [] }), true);
+  assert.equal(dispatchesBackgroundAgent({ id: "4", name: "invoke_subagent", status: "failed", content: [], locations: [] }), false);
+  assert.equal(dispatchesBackgroundAgent({ id: "5", name: "read_file", status: "completed", content: [], locations: [] }), false);
 });
 
 test("Turn.hold catches single- and multi-line agy reports after thought chunks, invariant to chunk splits", () => {

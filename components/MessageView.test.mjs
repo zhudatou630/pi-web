@@ -537,20 +537,23 @@ test("renders subagents as standard tool calls with only an extra session button
   assert.doesNotMatch(ordinaryHtml, /Open sub-agent session/);
 });
 
-test("agy's built-in delegation names the role and shows the task without a child-session link", () => {
-  const block = { type: "toolCall", toolCallId: "delegate", toolName: "agy_tool", input: { title: "agy subagent: Researcher", task: "Check the parser", type: "research" } };
+test("agy's built-in delegation names the role and shows the model and task without a child-session link", () => {
+  const block = { type: "toolCall", toolCallId: "delegate", toolName: "agy_tool", input: { title: "agy subagent: Researcher", task: "Check the parser", type: "research", model: "flash" } };
   const result = { role: "toolResult", content: [], details: { agy: { name: "invoke_subagent", status: "completed" } } };
   const render = (props = {}) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(ToolCallBlock, { block, result, defaultExpanded: true, onOpenSession() {}, ...props })));
   assert.match(render(), />Delegated to Researcher</);
+  assert.match(render(), /class="step-tag">flash</);
   for (const outcome of [undefined, { ...result, details: {} }, { ...result, details: { agy: { name: "invoke_subagent", status: "in_progress" } } }, { ...result, isError: true }]) {
     const html = render({ result: outcome });
     assert.match(html, />agy subagent: Researcher</);
     assert.doesNotMatch(html, /Delegated to|Waiting|Completed|Open sub-agent session/);
     if (outcome?.isError) assert.match(html, /class="is-error"/);
   }
-  assert.match(render(), />Task<[\s\S]*Check the parser/);
+  assert.match(render(), />Model<[\s\S]*flash[\s\S]*>Task<[\s\S]*Check the parser/);
   assert.doesNotMatch(render(), /Open sub-agent session/);
-  assert.match(render({ block: { ...block, input: { title: "agy subagent: task" } } }), />Delegated to an agy subagent</);
+  const legacyHtml = render({ block: { ...block, input: { title: "agy subagent: task", task: "Check the parser" } } });
+  assert.match(legacyHtml, />Delegated to an agy subagent</);
+  assert.doesNotMatch(legacyHtml, /class="step-tag"/);
 });
 
 test("agy command headers keep the original tool name on hover without a source badge", () => {

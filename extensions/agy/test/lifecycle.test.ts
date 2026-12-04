@@ -209,11 +209,27 @@ test("watchdog retires only the wedged process and preserves its terminal error"
   s.turn.lastActivity -= rt.timing.watchdog + 1;
   assert.equal(rt.watchdog(s, s.turn), false);
   await run;
-  assert.match(assistants(session).at(-1).errorMessage, /no output/);
+  assert.match(assistants(session).at(-1).errorMessage, /10 minutes/);
   await until(() => !s.proc.alive);
   const replacement = await rt.resumeSession(s.id, s.cwd);
   await rt.closeSession(s.id, s);
   assert.ok(replacement.proc.alive);
+});
+
+test("watchdog gives turns with agy built-in subagents 30 minutes before retiring", async () => {
+  const { session } = await createSession(env);
+  const rt = runtime();
+  const run = session.prompt("SCRIPT:builtin_subagent_hang");
+  await until(() => env.prompts().at(-1)?.params.prompt[0]?.text === "SCRIPT:builtin_subagent_hang");
+  const s = rt.sessions.get(env.prompts().at(-1).params.sessionId);
+  await until(() => s.turn?.delegated === true);
+  s.turn.lastActivity -= rt.timing.watchdog + 60_000;
+  assert.equal(rt.watchdog(s, s.turn), true, "11 minutes of silence is allowed while waiting on a built-in subagent");
+  s.turn.lastActivity -= rt.timing.subagentWatchdog;
+  assert.equal(rt.watchdog(s, s.turn), false);
+  await run;
+  assert.match(assistants(session).at(-1).errorMessage, /30 minutes/);
+  await until(() => !s.proc.alive);
 });
 
 for (const supersede of [false, true]) test(`compact timeout only retires its own command (supersede=${supersede})`, async () => {

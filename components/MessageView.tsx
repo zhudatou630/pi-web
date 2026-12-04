@@ -1457,6 +1457,9 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
   const imageKind = imageToolDisplayKind(block.toolName, block.input, result?.details);
   const presentation = toolPresentation(block.toolName, block.input);
   const delegationLabel = agyDelegationLabel(block.toolName, block.input?.title, result, t);
+  const delegatedModel = delegationLabel && typeof block.input?.model === "string" && block.input.model.trim()
+    ? block.input.model.trim()
+    : undefined;
   const task = delegationLabel && typeof block.input?.task === "string" ? block.input.task : undefined;
   const toolLabel = label ?? delegationLabel ?? (imageKind === "edit" ? t("image.edit") : imageKind === "generate" ? t("image.generate") : presentation.label);
 
@@ -1497,13 +1500,17 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
     : embeddedImages;
   // Strip mirror-only rendering metadata (`title`, `kind`) from expanded agy_tool arguments.
   const visibleFieldInput = useMemo(() => {
-    if (task) return { [t("subagent.delegatedTask")]: task };
+    if (task) {
+      return delegatedModel
+        ? { [t("i18n.model")]: delegatedModel, [t("subagent.delegatedTask")]: task }
+        : { [t("subagent.delegatedTask")]: task };
+    }
     if (block.toolName === "agy_tool" && isRecord(fieldInput)) {
       const entries = Object.entries(fieldInput).filter(([key]) => key !== "title" && key !== "kind");
       return entries.length > 0 ? Object.fromEntries(entries) : null;
     }
     return fieldInput;
-  }, [block.toolName, fieldInput, task, t]);
+  }, [block.toolName, delegatedModel, fieldInput, task, t]);
 
   return (
     <div data-step-card="" className={isError ? "is-error" : undefined}>
@@ -1522,6 +1529,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
             {plan && label == null ? t("chat.plan") : toolLabel}
           </span>
           {presentation.source && presentation.source !== "agy" && <span className="step-tag">{presentation.source}</span>}
+          {delegatedModel && <span className="step-tag">{delegatedModel}</span>}
           {isStreamingInput ? (
             <span className="step-preview">{t("chat.generatingToolInput")}</span>
           ) : previewPath && preview.text ? (

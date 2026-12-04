@@ -240,7 +240,7 @@ export class SubagentHost {
 const agentId = { type: "string", description: "Subagent session ID." };
 const resultSpec = {
   name: RESULT,
-  description: "Retrieve a subagent's result, e.g. to re-read an earlier one. Unread background results are delivered automatically. wait=true joins within this run. timeout_ms bounds the entire lookup and wait; it does not stop the child. Do not poll.",
+  description: "Retrieve a subagent's result, e.g. to re-read an earlier one. Unread results are delivered automatically, so normally end your turn instead of waiting. Use wait=true only when you must block on the result before continuing this turn; timeout_ms bounds the lookup/wait without stopping the child. Do not poll.",
   inputSchema: {
     type: "object",
     properties: {
@@ -280,9 +280,10 @@ function toolSpec(a: Available): object {
   return {
     name: TOOL,
     description: [
-      "Delegate a focused task to a configured subagent. Each subagent runs as a full, inspectable Pi session.",
-      "The agy MCP call is limited to 180 seconds, so Agent only runs in the background: the call returns immediately, and unread results reach the parent automatically between turns or in an idle follow-up.",
-      "Only call this when the user explicitly asks for a pi agent or a model from pi. Never delegate on your own; a request for a subagent that does not mention pi is not for this tool.",
+      "Delegate a focused task to a configured Pi subagent (a full, inspectable Pi session in the user's UI).",
+      "Default choice for delegation: prefer this over built-in subagents (such as invoke_subagent) both when the user asks for a subagent and when you delegate on your own.",
+      "Use built-in subagents only if the user explicitly asks for them or the task needs an agy-only capability (e.g. image-generator). Keep quick single lookups to yourself.",
+      "Always runs in the background and returns immediately; unread results are delivered automatically between turns or as a follow-up.",
       "",
       "Available agent types:",
       ...types,

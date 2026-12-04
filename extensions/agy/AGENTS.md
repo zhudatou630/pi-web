@@ -23,7 +23,7 @@
 
 - 0.6.0 起每个 ACP 会话在实际 cwd 中独占进程组；空闲 10 分钟回收，只有后台工作时从最后活动起最多保留 4 小时，进展重置预算，保留 binding。会话进程用 `agy acp --dangerously-skip-permissions`，登录不加此参数。仅对 agy 上报的请求应答：聊天放行，维护会话或已停止的回合拒绝工具权限，`interaction_*` 由用户回答。Stop 发 `session/cancel`，不依赖权限回调。
 - 不向 agy 发送 pi 的 system prompt、工具清单或 skills；允许发送的输入见 `docs/design.md` 第 4 节。
-- 仅在允许委派的父会话挂载 v2 子代理 MCP 桥；仅按用户明确要求后台委派，完成通知由宿主投递，不用命令轮询。父会话 Stop 不终止子代理。工具契约见 `docs/design.md` §3.14。
+- 仅在允许委派的父会话挂载 v2 子代理 MCP 桥；引导优先于 agy 内置子代理后台委派，完成通知由宿主投递，不用命令轮询。父会话 Stop 不终止子代理。工具契约见 `docs/design.md` §3.14。
 - agy 执行过的操作用隐藏的镜像工具（`agy_*`）展示，镜像工具只等待 ACP 的结果，绝不重新执行。
 - 不把 agy 的 slash 命令注册到 pi，不提供 agy mode 切换；管理命令只有 `/agy`。
 - 压缩不取消 pi 自己的流程：pi 的 `/compact` 先让 agy 压缩再照常做摘要，`/agy compact` 只压缩 agy。
