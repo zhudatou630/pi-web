@@ -294,3 +294,25 @@ test("/agy usage shows each quota window, or why it could not", async () => {
     else process.env.PI_CODING_AGENT_DIR = agentDir;
   }
 });
+
+test("/agy status reports the number of running agy acp processes", async () => {
+  await runtime()?.shutdown();
+  const a = await createSession(env);
+  const b = await createSession(env);
+  const lastNotice = (m: typeof a.mock) => m.calls.filter((c) => c.method === "notify").at(-1)!.args[0] as string;
+
+  await a.session.prompt("/agy status");
+  assert.match(lastNotice(a.mock), /\nProcesses: 0 running$/);
+
+  await a.session.prompt("one");
+  await a.session.prompt("/agy status");
+  assert.match(lastNotice(a.mock), /\nProcesses: 1 running$/);
+
+  await b.session.prompt("two");
+  await a.session.prompt("/agy status");
+  assert.match(lastNotice(a.mock), /\nProcesses: 2 running$/);
+
+  await b.session.prompt("/agy restart");
+  await a.session.prompt("/agy status");
+  assert.match(lastNotice(a.mock), /\nProcesses: 1 running$/);
+});

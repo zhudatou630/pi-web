@@ -276,12 +276,15 @@ export default function piAgyAcp(pi: ExtensionAPI) {
 function status(rt: Runtime, session: AcpSession | undefined): string {
   if (!rt.agyPath()) return "agy is not installed. Install the Antigravity CLI.";
   const level = session?.current("thought_level");
+  let running = 0;
+  for (const proc of rt.procs) if (proc.alive) running++;
   const lines = [
     `Plan: ${rt.catalog.tier ?? "unknown"}`,
     session ? `Model: ${session.current("model")}${level ? `, thinking ${level}` : ""}` : "",
     session?.proc.alive ? `agy: running${session.agyVersion ? ` (v${session.agyVersion})` : ""}` : "agy: starts with your next message",
     // README: continue it in a terminal with `agy --conversation <id>`
     session ? `Conversation: ${session.id}` : "",
+    `Processes: ${running} running`,
     rt.debug.enabled ? `Debug log: ${rt.debug.file}` : "",
   ];
   return lines.filter(Boolean).join("\n");
