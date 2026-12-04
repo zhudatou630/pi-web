@@ -7,6 +7,10 @@ export function hasWriteCapableTool(activeTools: readonly string[]): boolean {
   return activeTools.some((name) => WRITE_CAPABLE_TOOLS.includes(name));
 }
 
+export function isReadOnlySelection(selection: readonly string[] | undefined): boolean {
+  return selection !== undefined && !hasWriteCapableTool(selection);
+}
+
 /**
  * A session with no write-capable built-in active (the read-only preset) must not
  * change things through MCP either. MCP tools stay callable from codemode and

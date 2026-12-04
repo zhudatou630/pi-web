@@ -72,6 +72,7 @@ export interface SubagentMetadata {
 export interface SubagentResourceSnapshot {
   version: 1;
   appendSystemPrompt: string[];
+  promptMode?: SubagentProfile["promptMode"];
   tools: string[];
   loadSkills: boolean;
   loadExtensions: boolean;
@@ -91,6 +92,8 @@ export interface SubagentResourceSnapshot {
 
 export interface SubagentSessionResources {
   appendSystemPrompt: string[];
+  /** True only for new append-mode snapshots; legacy snapshots may already embed parent context files. */
+  discoverContextFiles?: true;
   tools: string[];
   loadSkills: boolean;
   loadExtensions: boolean;
@@ -924,6 +927,7 @@ export function readSubagentMetadata(entries: readonly SessionEntry[]): Subagent
 /** Restore the isolated prompt and tool scope used by a persisted subagent session. */
 export function readSubagentSessionResources(
   entries: readonly SessionEntry[],
+  configCwd?: string,
 ): SubagentSessionResources | null {
   const data = subagentMetadataData(entries);
   if (!data) return null;
@@ -957,17 +961,27 @@ export function readSubagentSessionResources(
       && (BUILTIN_TOOLS.has(item) || loadExtensions)
     )
   ) {
+    const tools = [...new Set([...snapshot.tools, ...builtinTools])];
+    let exactSystemPrompt = typeof snapshot.exactSystemPrompt === "string" ? snapshot.exactSystemPrompt : undefined;
+    if (exactSystemPrompt === undefined) {
+      const chatOnly = tools.length === 0 && !loadSkills && !loadExtensions && mcpServers.length === 0 && providerExtensions.length === 0;
+      // shortcut: legacy snapshots without a mode can only recover it from the installed profile; new snapshots record it.
+      const promptMode = snapshot.promptMode ?? (configCwd && typeof data.profile === "string"
+        ? resolveSubagentProfile(configCwd, data.profile)?.promptMode
+        : undefined);
+      if (chatOnly || promptMode === "replace") exactSystemPrompt = snapshot.appendSystemPrompt.join("\n\n");
+    }
+    const discoverContextFiles = exactSystemPrompt === undefined && snapshot.promptMode === "append";
     return {
       appendSystemPrompt: [...snapshot.appendSystemPrompt],
-      tools: [...new Set([...snapshot.tools, ...builtinTools])],
+      ...(discoverContextFiles ? { discoverContextFiles: true as const } : {}),
+      tools,
       loadSkills,
       loadExtensions,
       ...(mcpServers.length > 0 ? { mcpServers } : {}),
       ...(providerExtensions.length > 0 ? { providerExtensions, providerExtensionTools } : {}),
       ...((loadExtensions || mcpServers.length > 0) && snapshot.allExtensionTools === true ? { allExtensionTools: true as const } : {}),
-      ...(typeof snapshot.exactSystemPrompt === "string"
-        ? { exactSystemPrompt: snapshot.exactSystemPrompt }
-        : {}),
+      ...(exactSystemPrompt !== undefined ? { exactSystemPrompt } : {}),
     };
   }
   return null;

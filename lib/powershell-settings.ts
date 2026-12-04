@@ -6,6 +6,10 @@ import { SETTINGS_BUILTIN_TOOLS } from "./tool-presets";
 
 export const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
+export const SETTINGS_LOCK_OPTIONS = {
+  realpath: false,
+  retries: { retries: 10, factor: 2, minTimeout: 20, maxTimeout: 500 },
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -117,7 +121,7 @@ export async function readToolSettings(
 ) {
   let raw: string[] | undefined;
   if (existsSync(settingsPath)) {
-    const release = await lockfile.lock(settingsPath, { realpath: false, retries: 10 });
+    const release = await lockfile.lock(settingsPath, SETTINGS_LOCK_OPTIONS);
     try { raw = configuredTools(parseSettings(settingsPath)); } finally { await release(); }
   }
   return { isWindows: platform === "win32", powerShellEnabled: isPowerShellToolEnabled(raw && resolveDefaultTools(raw), platform), builtinTools: builtinToolsOf(raw, platform) };
@@ -137,7 +141,7 @@ async function updateToolSettings(settingsPath: string, update: (settings: Recor
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
-  const release = await lockfile.lock(settingsPath, { realpath: false, retries: 10 });
+  const release = await lockfile.lock(settingsPath, SETTINGS_LOCK_OPTIONS);
   try {
     const settings = parseSettings(settingsPath);
     update(settings);

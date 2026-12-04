@@ -19,6 +19,7 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AgentSessionLike } from "./pi-types";
 import {
+  SUBAGENT_FAILURE_OUTPUT_HEADING,
   subagentFinalText,
   subagentWorktreeText,
   subagentModelChoices,
@@ -30,6 +31,7 @@ import {
 import {
   readSubagentMetadata,
   readSubagentRun,
+  readSubagentSessionResources,
   resolveSubagentProfile,
   selectSubagentExtensionTools,
   snapshotTools,
@@ -40,12 +42,13 @@ import {
   SUBAGENT_STATUS_TYPE,
   withSubagentExtensionTools,
   type SubagentMetadata,
-  type SubagentProfile,
   type SubagentResultMetadata,
   type SubagentRunInfo,
 } from "./subagents";
 import type { SessionEntry } from "./types";
-import { buildSubagentPromptPlan } from "./subagent-prompt";
+import { buildSubagentPromptPlan, subagentPromptLoaderOptions } from "./subagent-prompt";
+import { hasWriteCapableTool, isReadOnlySelection } from "./read-only-tool-guard";
+import { readSessionToolSelection } from "./session-tool-selection";
 import { subagentBuiltinExtensionOptions } from "./subagent-builtin-extensions";
 import { BUILTIN_EXTENSION_PREFIX } from "./builtin-extensions";
 import { providerExtensionPath } from "./provider-extensions";
@@ -57,7 +60,8 @@ import { resolveShellTools } from "./powershell-settings";
 import { createProjectCommandBashOperations, createProjectCommandPowerShellToolDefinition } from "./project-command-env";
 import { isSubagentsEnabledForProject, readSubagentSettings } from "./subagent-settings";
 import { resolveProject } from "./worktree";
-import { contextFilesSystemPrompt, createExactSystemPromptExtension, type ContextFileContent } from "./chat-only";
+import { createExactSystemPromptExtension } from "./chat-only";
+import { freezeProjectContext } from "./frozen-project-context";
 import { SubagentQueue } from "./subagent-queue";
 import { snapshotAgentQueuedMessages } from "./queued-messages";
 import {
@@ -86,7 +90,7 @@ export interface SubagentRuntimeDependencies {
     options?: { chatOnly?: boolean },
   ): void;
   resolveSessionPath(sessionId: string): Promise<string | null>;
-  reopenSession?(sessionId: string, sessionPath: string, cwdOverride?: string): Promise<HostSession>;
+  reopenSession?(sessionId: string, sessionPath: string, cwdOverride?: string, parentModelRuntime?: ModelRuntime): Promise<HostSession>;
   isSessionFileMutationReserved?(sessionId: string): boolean;
   invalidateSessionList(): void;
   /** Global switch and the per-project switch for this cwd. */
@@ -376,16 +380,28 @@ export function buildParentContextText(
   return [omission, ...selected].join("\n\n");
 }
 
-function parentContextText(parent: HostSession): string {
-  return buildParentContextText(parent.inner.sessionManager.buildSessionContext().messages);
+function isReadOnlyParent(context: StartSubagentRequest["parentContext"], parent: HostSession): boolean {
+  const entries = context.sessionManager.getEntries?.() as unknown as SessionEntry[] | undefined;
+  const selection = entries && readSessionToolSelection(entries);
+  if (selection !== undefined) return isReadOnlySelection(selection);
+  const active = (parent.inner as { getActiveToolNames?: () => string[] }).getActiveToolNames?.();
+  return active !== undefined && !hasWriteCapableTool(active);
 }
 
-export function projectInstructionsForSubagent(
-  profile: Pick<SubagentProfile, "name" | "scope">,
-  files: readonly ContextFileContent[],
-): string | undefined {
-  if (profile.scope !== "builtin" || profile.name !== "general-purpose") return undefined;
-  return contextFilesSystemPrompt(files).trim() || undefined;
+function hasUnsafeReadOnlyDelegation(options: {
+  tools?: readonly string[];
+  mcpServers?: readonly string[];
+  loadExtensions?: boolean;
+}): boolean {
+  const tools = options.tools ?? [];
+  return hasWriteCapableTool(tools)
+    || tools.some((name) => name.startsWith("mcp__"))
+    || (options.mcpServers?.length ?? 0) > 0
+    || options.loadExtensions === true;
+}
+
+function parentContextText(parent: HostSession): string {
+  return buildParentContextText(parent.inner.sessionManager.buildSessionContext().messages);
 }
 
 export const SUBAGENT_NOTIFICATION_TYPE = "pi-web:subagent-notification";
@@ -506,8 +522,8 @@ function consumePendingSubagentResult(parentSessionId: string, run: SubagentRunI
 function subagentNotificationResult(run: SubagentRunInfo): string {
   if (run.status !== "failed") return subagentFinalText(run);
   const failure = `Failure: ${run.error ?? "Unknown error"}`;
-  const partial = run.result?.trim();
-  return [subagentWorktreeText(run), partial ? `${failure}\n\nPartial output:\n${partial}` : failure].filter(Boolean).join("\n\n");
+  const output = run.result?.trim();
+  return [subagentWorktreeText(run), output ? `${failure}\n\n${SUBAGENT_FAILURE_OUTPUT_HEADING}\n${output}` : failure].filter(Boolean).join("\n\n");
 }
 
 function discardPendingParentNotifications(parentSessionId: string): void {
@@ -1061,13 +1077,19 @@ export function createSubagentController(
 
     const profile = resolveSubagentProfile(parent.cwd, request.profile);
     if (!profile) throw new Error(`Unknown or disabled subagent profile: ${request.profile}`);
+    const mcpServers = profile.mcpServers ?? [];
+    if (
+      isReadOnlyParent(request.parentContext, parent)
+      && hasUnsafeReadOnlyDelegation({ tools: profile.tools, mcpServers, loadExtensions: profile.loadExtensions })
+    ) {
+      throw new Error(`This read-only session cannot start the write-capable subagent "${profile.name}". Use a read-only profile such as "explore".`);
+    }
 
     const runInBackground = request.runInBackground ?? profile.runInBackground;
     const isolation = profile.isolation === "off" ? undefined : request.isolation ?? profile.isolation;
     const inheritContext = profile.inheritContext;
     const maxTurns = profile.maxTurns;
     // Deny rules need the name allowlist: without it a denied extension's late tools would be admitted.
-    const mcpServers = profile.mcpServers ?? [];
     const allExtensionTools = (profile.loadExtensions || mcpServers.length > 0)
       && !profile.extensionTools?.length
       && !profile.disallowedExtensionTools?.length;
@@ -1103,13 +1125,8 @@ export function createSubagentController(
       request.inputFiles ?? [],
       subagentInputByteLimit(childModel),
     );
-    const projectInstructions = projectInstructionsForSubagent(
-      profile,
-      parent.inner.resourceLoader.getAgentsFiles().agentsFiles,
-    );
     const promptPlan = buildSubagentPromptPlan({
       profileSystemPrompt: profile.systemPrompt,
-      projectInstructions,
       tools: profile.tools,
       loadSkills: profile.loadSkills,
       loadExtensions: profile.loadExtensions || mcpServers.length > 0,
@@ -1146,6 +1163,7 @@ export function createSubagentController(
       resourceSnapshot: {
         version: 1,
         appendSystemPrompt: [...appendSystemPrompt],
+        promptMode: profile.promptMode ?? "append",
         ...snapshotTools(profile.tools),
         loadSkills: profile.loadSkills,
         loadExtensions: profile.loadExtensions,
@@ -1221,19 +1239,14 @@ export function createSubagentController(
               noSkills: !profile.loadSkills,
               noPromptTemplates: true,
               noThemes: true,
-              noContextFiles: true,
+              ...subagentPromptLoaderOptions(promptPlan, childCwd, configCwd, agentDir, isolated?.path),
               additionalExtensionPaths: builtins.additionalExtensionPaths,
               extensionFactories: [
                 ...builtins.extensionFactories,
-                ...(promptPlan.exactSystemPrompt !== undefined ? [createExactSystemPromptExtension(promptPlan.exactSystemPrompt)] : []),
+                ...(promptPlan.exactSystemPrompt !== undefined
+                  ? [createExactSystemPromptExtension(promptPlan.exactSystemPrompt)]
+                  : [{ name: "frozen-project-context", factory: freezeProjectContext, hidden: true }]),
               ],
-              ...(promptPlan.exactSystemPrompt !== undefined
-                ? {
-                    systemPrompt: " ",
-                    systemPromptOverride: () => undefined,
-                    appendSystemPrompt: [],
-                  }
-                : { systemPrompt: " ", systemPromptOverride: () => undefined, appendSystemPrompt }),
             },
             ...((profile.loadExtensions || profile.loadSkills || builtins.extensionFactories.length > 0 || builtins.additionalExtensionPaths.length > 0)
               ? { resourceLoaderReloadOptions: projectTrustReloadOptions(configCwd, agentDir) }
@@ -1383,8 +1396,27 @@ export function createSubagentController(
       const manager = wrapper?.isAlive() && !wrapper.isClosing()
         ? wrapper.inner.sessionManager
         : SessionManager.open(sessionPath, dirname(sessionPath));
-      const metadata = readSubagentMetadata(manager.getEntries() as unknown as SessionEntry[]);
+      const entries = manager.getEntries() as unknown as SessionEntry[];
+      const metadata = readSubagentMetadata(entries);
       if (!metadata) throw new Error(`Subagent metadata not found: ${request.sessionId}`);
+      const parentModelRuntime = parent.inner.modelRuntime as unknown as ModelRuntime;
+      const readOnlyParent = isReadOnlyParent(request.parentContext, parent);
+      const readOnlyRefusal = 'This read-only session cannot resume a write-capable subagent. Start a read-only profile such as "explore" instead.';
+      if (readOnlyParent) {
+        const resources = readSubagentSessionResources(entries);
+        const liveWrapper = wrapper?.isAlive() && !wrapper.isClosing() ? wrapper : undefined;
+        if (liveWrapper && hasUnsafeReadOnlyDelegation({ tools: liveWrapper.inner.getActiveToolNames() })) {
+          throw new Error(readOnlyRefusal);
+        }
+        // Check snapshot scope cheaply before queueing (cold reopen stays inside queue ownership below).
+        if (!resources || hasUnsafeReadOnlyDelegation({
+          tools: [...resources.tools, ...(resources.providerExtensionTools ?? [])],
+          mcpServers: resources.mcpServers,
+          loadExtensions: resources.loadExtensions,
+        })) {
+          throw new Error(readOnlyRefusal);
+        }
+      }
       const resumedMetadata: SubagentMetadata = {
         ...metadata,
         parentToolCallId: request.parentToolCallId,
@@ -1428,11 +1460,15 @@ export function createSubagentController(
                 request.sessionId,
                 sessionPath,
                 isolated?.workPath,
+                parentModelRuntime,
               );
               reopened = true;
             }
             if (!wrapper.isAlive()) throw new Error("Subagent session is no longer available");
             await wrapper.waitUntilReady();
+            if (readOnlyParent && hasUnsafeReadOnlyDelegation({ tools: wrapper.inner.getActiveToolNames() })) {
+              throw new Error(readOnlyRefusal);
+            }
             context.manager = wrapper.inner.sessionManager;
             // As AgentSessionWrapper's prompt check: tools would fail there and write would recreate the folder.
             // Isolated runs just got a fresh worktree.

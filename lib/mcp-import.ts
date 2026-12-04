@@ -248,7 +248,14 @@ export async function parseMcpPaste(text: string, deps: Partial<ImportDeps> = {}
     }
     const validate = deps.validateMcpServerConfig ?? (await importSdkFile<ImportDeps>("core/mcp-servers.js")).validateMcpServerConfig;
     const servers: Server[] = [], errors: string[] = [];
-    for (const [name, raw] of entries) {
+    for (const [name, entry] of entries) {
+      let raw = entry;
+      if (isRecord(raw) && "protocol" in raw && raw.protocol !== "auto" && raw.protocol !== "2026-07-28") {
+        const cleaned = { ...raw };
+        delete cleaned.protocol;
+        raw = cleaned;
+        notes.push(`Server "${name}": dropped invalid "protocol"; expected "auto" or "2026-07-28".`);
+      }
       const config = json ? normalizeJson(name, raw, notes) : raw;
       const validated = validate(name, config);
       if (typeof validated === "string") {

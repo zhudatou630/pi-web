@@ -1,7 +1,7 @@
 import { EXTENSION_REPORTED_CODE } from "./agent-client";
 import { assertAppNotUpdating } from "./app-update-state";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, getPackageDir, initTheme, loadProjectContextFiles, SessionManager, SettingsManager, Theme } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, getPackageDir, initTheme, loadProjectContextFiles, SessionManager, SettingsManager, Theme, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { createHash, randomUUID } from "crypto";
 import { collectExtensionIssues, type ExtensionIssue } from "./extension-diagnostics";
@@ -54,6 +54,7 @@ import {
 } from "./subagent-extension";
 import {
   listSubagentProfiles,
+  readSubagentMetadata,
   readSubagentRun,
   readSubagentSessionResources,
   subagentToolOptions,
@@ -61,6 +62,7 @@ import {
   SUBAGENT_CONTROL_TOOL_NAMES,
 } from "./subagents";
 import { subagentBuiltinExtensionOptions } from "./subagent-builtin-extensions";
+import { subagentPromptLoaderOptions } from "./subagent-prompt";
 import { createSubagentBridge, createSubagentBridgeV2, installSubagentBridge } from "./subagent-bridge";
 import { createSubagentController, createSubagentShellTools, getActiveSubagentRuns, hasUnsettledSubagents, isSubagentQueued, SUBAGENT_NOTIFICATION_TYPE, type SubagentController } from "./subagent-runtime";
 import { isSubagentsEnabledForProject } from "./subagent-settings";
@@ -212,6 +214,7 @@ export interface RpcSessionStartOptions {
   allowInitialModelFallback?: boolean;
   thinkingLevel?: ThinkingLevel;
   cwdOverride?: string;
+  parentModelRuntime?: ModelRuntime;
   /** False keeps an explicit model/thinking choice session-local (routines must not rewrite user defaults). */
   persistStartupPreferences?: boolean;
 }
@@ -847,11 +850,19 @@ export class AgentSessionWrapper {
     this.inner.setActiveToolsByName(next);
   }
 
-  private async navigateTree(targetId: string, options: { summarize?: boolean }): Promise<{ cancelled: boolean }> {
+  private async navigateTree(
+    targetId: string,
+    options: { summarize?: boolean; allowSameLeaf?: boolean },
+  ): Promise<{ cancelled: boolean }> {
     if (this.isRunning()) throw new Error("Cannot navigate while the session is running");
+    // Since pi 1.8, navigating to the current user/custom leaf moves to its parent; UI navigation
+    // checks the live server leaf so multi-tab edits never skip an actual branch switch.
+    if (!options.allowSameLeaf && targetId === this.inner.sessionManager.getLeafId?.()) {
+      return { cancelled: false };
+    }
     this.renewExtensionUiStop();
     const activeBefore = this.inner.getActiveToolNames();
-    const result = await this.inner.navigateTree(targetId, options);
+    const result = await this.inner.navigateTree(targetId, options.summarize === undefined ? {} : { summarize: options.summarize });
     if (!result.cancelled) {
       const activeAfter = this.inner.getActiveToolNames();
       // Pins belong to the session (all entries), other extension tools to the target branch.
@@ -1020,9 +1031,8 @@ export class AgentSessionWrapper {
     writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx" });
 
     // Pi delays the first flush until a user or assistant message exists.
-    // Leading commands have no such message, so mark this SDK manager as
-    // flushed after writing its generated entries.
-    (manager as unknown as { flushed: boolean }).flushed = true;
+    // Reopen the leading command entries so the SDK appends to this file on the first prompt.
+    manager.setSessionFile(sessionFile);
     cacheSessionPath(this.inner.sessionId, sessionFile);
   }
 
@@ -2262,7 +2272,7 @@ export class AgentSessionWrapper {
       },
       newSession: async () => ({ cancelled: true }),
       fork: async () => ({ cancelled: true }),
-      navigateTree: (targetId, options) => this.navigateTree(targetId, { summarize: options?.summarize }),
+      navigateTree: (targetId, options) => this.navigateTree(targetId, { summarize: options?.summarize, allowSameLeaf: true }),
       switchSession: async () => ({ cancelled: true }),
       reload: async () => {
         // As pi's TUI: a command runs inside its own prompt, so the pending prompt
@@ -2419,10 +2429,8 @@ const SUBAGENT_CONTROLLER = createSubagentController({
     registerRpcWrapper(wrapper);
   },
   resolveSessionPath,
-  reopenSession: async (sessionId, sessionPath, cwdOverride) => {
-    const { session } = await startRpcSession(sessionId, sessionPath, undefined, {
-      ...(cwdOverride ? { cwdOverride } : {}),
-    });
+  reopenSession: async (sessionId, sessionPath, cwdOverride, parentModelRuntime) => {
+    const { session } = await startRpcSession(sessionId, sessionPath, undefined, { cwdOverride, parentModelRuntime });
     return session;
   },
   isSessionFileMutationReserved: (sessionId) => getSessionFileMutations().has(sessionId),
@@ -2973,6 +2981,12 @@ export function getCompletionNotificationSuppressedRpcSessionIds(): string[] {
   return [...ids];
 }
 
+function openParentModelRuntime(entries: readonly SessionEntry[]): ModelRuntime | undefined {
+  const parentId = readSubagentMetadata(entries)?.parentSessionId;
+  const parent = parentId ? getRegistry().get(parentId) : undefined;
+  return parent?.isAlive() ? parent.inner.modelRuntime as unknown as ModelRuntime : undefined;
+}
+
 /**
  * Get or create an AgentSession for the given session.
  * For new sessions (sessionFile === ""), pi generates its own id.
@@ -3030,14 +3044,12 @@ export async function startRpcSession(
   const thinkingLevel = options.thinkingLevel ?? pendingSelection?.thinkingLevel;
   const persistStartupPreferences = options.persistStartupPreferences ?? pendingSelection?.persistStartupPreferences ?? true;
   const sessionCwd = sessionManager.getCwd();
-  const subagentResources = sessionFile
-    ? readSubagentSessionResources(
-        sessionManager.getEntries() as unknown as SessionEntry[],
-      )
-    : null;
-  const persistedToolNames = subagentResources
-    ? undefined
-    : readSessionToolSelection(sessionManager.getEntries() as unknown as SessionEntry[]);
+  const sessionEntries = sessionManager.getEntries() as unknown as SessionEntry[];
+  const headerCwd = sessionManager.getHeader()?.cwd ?? sessionCwd;
+  const subagentMetadata = sessionFile ? readSubagentMetadata(sessionEntries) : null;
+  const subagentResources = sessionFile ? readSubagentSessionResources(sessionEntries, headerCwd) : null;
+  const parentModelRuntime = subagentResources ? options.parentModelRuntime ?? openParentModelRuntime(sessionEntries) : undefined;
+  const persistedToolNames = subagentResources ? undefined : readSessionToolSelection(sessionEntries);
   const selectedToolNames = subagentResources?.tools ?? persistedToolNames ?? requestedToolNames;
   if (!subagentResources && persistedToolNames === undefined && requestedToolNames !== undefined) {
     appendSessionToolSelection(sessionManager, requestedToolNames);
@@ -3090,7 +3102,7 @@ export async function startRpcSession(
     // its .pi/extensions code automatically (see lib/project-trust.ts, #236).
     // A subagent resolves resources from its parent's directory (the header cwd);
     // a resumed isolated run only works in the tmpdir worktree (cwdOverride).
-    const configCwd = subagentResources ? sessionManager.getHeader()?.cwd ?? sessionCwd : sessionCwd;
+    const configCwd = subagentResources ? headerCwd : sessionCwd;
     const trustReloadOptions = subagentResources
       ? subagentLoadsResources
         ? projectTrustReloadOptions(configCwd, agentDir)
@@ -3110,6 +3122,7 @@ export async function startRpcSession(
       cwd: configCwd,
       agentDir,
       settingsManager,
+      ...(parentModelRuntime ? { modelRuntime: parentModelRuntime } : {}),
       resourceLoaderOptions: subagentResources
         ? {
             noExtensions: !subagentResources.loadExtensions,
@@ -3117,23 +3130,22 @@ export async function startRpcSession(
             noSkills: !subagentResources.loadSkills,
             noPromptTemplates: true,
             noThemes: true,
-            noContextFiles: true,
+            ...subagentPromptLoaderOptions(
+              { ...subagentResources, discoverContextFiles: Boolean(subagentResources.discoverContextFiles) },
+              sessionCwd,
+              configCwd,
+              agentDir,
+              subagentMetadata?.worktreePath,
+            ),
             additionalExtensionPaths: subagentBuiltins!.additionalExtensionPaths,
             extensionFactories: [
               ...subagentBuiltins!.extensionFactories,
-              ...(subagentResources.exactSystemPrompt !== undefined ? [createExactSystemPromptExtension(subagentResources.exactSystemPrompt)] : []),
+              ...(subagentResources.exactSystemPrompt !== undefined
+                ? [createExactSystemPromptExtension(subagentResources.exactSystemPrompt)]
+                : subagentResources.discoverContextFiles
+                  ? [{ name: "frozen-project-context", factory: freezeProjectContext, hidden: true }]
+                  : []),
             ],
-            ...(subagentResources.exactSystemPrompt !== undefined
-              ? {
-                  systemPrompt: " ",
-                  systemPromptOverride: () => undefined,
-                  appendSystemPrompt: [],
-                }
-              : {
-                  systemPrompt: " ",
-                  systemPromptOverride: () => undefined,
-                  appendSystemPrompt: subagentResources.appendSystemPrompt,
-                }),
           }
         : chatOnly
           ? {

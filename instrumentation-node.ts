@@ -2,6 +2,7 @@ import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
 import { configureHttpDispatcher, readHttpIdleTimeoutMs } from "@/lib/http-dispatcher";
 import { startPreviewProxy, stopPreviewProxy } from "@/lib/preview-proxy";
 import { isRoutineSchedulerEnabled } from "@/lib/routine-scheduler-flag";
+import { exitWithLauncher, ignoreClosedOutput } from "@/lib/server-process";
 
 /**
  * Node-only startup work.
@@ -16,6 +17,13 @@ import { isRoutineSchedulerEnabled } from "@/lib/routine-scheduler-flag";
 const SHUTDOWN_HOOK_KEY = Symbol.for("@calmabacus/pi-web/node-shutdown-hook/v1");
 
 export async function registerNodeRuntime(): Promise<void> {
+  const host = globalThis as unknown as Record<symbol, boolean | undefined>;
+  const registered = host[SHUTDOWN_HOOK_KEY];
+  if (!registered) {
+    ignoreClosedOutput();
+    exitWithLauncher();
+  }
+
   // The pi CLI applies settings' `httpIdleTimeoutMs` to the same undici timeouts;
   // without it the built-in five minutes aborts a provider stream the CLI keeps.
   configureHttpDispatcher(readHttpIdleTimeoutMs());
@@ -25,8 +33,7 @@ export async function registerNodeRuntime(): Promise<void> {
   // so register() stays fast; a failure is left for the routes to report.
   import("@earendil-works/pi-coding-agent").catch(() => {});
 
-  const host = globalThis as unknown as Record<symbol, boolean | undefined>;
-  if (host[SHUTDOWN_HOOK_KEY]) return;
+  if (registered) return;
   host[SHUTDOWN_HOOK_KEY] = true;
   startPreviewProxy();
   Promise.all([import("@/lib/codemode-settings"), import("@earendil-works/pi-coding-agent")])

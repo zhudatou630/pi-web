@@ -11,7 +11,7 @@ import {
 } from "@/lib/file-access";
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isIgnoredEntryName } from "@/lib/file-ignore";
-import { projectGitEnvironment } from "@/lib/host-environment";
+import { readOnlyGitEnvironment } from "@/lib/git-environment";
 import {
   AT_RESULT_LIMIT,
   buildEntriesFromFiles,
@@ -99,7 +99,7 @@ async function listWithGit(cwd: string): Promise<{ files: string[]; hardTruncate
     const { stdout } = await execFileAsync(
       "git",
       ["-c", "core.fsmonitor=false", "-C", cwd, "ls-files", "--cached", "--others", "--deduplicate", "--exclude-standard", "-z"],
-      { timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: projectGitEnvironment() },
+      { timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: readOnlyGitEnvironment() },
     );
     const all = stdout.split("\0").filter(Boolean);
     if (all.length > GIT_HARD_CAP) {

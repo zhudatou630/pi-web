@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { CONFIG_DIR_NAME, hasTrustRequiringProjectResources } from "@earendil-works/pi-coding-agent";
 import lockfile from "proper-lockfile";
 import type { ProjectFeatureState } from "./api-types";
-import { configuredTools, DEFAULT_TOOLS, isToolModifier, parseSettings, resolveDefaultTools } from "./powershell-settings";
+import { configuredTools, DEFAULT_TOOLS, isToolModifier, parseSettings, resolveDefaultTools, SETTINGS_LOCK_OPTIONS } from "./powershell-settings";
 import { ProjectNotTrustedError } from "./project-resource-overrides";
 import { assertAutoTrustable, getProjectTrustStatus, trustProjectAutomatically } from "./project-trust";
 
@@ -80,7 +80,7 @@ async function updateDefaultTools(path: string, update: (tools: Tools) => Tools)
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
   }
-  const release = await lockfile.lock(path, { realpath: false, retries: 10 });
+  const release = await lockfile.lock(path, SETTINGS_LOCK_OPTIONS);
   try {
     const settings = parseSettings(path);
     const current = configuredTools(settings);

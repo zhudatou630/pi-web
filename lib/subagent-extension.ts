@@ -207,6 +207,9 @@ export function subagentWorktreeText(run: SubagentRunInfo): string {
   return "";
 }
 
+// A prior no-tool turn can contain a finished report even if a later turn fails.
+export const SUBAGENT_FAILURE_OUTPUT_HEADING = "Output before the failure:";
+
 export function subagentFinalText(run: SubagentRunInfo): string {
   const text = subagentStatusText(run);
   if (run.status === "starting" || run.status === "running" || run.status === "queued") return text;
@@ -231,7 +234,7 @@ function subagentStatusText(run: SubagentRunInfo): string {
   }
   if (run.status === "interrupted") return `Subagent ${run.sessionId} was interrupted before completion.`;
   return run.result?.trim()
-    ? `${run.result.trim()}\n\n[Subagent failed: ${run.error ?? "Unknown error"}]`
+    ? `Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}\n\n${SUBAGENT_FAILURE_OUTPUT_HEADING}\n${run.result.trim()}`
     : `Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`;
 }
 

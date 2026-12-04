@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { promisify } from "util";
 import { TEXT_PREVIEW_MAX_BYTES } from "./file-types";
-import { projectGitEnvironment } from "./host-environment";
+import { readOnlyGitEnvironment } from "./git-environment";
 import type {
   GitFileDiffResponse,
   GitFileStatus,
@@ -20,11 +20,13 @@ const GIT_TIMEOUT_MS = 10_000;
 const GIT_STATUS_MAX_BUFFER = 8 * 1024 * 1024;
 
 async function git(cwd: string, args: string[], { signal, maxBuffer = GIT_STATUS_MAX_BUFFER }: { signal?: AbortSignal; maxBuffer?: number } = {}): Promise<string> {
-  const pending = execFileAsync("git", ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-C", cwd, ...args], {
+  signal?.throwIfAborted();
+  // git diff HEAD can refresh the index even with optional locks disabled.
+  const pending = execFileAsync("git", ["--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "-C", cwd, ...args], {
     timeout: GIT_TIMEOUT_MS,
     maxBuffer,
     signal,
-    env: projectGitEnvironment(),
+    env: readOnlyGitEnvironment(),
   });
   // execFile can reject on abort before the process has actually exited.
   const closed = new Promise<void>((resolve) => pending.child.once("close", () => resolve()));
@@ -244,6 +246,7 @@ export async function getGitStatus(cwd: string, signal?: AbortSignal, { lines = 
 
 async function scanGitStatus(cwd: string, signal: AbortSignal, lines: boolean): Promise<GitStatusResponse> {
   const repositoryRoot = await findRepositoryRoot(cwd, signal);
+  signal.throwIfAborted();
   if (!repositoryRoot) {
     return {
       isGitRepository: false,
@@ -364,6 +367,24 @@ function createAddedFilePatch(gitPath: string, content: string): string {
   ].join("\n");
 }
 
+async function readStagedRenameSource(repositoryRoot: string, relativePath: string): Promise<string | undefined> {
+  try {
+    // Leave both paths in scope for rename detection, without scanning the worktree.
+    const output = await git(repositoryRoot, ["diff", "--cached", "--no-ext-diff", "-M", "--name-status", "-z", "HEAD", "--"]);
+    const fields = output.split("\0");
+    for (let i = 0; i < fields.length - 1;) {
+      const status = fields[i++][0];
+      const source = fields[i++];
+      if (status === "R" || status === "C") {
+        const destination = fields[i++];
+        if (status === "R" && destination === relativePath) return source;
+      }
+    }
+  } catch {
+    // No HEAD yet, or git failed: keep the path-scoped status.
+  }
+}
+
 async function createTrackedFilePatch(
   repositoryRoot: string,
   relativePath: string,
@@ -406,17 +427,16 @@ export async function getGitFileDiff(cwd: string, filePath: string): Promise<Git
   const { existingDir, realPath } = realSpelledPath(filePath);
   const repositoryRoot = await findRepositoryRoot(existingDir) ?? await findRepositoryRoot(cwd);
   const relativePath = repositoryRoot ? toRepoRelativePath(cwd, repositoryRoot, realPath) : null;
-  if (!repositoryRoot || relativePath === null) return { supported: false };
+  if (!repositoryRoot || !relativePath) return { supported: false };
 
   const resolvedFilePath = path.resolve(filePath);
   const entries = await readStatusEntries(repositoryRoot, relativePath);
   let entry = entries.find((candidate) => candidate.path === relativePath);
   if (!entry) return { supported: false };
 
-  if (classifyGitStatus(entry).status === "added") {
-    const fullEntry = (await readStatusEntries(repositoryRoot))
-      .find((candidate) => candidate.path === relativePath && candidate.originalPath);
-    if (fullEntry) entry = fullEntry;
+  if (entry.indexStatus === "A" && classifyGitStatus(entry).status !== "conflict") {
+    const originalPath = await readStagedRenameSource(repositoryRoot, relativePath);
+    if (originalPath) entry = { ...entry, indexStatus: "R", originalPath };
   }
 
   const { status } = classifyGitStatus(entry);

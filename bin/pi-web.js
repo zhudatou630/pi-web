@@ -18,7 +18,7 @@ const fs = require("fs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { getHelpText, parseLaunchOptions } = require("./pi-web-options");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { wireChildProcessLifecycle } = require("./process-lifecycle");
+const { ignoreClosedOutput, wireChildProcessLifecycle } = require("./process-lifecycle");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { getGlobalNpmCli } = require("./app-update");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -122,6 +122,7 @@ function installUpdate(version = "latest", registry) {
 }
 
 function startServer(shouldOpenBrowser) {
+  ignoreClosedOutput();
   let updating = false;
   let updateVersion;
   let stopTimer;
@@ -139,6 +140,7 @@ function startServer(shouldOpenBrowser) {
     stdio: ["inherit", "pipe", "inherit", "ipc"],
     env: {
       ...process.env,
+      PI_WEB_LAUNCHER_IPC: "1",
       PI_WEB_HOSTNAME: hostname,
       PI_WEB_CAN_UPDATE: npmCli ? "1" : "0",
       ...(npmUpdate?.reason ? { PI_WEB_UPDATE_BLOCKED: npmUpdate.reason } : {}),
