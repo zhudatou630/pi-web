@@ -60,20 +60,26 @@ export class AsyncQueue<T> {
     return this.items.splice(0);
   }
 
+  /** Wake a waiting consumer with TIMEOUT (used by a shared abort listener). */
+  wake(): void {
+    this.waiter?.(TIMEOUT);
+  }
+
   next(timeoutMs?: number, signal?: AbortSignal): Promise<T | typeof TIMEOUT> {
     if (this.items.length) return Promise.resolve(this.items.shift()!);
+    if (signal?.aborted) return Promise.resolve(TIMEOUT);
     return new Promise((resolve) => {
       let timer: NodeJS.Timeout | undefined;
       const finish = (v: T | typeof TIMEOUT) => {
         if (timer) clearTimeout(timer);
-        signal?.removeEventListener("abort", onAbort);
-        this.waiter = undefined;
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+        if (this.waiter === finish) this.waiter = undefined;
         resolve(v);
       };
-      const onAbort = () => finish(TIMEOUT);
+      const onAbort = signal ? () => finish(TIMEOUT) : undefined;
       this.waiter = finish;
       if (timeoutMs !== undefined) timer = setTimeout(() => finish(TIMEOUT), timeoutMs);
-      signal?.addEventListener("abort", onAbort, { once: true });
+      if (onAbort) signal!.addEventListener("abort", onAbort, { once: true });
     });
   }
 }

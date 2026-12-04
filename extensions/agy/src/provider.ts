@@ -333,11 +333,13 @@ function failWith(rt: Runtime, file: BindingFile, b: Binding, writer: Writer, re
 
 async function pump(rt: Runtime, s: AcpSession, turn: Turn, writer: Writer, file: BindingFile, b: Binding, options: SimpleStreamOptions, model: Model<any>): Promise<void> {
   const signal = options.signal;
+  const onAbort = signal ? () => turn.queue.wake() : undefined;
+  if (onAbort) signal!.addEventListener("abort", onAbort, { once: true });
   turn.pumping = true;
   try {
     for (;;) {
       if (signal?.aborted) return await drainAborted(rt, s, turn, writer, file, b);
-      const item = await turn.queue.next(undefined, signal);
+      const item = await turn.queue.next();
       if (item === TIMEOUT) continue; // abort wake-up; handled at loop top
       // an immediate steer interrupted this reply: pi inserts the steer message next
       if (item.kind === "yield") return finish(rt, file, b, writer, "stop");
@@ -375,10 +377,11 @@ async function pump(rt: Runtime, s: AcpSession, turn: Turn, writer: Writer, file
       // Collect parallel tools without letting later arrivals extend the batch.
       const deadline = performance.now() + BATCH_MAX_MS;
       for (;;) {
+        if (signal?.aborted) break;
         const remaining = deadline - performance.now();
         if (remaining <= 0) break;
         const wait = Math.min(BATCH_IDLE_MS, Math.ceil(remaining));
-        const next = await turn.queue.next(wait, signal);
+        const next = await turn.queue.next(wait);
         if (next === TIMEOUT) break;
         if (next.kind === "yield") continue; // the steer lands at this tool boundary anyway
         if (next.kind === "update" && (next.update.sessionUpdate === "tool_call" || next.update.sessionUpdate === "tool_call_update")) {
@@ -392,6 +395,7 @@ async function pump(rt: Runtime, s: AcpSession, turn: Turn, writer: Writer, file
       return finish(rt, file, b, writer, "toolUse");
     }
   } finally {
+    if (onAbort) signal!.removeEventListener("abort", onAbort);
     turn.pumping = false;
   }
 }

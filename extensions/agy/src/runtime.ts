@@ -10,7 +10,7 @@ import { isFinished, isTerminal, mergeToolUpdate, type ToolState } from "./mirro
 import { SubagentHost } from "./subagents.ts";
 import { holdsTurn, runsForever, TIMING, type Timing, Turn } from "./turn.ts";
 
-export const VERSION = "0.6.3";
+export const VERSION = "0.6.4";
 // Google's backend answers this mid-turn now and then (other agy clients report it, mostly on gemini-4-neon).
 const TRANSIENT = /^NOT_FOUND \(code 404\): Requested entity was not found\.$/;
 const TRANSIENT_CONTINUE = "Continue from where you stopped.";
@@ -90,6 +90,7 @@ export class AcpSession {
   readonly proc: AcpProcess;
   readonly init: any;
   idleTimer?: NodeJS.Timeout;
+  idleAt?: number;
   lastActivity = performance.now();
   /** Unlike the UI owner, survives navigation to another branch. */
   cleanupOwner?: SessionOwner;
@@ -389,7 +390,11 @@ export class Runtime {
     const live = this.sessions.get(id);
     if (live && !live.broken && live.proc.alive && live.cwd === cwd) {
       if (owner) live.cleanupOwner = owner;
-      this.armIdle(live);
+      // Grant an unpinned session a fresh idle interval while the caller prepares the prompt,
+      // without extending a background pin merely because the session was looked up.
+      const now = performance.now();
+      if (live.pinRemaining(this.timing.maxIdlePin) === undefined) live.lastActivity = now;
+      this.armIdle(live, now);
       return live;
     }
     const resume = (async () => {
@@ -461,6 +466,8 @@ export class Runtime {
     this.sessions.delete(id);
     s.owner = undefined;
     clearTimeout(s.idleTimer);
+    s.idleTimer = undefined;
+    s.idleAt = undefined;
     const close = (async () => {
       try {
         this.cancel(s);
@@ -720,7 +727,7 @@ export class Runtime {
       turn = this.startWake(s);
     }
     if (turn) {
-      turn.lastActivity = performance.now();
+      turn.lastActivity = s.lastActivity;
       if (u.sessionUpdate === "usage_update") turn.note("usage");
       else if (speaks) turn.note("speaks");
     }
@@ -823,6 +830,8 @@ export class Runtime {
     for (const s of this.sessions.values()) {
       if (s.proc !== proc) continue;
       clearTimeout(s.idleTimer);
+      s.idleTimer = undefined;
+      s.idleAt = undefined;
       this.sessions.delete(s.id);
       s.owner = undefined;
       s.settleTools((t) => { t.aborted = "agy process exited"; }, isFinished);
@@ -888,19 +897,40 @@ export class Runtime {
   // -- lifecycle -------------------------------------------------------------
 
   private activity(s: AcpSession): void {
-    s.lastActivity = performance.now();
-    this.armIdle(s);
+    const now = performance.now();
+    s.lastActivity = now;
+    this.armIdle(s, now);
   }
 
-  private armIdle(s: AcpSession): void {
-    if (this.sessions.get(s.id) !== s) return;
+  private scheduleIdle(s: AcpSession, delay: number, now: number): void {
     clearTimeout(s.idleTimer);
+    const wait = Math.max(0, delay);
+    s.idleAt = now + wait;
+    s.idleTimer = setTimeout(() => {
+      s.idleTimer = undefined;
+      s.idleAt = undefined;
+      if (this.sessions.get(s.id) !== s) return;
+      const fireNow = performance.now();
+      if (s.busy) return this.armIdle(s, fireNow);
+      const pin = s.pinRemaining(this.timing.maxIdlePin);
+      if (pin !== undefined) {
+        if (pin > 0) return this.scheduleIdle(s, Math.min(this.timing.idleShutdown, pin), fireNow);
+        void this.closeSession(s.id, s);
+        return;
+      }
+      const remaining = s.lastActivity + this.timing.idleShutdown - fireNow;
+      if (remaining > 0) return this.scheduleIdle(s, remaining, fireNow);
+      void this.closeSession(s.id, s);
+    }, wait).unref();
+  }
+
+  private armIdle(s: AcpSession, now = performance.now()): void {
+    if (this.sessions.get(s.id) !== s) return;
     const idle = this.timing.idleShutdown;
     const delay = s.busy ? idle : Math.min(idle, s.pinRemaining(this.timing.maxIdlePin) ?? idle);
-    s.idleTimer = setTimeout(() => {
-      if (s.busy || (s.pinRemaining(this.timing.maxIdlePin) ?? 0) > 0) return this.armIdle(s);
-      void this.closeSession(s.id, s);
-    }, delay).unref();
+    const targetAt = now + Math.max(0, delay);
+    if (s.idleTimer && s.idleAt !== undefined && s.idleAt <= targetAt) return;
+    this.scheduleIdle(s, delay, now);
   }
 
   async shutdown(): Promise<void> {

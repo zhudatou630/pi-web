@@ -55,8 +55,14 @@ function oneLine(s: string, n: number): string {
   return t.length > n ? t.slice(0, n) + "…" : t;
 }
 
-function resultsById(messages: any[]): Map<string, any> {
-  return new Map(messages.filter((m) => m.role === "toolResult").map((m) => [m.toolCallId, m]));
+function resultsById(...lists: any[][]): Map<string, any> {
+  const map = new Map<string, any>();
+  for (const list of lists) {
+    for (const m of list) {
+      if (m.role === "toolResult") map.set(m.toolCallId, m);
+    }
+  }
+  return map;
 }
 
 function toolCalls(m: any): any[] {
@@ -122,14 +128,31 @@ export function inputsToBlocks(inputs: any[], opts: { images: boolean; delivered
   return mergeText(blocks);
 }
 
+const EMPTY_NOTES = new Map<any, string | undefined>();
+
 /**
  * Notes for other models' turns within the budget, newest first: answer text and results of calls made
  * before these inputs (a fresh session cut mid tool loop) first, then tool lines. Dropped ones map to undefined.
  */
 function foreignNotes(inputs: any[], history: any[]): Map<any, string | undefined> {
+  const newest: any[] = [];
+  for (let i = inputs.length - 1; i >= 0; i--) {
+    if (inputs[i].role !== "user") newest.push(inputs[i]);
+  }
+  if (newest.length === 0) return EMPTY_NOTES;
   const results = resultsById(inputs);
-  const calls = new Map([...history, ...inputs].flatMap((m) => toolCalls(m).map((c) => [c.id, c] as const)));
-  const inCalls = new Set(inputs.flatMap((m) => toolCalls(m).map((c) => c.id)));
+  const inCalls = new Set<string>();
+  for (const m of inputs) {
+    for (const c of toolCalls(m)) inCalls.add(c.id);
+  }
+  let calls: Map<string, any> | undefined;
+  const getCalls = () => {
+    if (calls) return calls;
+    calls = new Map<string, any>();
+    for (const m of history) for (const c of toolCalls(m)) calls.set(c.id, c);
+    for (const m of inputs) for (const c of toolCalls(m)) calls.set(c.id, c);
+    return calls;
+  };
   const header = (m: any) => `[answered in between by ${m.provider}/${m.model}]`;
   const kept = new Map<any, string[]>();
   const out = new Map<any, string | undefined>();
@@ -140,13 +163,12 @@ function foreignNotes(inputs: any[], history: any[]): Map<any, string | undefine
     kept.set(m, [...(kept.get(m) ?? []), s]);
     return true;
   };
-  const newest = inputs.filter((m) => m.role !== "user").reverse();
   for (const m of newest) {
     if (m.role === "assistant") {
       const text = answerText(m);
       if (text && !fit(m, `${header(m)}\n${headTail(text, NOTE_MAX)}`)) out.set(m, undefined);
     } else if (m.role === "toolResult" && !inCalls.has(m.toolCallId)) {
-      const call = calls.get(m.toolCallId) ?? { name: m.toolName };
+      const call = getCalls().get(m.toolCallId) ?? { name: m.toolName };
       const note = `[result of ${callName(call)}${m.isError ? " (error)" : ""}]\n${headTail(userText(m), RESULT_SNIPPET)}`;
       if (!fit(m, note)) out.set(m, undefined);
     }
@@ -200,9 +222,9 @@ function mergeText(blocks: AcpBlock[]): AcpBlock[] {
 type Item = { text: string; kind: "user" | "answer" | "tool" };
 
 function transcriptItems(history: any[], later: any[], perMessage: number): Item[] {
-  const results = resultsById([...history, ...later]);
+  const results = resultsById(history, later);
   const items: Item[] = [];
-  let plan: Item | undefined;
+  let planIndex = -1;
   for (const m of history) {
     if (m.role === "user") {
       const text = userText(m);
@@ -217,9 +239,8 @@ function transcriptItems(history: any[], later: any[], perMessage: number): Item
         const r = results.get(c.id);
         const md = (Array.isArray(c.arguments?.entries) ? planMarkdown(c.arguments.entries) : r && !r.isError ? userText(r) : "").trim();
         if (!md) continue;
-        if (plan) items.splice(items.indexOf(plan), 1);
-        plan = { kind: "answer", text: `[plan]\n${headTail(md, perMessage)}` };
-        items.push(plan);
+        if (planIndex >= 0) items.splice(planIndex, 1);
+        planIndex = items.push({ kind: "answer", text: `[plan]\n${headTail(md, perMessage)}` }) - 1;
       }
     }
   }

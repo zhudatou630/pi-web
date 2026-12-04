@@ -15,29 +15,44 @@ export interface Spend {
 const WINDOW_MS: Record<string, number> = { weekly: 7 * 86_400_000, "5h": 5 * 3_600_000 };
 const BAR = 12;
 const MARK = '"provider":"antigravity"';
+const BILLED_MARK = '"billed"';
+const READ_CONCURRENCY = 4;
 
 /** Billed totals of agy replies in session files touched since `since`. */
 export async function readSpend(sessionsDir: string, since: number): Promise<Spend[]> {
-  const out: Spend[] = [];
-  const walk = async (dir: string): Promise<void> => {
+  const files: string[] = [];
+  const collect = async (dir: string): Promise<void> => {
     let entries;
     try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
       const p = path.join(dir, e.name);
-      if (e.isDirectory()) { await walk(p); continue; }
-      if (!e.name.endsWith(".jsonl")) continue;
+      if (e.isDirectory()) await collect(p);
+      else if (e.name.endsWith(".jsonl")) files.push(p);
+    }
+  };
+  await collect(sessionsDir);
+  if (!files.length) return [];
+
+  const out: Spend[] = [];
+  let cursor = 0;
+  const worker = async (): Promise<void> => {
+    while (cursor < files.length) {
+      const p = files[cursor++];
       try {
         if ((await fs.stat(p)).mtimeMs < since) continue;
         const text = await fs.readFile(p, "utf8");
+        let at = text.indexOf(BILLED_MARK);
+        if (at < 0) continue;
         // a fork, side chat or subagent copies earlier replies into its file: count only its own, made after its header
-        const from = Math.max(since, Date.parse(JSON.parse(text.slice(0, text.indexOf("\n"))).timestamp) || Infinity);
-        // jump between agy replies instead of splitting the whole file
-        for (let at = text.indexOf(MARK); at >= 0; at = text.indexOf(MARK, at + 1)) {
+        const nl = text.indexOf("\n");
+        const from = Math.max(since, Date.parse(JSON.parse(nl < 0 ? text : text.slice(0, nl)).timestamp) || Infinity);
+        // jump by "billed" first: intermediate toolUse replies name antigravity without billed totals
+        for (; at >= 0; at = text.indexOf(BILLED_MARK, at + 1)) {
           const start = text.lastIndexOf("\n", at) + 1;
           const end = text.indexOf("\n", at);
           const line = text.slice(start, end < 0 ? undefined : end);
-          at = end < 0 ? text.length : end; // one line, however often it names agy
-          if (!line.includes('"billed"')) continue;
+          at = end < 0 ? text.length : end; // one line, however often it mentions billed
+          if (!line.includes(MARK)) continue;
           let m;
           try { m = JSON.parse(line).message; } catch { continue; } // a line still being written
           const b = m?.usage?.billed;
@@ -52,7 +67,7 @@ export async function readSpend(sessionsDir: string, since: number): Promise<Spe
       } catch {} // a file being written or removed: skip it
     }
   };
-  await walk(sessionsDir);
+  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, files.length) }, worker));
   return out;
 }
 
