@@ -1,18 +1,22 @@
 export interface NoticeTextPart {
-  kind: "text" | "art";
+  kind: "text" | "art" | "mono";
   text: string;
 }
 
 // Block elements (█ ▀ ▄ ▌ ░ …): what terminal QR codes and bars are drawn with.
 const BLOCK_ELEMENT_RE = /[▀-▟]/;
+// A line made only of block characters and spaces (e.g. qrcode-terminal rows that must touch vertically).
+const PURE_BLOCK_LINE_RE = /^[\s▀-▟]*[▀-▟][\s▀-▟]*$/;
 
 /**
- * Splits an extension notice into prose and the runs of lines drawn with block
- * characters, such as a `qrcode-terminal` QR code sent through `ctx.ui.notify()`
- * (#755). Those only line up on a terminal grid: every space kept, one monospace
- * font for spaces and blocks alike, no gap between rows. The toast's prose styling
- * collapses runs of spaces and spaces its lines apart. Joining the parts' text
- * gives back the message; the line breaks around a run stay in the prose.
+ * Splits an extension notice into:
+ * - `art`: pure block-character lines (such as `qrcode-terminal` QR codes, #755), rendered on a
+ *   tight monospace grid (`line-height: 1`) so rows touch vertically.
+ * - `mono`: contiguous non-blank paragraphs containing text+bar lines (such as `/agy usage`),
+ *   rendered in one monospace font with spaces preserved and normal line spacing so labels,
+ *   bars, and adjacent detail lines stay aligned in the same face.
+ * - `text`: ordinary prose rendered in the toast's UI font.
+ * Joining every part's `text` reproduces the original message verbatim.
  */
 export function splitNoticeText(message: string): NoticeTextPart[] {
   const parts: NoticeTextPart[] = [];
@@ -23,12 +27,30 @@ export function splitNoticeText(message: string): NoticeTextPart[] {
     else parts.push({ kind, text });
   };
 
-  let previousIsArt = false;
-  message.split("\n").forEach((line, index) => {
-    const isArt = BLOCK_ELEMENT_RE.test(line);
-    if (index > 0) push(isArt && previousIsArt ? "art" : "text", "\n");
-    push(isArt ? "art" : "text", line);
-    previousIsArt = isArt;
+  const lines = message.split("\n");
+  const kinds: NoticeTextPart["kind"][] = new Array(lines.length).fill("text");
+  for (let i = 0; i < lines.length; ) {
+    if (!lines[i].trim()) {
+      i++;
+      continue;
+    }
+    let j = i;
+    let hasMixedBlock = false;
+    while (j < lines.length && lines[j].trim()) {
+      if (BLOCK_ELEMENT_RE.test(lines[j]) && !PURE_BLOCK_LINE_RE.test(lines[j])) hasMixedBlock = true;
+      j++;
+    }
+    for (let k = i; k < j; k++) {
+      if (PURE_BLOCK_LINE_RE.test(lines[k])) kinds[k] = "art";
+      else if (hasMixedBlock) kinds[k] = "mono";
+    }
+    i = j;
+  }
+
+  lines.forEach((line, index) => {
+    const kind = kinds[index];
+    if (index > 0) push(kind !== "text" && kinds[index - 1] === kind ? kind : "text", "\n");
+    push(kind, line);
   });
   return parts;
 }

@@ -3010,15 +3010,19 @@ function NoticeText({ text }: { text: string }) {
     const host = new URL(part.text).host;
     return <a key={index} href={part.text} target="_blank" rel="noopener noreferrer" title={part.text} className="notice-link">{t("chat.noticeOpenLink", { host })}</a>;
   });
-  return splitNoticeText(text).map((part, partIndex) => part.kind === "art" ? (
-    // A terminal QR code or bar (#755): every space kept, rows touching, one monospace face for spaces and blocks.
+  return splitNoticeText(text).map((part, partIndex) => part.kind === "text" ? (
+    <Fragment key={partIndex}>{withLinks(part.text)}</Fragment>
+  ) : (
+    // A terminal QR code (`art`: rows touching, #755) or aligned bar/table block (`mono`: normal line spacing).
     <span
       key={partIndex}
-      style={{ display: "inline-block", verticalAlign: "top", margin: "4px 0", maxWidth: "100%", overflowX: "auto", whiteSpace: "pre", fontFamily: "var(--font-mono)", lineHeight: 1, color: "var(--text)" }}
+      style={part.kind === "art"
+        ? { display: "inline-block", verticalAlign: "top", margin: "4px 0", maxWidth: "100%", overflowX: "auto", whiteSpace: "pre", fontFamily: "var(--font-mono)", lineHeight: 1, color: "var(--text)" }
+        : { display: "inline-block", verticalAlign: "top", maxWidth: "100%", overflowX: "auto", whiteSpace: "pre", fontFamily: "var(--font-mono)", color: "var(--text)" }}
     >
       {withLinks(part.text)}
     </span>
-  ) : <Fragment key={partIndex}>{withLinks(part.text)}</Fragment>);
+  ));
 }
 
 // ponytail: matches pi's English "Run /mcp to fix." text; a structured MCP status event would replace this.
