@@ -5,7 +5,7 @@ import { type Binding, type BindingFile, matchBinding, newInputs, newResponseId,
 import { mirrorCall, planMarkdown } from "./mirror.ts";
 import { historyTranscript, inputsToBlocks, promptHash, REPLAY_MAX_CHARS, type AcpBlock } from "./replay.ts";
 import { type AcpSession, addUsage, type Runtime, type SessionOwner } from "./runtime.ts";
-import { TIMEOUT, type Turn } from "./turn.ts";
+import { TIMEOUT, type Turn, type TurnItem } from "./turn.ts";
 
 const BATCH_IDLE_MS = 25;
 const BATCH_MAX_MS = 150;
@@ -22,7 +22,7 @@ export interface Instance extends SessionOwner {
   runtime: Runtime;
   /** No write-capable pi tool is active (pi-web's read-only preset, explore subagents). */
   readOnly(): boolean;
-  /** Remember which ACP session serves this pi session (for steer and questions). */
+  /** Remember which ACP session serves this pi session (for mirrors, questions, and /agy). */
   attach(session: AcpSession | undefined, file: BindingFile | undefined, binding: Binding | undefined): void;
   session(): AcpSession | undefined;
 }
@@ -231,12 +231,14 @@ async function run(registered: Instance, model: Model<any>, messages: any[], opt
     writer = new Writer(stream, model, newResponseId(session.id));
 
     let turn = session.activeTurn;
-    const blocks = inputsToBlocks(inputs, { images: session.supportsImages, delivered: turn?.delivered, history });
+    const blocks = inputsToBlocks(inputs, { images: session.supportsImages, history });
+    const carried: TurnItem[] = [];
     while (turn?.ended && !turn.failed && blocks.length) {
-      // agy finished cleanly while pi was busy and new input arrived: show what is left, then start fresh.
+      // agy finished cleanly while pi was busy and new input arrived: preserve unread updates ahead
+      // of the fresh prompt so late text, plans, and tool cards are still pumped normally.
       // shortcut: an unread failed turn still wins over concurrent fresh input rather than auto-deferring with noAnchor;
       // the user sees the error and can resend if needed.
-      for (const item of turn.queue.drain()) if (item.kind === "update") appendChunk(writer, item.update);
+      for (const item of turn.queue.drain()) if (item.kind === "update") carried.push(item);
       turn.closed = true;
       turn = session.activeTurn;
     }
@@ -258,9 +260,14 @@ async function run(registered: Instance, model: Model<any>, messages: any[], opt
       turn.promptKey = key;
     } else if (blocks.length && !turn.ended) {
       // pi delivered input at a tool boundary while agy is still working: native steer
+      const key = promptHash("", blocks, b!.failedKey);
       const payload = await applyPayloadHook(options, { sessionId: session.id, prompt: blocks }, model);
-      if (!signal?.aborted) turn = await rt.prompt(session, payload.prompt);
+      if (!signal?.aborted) {
+        turn = await rt.prompt(session, payload.prompt);
+        turn.promptKey = key;
+      }
     }
+    for (let i = carried.length - 1; i >= 0; i--) turn.queue.unshift(carried[i]);
     await pump(rt, session, turn, writer, file, b!, options, model);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -335,14 +342,11 @@ async function pump(rt: Runtime, s: AcpSession, turn: Turn, writer: Writer, file
   const signal = options.signal;
   const onAbort = signal ? () => turn.queue.wake() : undefined;
   if (onAbort) signal!.addEventListener("abort", onAbort, { once: true });
-  turn.pumping = true;
   try {
     for (;;) {
       if (signal?.aborted) return await drainAborted(rt, s, turn, writer, file, b);
       const item = await turn.queue.next();
       if (item === TIMEOUT) continue; // abort wake-up; handled at loop top
-      // an immediate steer interrupted this reply: pi inserts the steer message next
-      if (item.kind === "yield") return finish(rt, file, b, writer, "stop");
       if (item.kind === "end") {
         turn.closed = true;
         const usage: Usage = {
@@ -383,7 +387,6 @@ async function pump(rt: Runtime, s: AcpSession, turn: Turn, writer: Writer, file
         const wait = Math.min(BATCH_IDLE_MS, Math.ceil(remaining));
         const next = await turn.queue.next(wait);
         if (next === TIMEOUT) break;
-        if (next.kind === "yield") continue; // the steer lands at this tool boundary anyway
         if (next.kind === "update" && (next.update.sessionUpdate === "tool_call" || next.update.sessionUpdate === "tool_call_update")) {
           emitMirror(s, writer, next.update.toolCallId);
           continue;
@@ -396,7 +399,6 @@ async function pump(rt: Runtime, s: AcpSession, turn: Turn, writer: Writer, file
     }
   } finally {
     if (onAbort) signal!.removeEventListener("abort", onAbort);
-    turn.pumping = false;
   }
 }
 

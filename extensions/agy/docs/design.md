@@ -15,7 +15,7 @@
 | D4 | 发给 agy 的内容 | **只发用户输入和图片**，外加第 4 节列出的几类带标记的说明。不发 pi 的 system prompt，也不用 `systemPrompt.append` | agy 的约束由用户写在 agy 自己的规则文件里：项目级的 `AGENTS.md`/`GEMINI.md`/`.agents/rules/`，全局的在 `~/.gemini/` 下 |
 | D5 | fork、分支不一致或会话丢失时怎么接上 | 新建 ACP 会话，把**有界的历史转录**（6 万字符，带明确标记）放在第一条 prompt 前面。对话优先，工具只留“做了什么、结果如何”的一行摘要 | agy 原生的上下文（之前读过的文件等）不会带过去；读文件、搜索和工具输出的细节靠 agy 自己重读。备选：不 replay，从空白开始 |
 | D6 | 命名 | provider id 定为 **`antigravity`**，模型 id 用 agy 的基础模型 value（如 `antigravity/gemini-4-neon`），思考档位走 pi 的 thinking level。管理命令用较短的 `/agy` | 使用 `enabledModels` 时需要把这些模型加进去 |
-| D7 | steering | 用户在运行中发消息时，**立即**作为新的 `session/prompt` 发给 agy（原生 steer），pi 这边在下一个边界插入这条用户消息 | 实现比“等 turn 结束”复杂一档；如果出问题可以退回到只在工具边界投递 |
+| D7 | steering | 与 pi 其他模型一致：运行中发 steer 时先在 pi 队列排队（可撤回），不打断正在流式输出的回复；在工具边界或本轮结束后由 pi 投递，此时若 ACP turn 仍在进行，则发新的 `session/prompt` 原生接管 | 无工具调用的长回复/内置子代理等待期间 steer 不会中途叫停，需立即中断时按 Stop 后再发 |
 
 ## 1. 架构
 
@@ -25,7 +25,7 @@ pi-web Node 进程（多个 AgentSession）
  │    ├─ provider "antigravity"  streamSimple：pi 上下文 → ACP prompt → pi 事件流
  │    ├─ 镜像工具 agy_*     execute：等待 ACP 工具终态 → 结果 + diff
  │    ├─ 命令 /agy（管理用）
- │    └─ 事件：session_start 等（取 ctx）、input（steer）、context（剔除唤醒消息）、
+ │    └─ 事件：session_start 等（取 ctx）、context（剔除唤醒消息）、
  │           session_before_compact（压缩）、session_shutdown
  └─ globalThis[Symbol.for("pi-agy-acp")]  共享 Runtime（跨扩展实例只有一份）
       ├─ instances    活着的扩展实例，请求按所属的 agent run 找到自己的那个（见 3.1）
@@ -113,7 +113,7 @@ provider 不能假定“注册它的那个实例”就是发请求的会话，�
 
 含图片的 prompt 用 `img:` 前缀的指纹：先对每张图片的 base64 原文取 SHA-256，再用摘要代替图片数据计算整条输入的指纹，不改变发给 agy 的内容。已有的无前缀失败记录仍按原算法比对。
 
-steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 上，不落盘。每个 pi 会话最多保留 5 个 binding，对应 `/tree` 的不同分支。文件写入用 tmp 文件加 rename；超过 60 天的文件在启动时清理。不用 `pi.appendEntry`，理由是：fork 会把 entry 复制到新会话，而 provider 拿不到可写的 session。
+每个 pi 会话最多保留 5 个 binding，对应 `/tree` 的不同分支。文件写入用 tmp 文件加 rename；超过 60 天的文件在启动时清理。不用 `pi.appendEntry`，理由是：fork 会把 entry 复制到新会话，而 provider 拿不到可写的 session。
 
 **锚点匹配（替代整段前缀 hash）。** provider 产出的每条 assistant 消息都设置 `responseId = "agy:<acp8>:<seq>"`。每次请求时：
 
@@ -123,7 +123,6 @@ steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 
    - 跳过本 binding 发起的镜像 toolResult。
    - user 消息转成 ACP 内容块。
    - 其他模型的 assistant 消息转成简短的文字说明，例如“〔中途由 claude-opus 回答：…〕”，正文最多 4000 字符，它的工具调用和结果按下面 replay 的规则合成一行摘要。这样用户中途换成 Claude 回答一轮，再切回 agy 时，agy 也能知道发生了什么。这些说明合计不超过 replay 的 6 万字符上限，优先保留最新的，更早的部分换成一句省略提示。
-   - 已经在 `delivered` 里的用户输入不再重复发送。
 
 这套规则覆盖的情况：
 
@@ -242,13 +241,14 @@ steer 去重用的“已直接发给 agy 的输入”只放在内存里的 turn 
 
 ### 3.6 Steering（运行中继续发消息）
 
-实测 agy 原生支持：同一会话再发一次 prompt，旧 prompt 会立刻 end_turn，生成过程无缝接上。
+遵循 pi 的标准边界投递（与 pi-web 其他模型一致），不在 `input` 钩子里抢发，保证队列可见、按 Stop 可撤回，且不把进行中的文本流硬切两半：
 
-1. 用户在 pi-web 里发送 steer 时，`input` 事件（`streamingBehavior === "steer"`）会带着 ctx 立即触发。如果这个会话正有一个 ACP turn 在跑，**马上**把内容发给 agy（`session/prompt`，图片也一起发），并把内容的 hash 记进 `delivered`。
-2. provider 在当前位置结束这条 assistant 消息（`done(stop)`）。pi 在 turn 边界插入这条 steer 用户消息，然后再次调用 streamSimple。provider 发现这条新输入已经发送过，就**不再发送**，直接接着消费同一个 ACP 会话的事件流。这样 pi 历史里的顺序是正确的：`[assistant 前半段] [你的 steer] [assistant 后半段]`。
-3. 旧 prompt 提前返回的 end_turn 只结束它自己那个 RPC，不算作这一轮结束；这一轮的结束以最新那个 prompt 的结果为准。
-4. 竞态兜底：如果 pi 刚好已经结束了这次 run，随后用 steer 开了一个新 run，streamSimple 的逻辑同样成立（已发送的内容不重发，继续读事件流；已经缓存的事件照常吐出）。
-5. follow-up（排队，不打断）：不做特殊处理，pi 会在这一轮结束后把它当作新输入交给 provider，provider 正常发送。
+1. 用户在运行中发送 `steer` 时，消息先进入 pi 的 steering 队列（纯文本、图片、模板/skill 行为完全一致）。
+2. 当 pi 到达下一个 turn 边界（当前批镜像工具结束，或当前回复结束）时，pi 插入这条用户消息并再次调用 `streamSimple`：
+   - 若同一个 ACP turn 仍在运行（工具边界），provider 直接把这条输入作为新的 `session/prompt` 发给 agy 原生接管；实测旧 prompt 会立刻以 `end_turn` 返回（只结束旧 RPC，计费用量累加进本轮，不结束整轮）。
+   - 若上一轮 ACP turn 已经结束（无工具的纯文本回复刚结束，或工具边界期间 agy 已收尾），provider 正常开启新一轮 `session/prompt`。
+3. 想要在无工具边界的长输出或内置子代理等待期间立刻介入时，按 Stop（发 `session/cancel` 并将队列消息退回输入框）后再发送即可。
+4. follow-up（排队，不打断）：不做特殊处理，pi 会在这一轮结束后把它当作新输入交给 provider，provider 正常发送。
 
 ### 3.7 agy 的 slash 命令（v0.3 改：不注册）
 
@@ -422,7 +422,7 @@ replay 上限（6 万字符）、空闲退出（10 分钟，后台静默保护 4
 
 | 层 | 覆盖 |
 |---|---|
-| 单元 | JSON-RPC 分帧和双向请求；ACP 事件 → pi 事件，包括 index 配对和唯一的终止事件；diff 生成；锚点匹配和 delivered 去重；replay 截断；权限选项映射 |
+| 单元 | JSON-RPC 分帧和双向请求；ACP 事件 → pi 事件，包括 index 配对和唯一的终止事件；diff 生成；锚点匹配；replay 截断；权限选项映射 |
 | 集成（provider + 假 agent） | 文本和思考流；tool → toolUse → 镜像 resolve → 续接；静默 25 ms、总计最多 150 ms 的并行合批；权限的允许、拒绝、超时、无 UI；取消；steer 不重发；进程重启后 resume 并重新设置配置；list 里没有该会话时 replay；未登录提示；崩溃不自动重发；进程组清理后不留孙子进程 |
 | pi SDK 端到端 | 用 `createAgentSessionServices` 在进程内跑真实的 agent loop：验证镜像工具对模型隐藏但可以执行、toolResult 续接、fork 后新建 ACP 会话、压缩后保留 ACP 会话、responseId 能保存到下一轮 |
 | 子代理（`test/subagents.test.ts`） | 假 agy 按真实顺序走 MCP：tool_call、权限、tools/call；假 v2 桥验证四个工具的参数、父会话归属和卡片链接；不允许委派或只有 v1 桥时不挂 MCP |
@@ -487,7 +487,7 @@ pi-web 已经把 `<来源>_bash/read/edit/write` 这类镜像工具显示成对�
 | D3 默认跳过权限审批，保留 ACP 回调 | 见 3.8 | e2e 用假 agy 验证收到请求后的应答，不保证真实 agy 会发送请求 |
 | 恢复：先 list 再 resume，并重新设置配置 | 已实现 | e2e；真实 agy：smoke 测试，以及 pi-web 重启后 agy 仍记得之前用过的工具 |
 | 会话丢失、fork、/tree、压缩 | 已实现 | e2e（tree.test.ts / e2e.test.ts） |
-| steer 即时发送 | 已实现 | e2e：只发送一次且顺序正确；真实 agy smoke |
+| steer 边界投递 | 已实现 | e2e：工具边界投递一次且合并用量、失败不自动重发、纯文本等待队列可撤回；真实 agy smoke |
 | 取消、崩溃不自动重发、未登录提示、`/agy login` | 已实现 | e2e / auth.test.ts；登录输出格式用临时 HOME 实测过 |
 | 图片 | 已实现 | 真实 agy smoke（能认出红色） |
 | slash 命令 | v0.3 改为不注册，直接透传 | e2e：`/goal …` 原样到达 agy |

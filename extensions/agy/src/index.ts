@@ -5,7 +5,7 @@ import path from "node:path";
 import { createProvider } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type BindingFile, inputHash } from "./bindings.ts";
+import { type BindingFile } from "./bindings.ts";
 import { PROVIDER_ID, toPiModels } from "./catalog.ts";
 import { MIRROR_TOOLS, mirrorResult } from "./mirror.ts";
 import { compactAgy, createStreamSimple, type Instance } from "./provider.ts";
@@ -128,30 +128,6 @@ export default function piAgyAcp(pi: ExtensionAPI) {
   pi.on("before_agent_start", capture);
   pi.on("turn_start", capture);
   pi.on("model_select", capture);
-
-  // Immediate steer: send to agy now; pi inserts the message at the next boundary and the
-  // provider recognises it as already delivered.
-  pi.on("input", (event: any, c: any) => {
-    ctx = c;
-    if (event.streamingBehavior !== "steer" || !isOurModel()) return { action: "continue" };
-    const s = session;
-    const turn = s?.activeTurn;
-    const text = String(event.text ?? "").trim();
-    // Only plain text goes out early: templates/skills expand after this hook (or as multi-skill
-    // envelopes before it) and images still need pi's normalisation, so those wait for pi's own
-    // delivery at the next boundary.
-    if (!s || !turn || turn.ended || !text || text.startsWith("/") || text.startsWith("<skill ") || event.images?.length) return { action: "continue" };
-    const hash = inputHash(text);
-    turn.delivered.push(hash);
-    turn.release(); // text before the steer stays before it
-    if (turn.pumping) turn.queue.push({ kind: "yield" });
-    rt.debug.write("steer", { sessionId: s.id });
-    rt.prompt(s, [{ type: "text", text }]).catch(() => {
-      const at = turn.delivered.indexOf(hash);
-      if (at >= 0) turn.delivered.splice(at, 1); // not sent: let pi's delivery send it
-    });
-    return { action: "continue" };
-  });
 
   // The wake message only opens a reply in pi; no model (agy included) should see it.
   pi.on("context", (event: any) => ({

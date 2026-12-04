@@ -95,21 +95,13 @@ function toolLines(m: any, results: Map<string, any>): string[] {
   return toolCalls(m).map((p) => toolLine(p, results.get(p.id))).filter((l): l is string => !!l);
 }
 
-/**
- * Convert new-input messages (after the anchor) to ACP blocks. A user input already sent by an
- * immediate steer is skipped once per entry in `delivered` (the entry is consumed).
- */
-export function inputsToBlocks(inputs: any[], opts: { images: boolean; delivered?: string[]; history?: any[] }): AcpBlock[] {
+/** Convert new-input messages (after the anchor) to ACP blocks. */
+export function inputsToBlocks(inputs: any[], opts: { images: boolean; history?: any[] }): AcpBlock[] {
   const notes = foreignNotes(inputs, opts.history ?? []);
   let omitted = false;
   const blocks: AcpBlock[] = [];
   for (const m of inputs) {
     if (m.role === "user") {
-      const at = opts.delivered?.indexOf(inputHash(userText(m))) ?? -1;
-      if (at >= 0) {
-        opts.delivered!.splice(at, 1);
-        continue;
-      }
       omitted = false;
       for (const p of contentParts(m.content)) {
         if (p.type === "text" && p.text) blocks.push({ type: "text", text: p.text });

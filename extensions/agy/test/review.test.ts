@@ -33,48 +33,81 @@ test("pi's automatic retry does not resend a prompt agy already received", async
   assert.match(assistants(session).at(-1).errorMessage, /not resending automatically/);
 });
 
-test("steer before agy said anything: answer comes after the steer message", async () => {
+test("steer during a streaming tool-less reply keeps the reply intact and lands after it ends", async () => {
   const { session } = await createSession(env);
-  const run = session.prompt("SCRIPT:quiet");
-  await sleep(150);
+  const run = session.prompt("SCRIPT:slow");
+  await until(() => JSON.stringify(session.state.streamingMessage ?? "").includes("chunk0"), 5000);
   await session.prompt("kiwi", { streamingBehavior: "steer" });
+  await sleep(150);
+  assert.equal(promptsWith("kiwi").length, 0, "steer waits in pi's queue instead of interrupting mid-stream");
   await run;
-  await until(() => !session.isStreaming, 5000);
+  await until(() => !session.isStreaming, 8000);
   const conv = session.messages.filter((m: any) => m.role === "user" || m.role === "assistant");
   const iSteer = conv.findIndex((m: any) => m.role === "user" && JSON.stringify(m.content).includes("kiwi"));
-  const answer = conv.findIndex((m: any) => m.role === "assistant" && JSON.stringify(m.content).includes("steer-received:kiwi"));
+  const before = JSON.stringify(conv[iSteer - 1]?.content ?? "");
+  const answer = conv.findIndex((m: any) => m.role === "assistant" && JSON.stringify(m.content).includes("kiwi"));
   assert.ok(iSteer > 0 && answer > iSteer, conv.map((m: any) => m.role + ":" + JSON.stringify(m.content).slice(0, 40)).join(" | "));
+  assert.match(before, /chunk0.*chunk29/, "streaming reply finished intact before the steer landed");
   assert.equal(promptsWith("kiwi").length, 1);
 });
 
-test("steer while a mirror tool is running is sent once and answered after it", async () => {
+test("steer while a mirror tool is running waits for the tool boundary and is sent once", async () => {
   const { session } = await createSession(env);
-  const run = session.prompt("SCRIPT:longtool");
+  const run = session.prompt("SCRIPT:toolsteer");
   await until(() => session.messages.some((m: any) => m.role === "assistant" && m.content.some((c: any) => c.type === "toolCall")), 5000);
   await session.prompt("mango", { streamingBehavior: "steer" });
+  assert.equal(promptsWith("mango").length, 0, "not sent while the mirror tool is still running");
   await run;
   await until(() => !session.isStreaming, 8000);
   assert.equal(promptsWith("mango").length, 1);
   assert.match(lastText(session), /steer-received:mango/);
 });
 
-test("expanded multi-skill steer waits for pi delivery so queue recall stays intact", async () => {
+test("a failed tool-boundary steer is not resent automatically on retry", async () => {
+  const { session } = await createSession(env, { settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 10 } } });
+  const run = session.prompt("SCRIPT:toolsteer429");
+  await until(() => session.messages.some((m: any) => m.role === "assistant" && m.content.some((c: any) => c.type === "toolCall")), 5000);
+  await session.prompt("retry-once-steer", { streamingBehavior: "steer" });
+  await run;
+  await until(() => !session.isStreaming, 8000);
+  assert.equal(promptsWith("retry-once-steer").length, 1, "steered prompt must not be auto-resent after a retryable error");
+  assert.match(assistants(session).at(-1).errorMessage, /not resending automatically/);
+});
+
+test("draining an ended turn ahead of a queued steer preserves late mirror tool calls", async () => {
+  const { session } = await createSession(env);
+  const run = session.prompt("SCRIPT:twofasttools");
+  await until(() => session.messages.some((m: any) => m.role === "assistant" && m.content.some((c: any) => c.type === "toolCall")), 5000);
+  await session.prompt("after-fast-tools", { streamingBehavior: "steer" });
+  await run;
+  await until(() => !session.isStreaming, 8000);
+  const callIds = assistants(session).flatMap((m: any) => m.content.filter((c: any) => c.type === "toolCall").map((c: any) => c.id));
+  assert.ok(callIds.includes("tf1") && callIds.includes("tf2"), `expected both mirror tools, got: ${callIds.join(",")}`);
+  assert.equal(promptsWith("after-fast-tools").length, 1);
+  assert.match(lastText(session), /after-fast-tools/);
+});
+
+test("queued steers (plain text and multi-skill) wait for pi delivery so queue recall stays intact", async () => {
   const { session } = await createSession(env);
   const run = session.prompt("SCRIPT:longtool");
   await until(() => session.messages.some((m: any) => m.role === "assistant" && m.content.some((c: any) => c.type === "toolCall")), 5000);
+  const plainSteer = "queued-plain-steer";
   const multiSkillSteer = [
     '<skill name="a" location="/skills/a/SKILL.md">\nReferences are relative to /skills/a.\n\nSkill A.\n</skill>',
     '<skill name="b" location="/skills/b/SKILL.md">\nReferences are relative to /skills/b.\n\nSkill B.\n</skill>',
     "queued-multi-skill",
   ].join("\n\n");
+  await session.prompt(plainSteer, { streamingBehavior: "steer" });
   await session.prompt(multiSkillSteer, { streamingBehavior: "steer" });
   await sleep(100);
-  // Not sent immediately by the input hook, so recalling the queue drops it before agy ever sees it.
+  // Neither is sent early, so recalling the queue drops both before agy ever sees them.
+  assert.equal(promptsWith(plainSteer).length, 0);
   assert.equal(promptsWith("queued-multi-skill").length, 0);
   const cleared = session.clearQueue();
-  assert.deepEqual(cleared.steering, [multiSkillSteer]);
+  assert.deepEqual(cleared.steering, [plainSteer, multiSkillSteer]);
   await run;
   await until(() => !session.isStreaming, 8000);
+  assert.equal(promptsWith(plainSteer).length, 0);
   assert.equal(promptsWith("queued-multi-skill").length, 0);
 });
 

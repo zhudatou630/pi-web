@@ -377,7 +377,7 @@ test("anchor matching: continue, branch divergence, discardable errors", () => {
   assert.deepEqual(newInputs(withTools, 3).map((x) => x.role), ["assistant", "user"]);
 });
 
-test("new input blocks: foreign turns become notes, delivered steers are skipped once each", () => {
+test("new input blocks: foreign turns become notes, unsupported images become placeholders", () => {
   const blocks = inputsToBlocks([
     { role: "assistant", provider: "claude", model: "opus", content: [{ type: "text", text: "claude answer" }] },
     { role: "user", content: [{ type: "text", text: "look" }, { type: "image", mimeType: "image/png", data: "aGk=" }] },
@@ -387,11 +387,6 @@ test("new input blocks: foreign turns become notes, delivered steers are skipped
   assert.deepEqual(blocks[1], { type: "image", mimeType: "image/png", data: "aGk=" });
   const noImg = inputsToBlocks([{ role: "user", content: [{ type: "image", mimeType: "image/bmp", data: "aGk=" }] }], { images: true });
   assert.match((noImg[0] as any).text, /unsupported format/);
-  // two identical steers, one already sent: the second still goes out
-  const delivered = [inputHash("same")];
-  const sent = inputsToBlocks([{ role: "user", content: "same" }, { role: "user", content: "same" }], { images: true, delivered });
-  assert.deepEqual(sent, [{ type: "text", text: "same" }]);
-  assert.deepEqual(delivered, []);
 });
 
 test("notes on other models' turns share the replay budget, newest kept", () => {

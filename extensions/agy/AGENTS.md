@@ -35,7 +35,7 @@
 
 ## 代码地图
 
-- `src/index.ts`：注册 provider、镜像工具、`/agy` 命令；`input` 钩子负责立即 steer。
+- `src/index.ts`：注册 provider、镜像工具、`/agy` 命令和会话生命周期钩子。
 - `src/provider.ts`：streamSimple。负责锚点匹配后的续接、新开或 replay，并把事件泵成 pi 事件。
 - `src/runtime.ts`：共享注册表、每会话进程、收发和权限应答、模型目录探测、空闲退出。
 - `src/turn.ts`：一个 turn 的事件队列和阶段，agy 自己的工作何时算结束的判定。

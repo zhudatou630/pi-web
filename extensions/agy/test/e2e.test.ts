@@ -120,11 +120,13 @@ test("abort sends session/cancel; the next prompt works", async () => {
   assert.match(lastText(session), /after abort$/);
 });
 
-test("steer mid-turn is sent to agy immediately, exactly once, and lands in order", async () => {
+test("steer waits for the tool boundary, is sent once, and merges superseded usage", async () => {
   const { session } = await createSession(env);
-  const run = session.prompt("SCRIPT:slow");
-  await sleep(350);
+  const run = session.prompt("SCRIPT:toolsteer");
+  await until(() => session.messages.some((m: any) => m.role === "assistant" && m.content.some((c: any) => c.type === "toolCall")), 5000);
   await session.prompt("banana", { streamingBehavior: "steer" });
+  // Queued in pi until the running mirror tool finishes, not sent immediately.
+  assert.equal(env.prompts().filter((p) => JSON.stringify(p.params.prompt).includes("banana")).length, 0);
   await run;
   await session.agent.waitForIdle?.();
   await until(() => !session.isStreaming, 8000);
@@ -133,7 +135,7 @@ test("steer mid-turn is sent to agy immediately, exactly once, and lands in orde
   const roles = session.messages.filter((m: any) => m.role !== "system").map((m: any) => m.role);
   const iBanana = session.messages.findIndex((m: any) => m.role === "user" && JSON.stringify(m.content).includes("banana"));
   assert.ok(iBanana > 0);
-  assert.equal(session.messages[iBanana - 1].role, "assistant", roles.join(","));
+  assert.equal(session.messages[iBanana - 1].role, "toolResult", roles.join(","));
   assert.match(lastText(session), /steer-received:banana/);
   // the superseded prompt's billed usage is added to the turn's, not dropped
   assert.equal(assistants(session).at(-1).usage.output, 34 + 7);

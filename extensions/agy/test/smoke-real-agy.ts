@@ -61,14 +61,15 @@ try {
   assert.ok(used() < before, "agy's context shrank");
   assert.match(lastText(session), /notes/i);
 
-  step("steer mid-turn");
-  const run = session.prompt("Count slowly from 1 to 40, one number per line, no tools.");
-  await until(() => session.isStreaming, 10000);
-  await sleep(4000);
-  await session.prompt("Stop counting now and just say BANANA.", { streamingBehavior: "steer" });
+  step("steer at tool boundary");
+  const beforeSteer = session.messages.length;
+  const run = session.prompt("Run `sleep 3 && echo step1` and then explain what it did in three paragraphs.");
+  await until(() => session.messages.slice(beforeSteer).some((m: any) => m.role === "assistant" && m.content.some((c: any) => c.type === "toolCall")), 15000);
+  await session.prompt("Skip the explanation and just say BANANA.", { streamingBehavior: "steer" });
   await run;
   await until(() => !session.isStreaming, 60000);
   console.log("answer:", lastText(session).slice(-200));
+  assert.match(lastText(session), /BANANA/i);
 
   step("cancel");
   const run2 = session.prompt("Run the shell command `sleep 20 && echo late` and wait for it.");

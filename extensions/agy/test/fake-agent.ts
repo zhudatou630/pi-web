@@ -238,6 +238,37 @@ function serve() {
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: run.steers.length ? `steer-received:${run.steers.join("|")}` : "finished" } });
         return finish("end_turn");
       }
+      case "toolsteer": {
+        // realistic multi-step turn: tool runs, completes, then agy thinks on the next model call
+        u({ sessionUpdate: "tool_call", toolCallId: "ts", kind: "execute", title: "work", status: "in_progress", rawInput: { CommandLine: "work" } });
+        for (let i = 0; i < 5 && !run.cancelled; i++) await sleep(50);
+        if (run.cancelled) {
+          u({ sessionUpdate: "tool_call_update", toolCallId: "ts", status: "failed", rawOutput: { output: "" }, content: [{ type: "content", content: { type: "text", text: "" } }] });
+          return finish("cancelled");
+        }
+        u({ sessionUpdate: "tool_call_update", toolCallId: "ts", status: "completed", rawOutput: { output: "done", exit_code: 0 } });
+        for (let i = 0; i < 40 && !run.cancelled && !run.steers.length; i++) await sleep(50);
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: run.steers.length ? `steer-received:${run.steers.join("|")}` : "finished" } });
+        return finish(run.cancelled ? "cancelled" : "end_turn");
+      }
+      case "toolsteer429": {
+        u({ sessionUpdate: "tool_call", toolCallId: "ts429", kind: "execute", title: "work", status: "in_progress", rawInput: { CommandLine: "work" } });
+        await sleep(150);
+        u({ sessionUpdate: "tool_call_update", toolCallId: "ts429", status: "completed", rawOutput: { output: "done", exit_code: 0 } });
+        for (let i = 0; i < 40 && !run.cancelled && !run.steers.length; i++) await sleep(50);
+        running.delete(sessionId);
+        return send({ jsonrpc: "2.0", id: run.promptId, error: { code: -32603, message: "429 Too Many Requests" } });
+      }
+      case "twofasttools": {
+        // agy finishes tool 1, then immediately runs tool 2 and ends the turn before pi drains the steer
+        u({ sessionUpdate: "tool_call", toolCallId: "tf1", kind: "execute", title: "step1", status: "in_progress", rawInput: { CommandLine: "step1" } });
+        await sleep(150);
+        u({ sessionUpdate: "tool_call_update", toolCallId: "tf1", status: "completed", rawOutput: { output: "one", exit_code: 0 } });
+        u({ sessionUpdate: "tool_call", toolCallId: "tf2", kind: "read", title: "Read late.txt", status: "in_progress", rawInput: { Path: "/tmp/late.txt" } });
+        u({ sessionUpdate: "tool_call_update", toolCallId: "tf2", status: "completed", content: [{ type: "content", content: { type: "text", text: "late-content" } }] });
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "after tf2 " } });
+        return finish("end_turn");
+      }
       case "background": {
         // like agy 1.5.14: WaitMsBeforeAsync moves the command to the background, the prompt
         // returns, and when the command finishes agy reports on its own (no prompt response)

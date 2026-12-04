@@ -89,8 +89,7 @@ export class AsyncQueue<T> {
 export type TurnItem =
   | { kind: "update"; update: any }
   /** `report`: agy's own error report that ended the turn (see Turn.hold), without the ⚠ framing. */
-  | { kind: "end"; result?: any; error?: Error; report?: string; used?: number }
-  | { kind: "yield" };
+  | { kind: "end"; result?: any; error?: Error; report?: string; used?: number };
 
 /**
  * Where the turn stands with agy:
@@ -117,11 +116,7 @@ export class Turn {
   /** The turn ended in an error, report, or cancellation: later wake output must not join it. */
   failed = false;
   cancelled = false;
-  /** A provider stream is consuming the queue (steer may interrupt it). */
-  pumping = false;
   pendingPermissions = 0;
-  /** Hashes of user inputs sent to agy directly by an immediate steer, one entry per send. */
-  readonly delivered: string[] = [];
   /** Hash of the prompt that opened the turn (retry guard). */
   promptKey = "";
   lastPlan = "";
