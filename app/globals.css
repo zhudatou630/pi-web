@@ -2425,8 +2425,8 @@ pre, code {
   mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
 }
 
-/* Scroll timelines are inactive without overflow: registered lengths stay zero.
-   Match the chat's 16px fade without changing its always-on bottom mask. */
+/* Scroll timelines are inactive without overflow: match the chat's 16px fade without
+   changing its always-on bottom mask. */
 @property --scroll-fade-start {
   syntax: "<length>";
   inherits: false;
@@ -2437,6 +2437,13 @@ pre, code {
   inherits: false;
   initial-value: 0px;
 }
+/* Gate edge lengths on a never-finishing scroll timeline: Blink and WebKit keep a finished
+   scroll-fade-start/end holdTime after overflow disappears (fit/wrap toggle or resize). */
+@property --scroll-fade-active {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
 @keyframes scroll-fade-start {
   from { --scroll-fade-start: 0px; }
   to { --scroll-fade-start: 16px; }
@@ -2445,15 +2452,18 @@ pre, code {
   from { --scroll-fade-end: 16px; }
   to { --scroll-fade-end: 0px; }
 }
+@keyframes scroll-fade-active {
+  from, to { --scroll-fade-active: 1; }
+}
 @supports (animation-timeline: scroll(self block)) and (animation-range: 0px 16px) {
   .scroll-fade-block,
   .markdown-code-block pre,
   .markdown-table-wrap {
-    animation-name: scroll-fade-start, scroll-fade-end;
+    animation-name: scroll-fade-start, scroll-fade-end, scroll-fade-active;
     animation-duration: auto;
     animation-timing-function: linear;
     animation-fill-mode: both;
-    animation-range: 0px 16px, calc(100% - 16px) 100%;
+    animation-range: 0px 16px, calc(100% - 16px) 100%, 0px calc(100% + 9999px);
     mask-repeat: no-repeat;
   }
   /* Keep the classic scrollbar strip opaque, not part of the edge gradient. */
@@ -2461,7 +2471,7 @@ pre, code {
     --scroll-fade-gutter: var(--sidebar-scrollbar-gutter, 0px);
     animation-timeline: scroll(self block);
     mask-image:
-      linear-gradient(to bottom, transparent, #000 var(--scroll-fade-start), #000 calc(100% - var(--scroll-fade-end)), transparent),
+      linear-gradient(to bottom, transparent, #000 calc(var(--scroll-fade-start) * var(--scroll-fade-active)), #000 calc(100% - var(--scroll-fade-end) * var(--scroll-fade-active)), transparent),
       linear-gradient(#000, #000);
     mask-size: calc(100% - var(--scroll-fade-gutter)) 100%, var(--scroll-fade-gutter) 100%;
     mask-position: left top, right top;
@@ -2471,7 +2481,7 @@ pre, code {
     --scroll-fade-gutter: 0px;
     animation-timeline: scroll(self inline);
     mask-image:
-      linear-gradient(to right, transparent, #000 var(--scroll-fade-start), #000 calc(100% - var(--scroll-fade-end)), transparent),
+      linear-gradient(to right, transparent, #000 calc(var(--scroll-fade-start) * var(--scroll-fade-active)), #000 calc(100% - var(--scroll-fade-end) * var(--scroll-fade-active)), transparent),
       linear-gradient(#000, #000);
     mask-size: 100% calc(100% - var(--scroll-fade-gutter)), 100% var(--scroll-fade-gutter);
     mask-position: left top, left bottom;
