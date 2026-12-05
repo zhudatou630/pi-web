@@ -1,45 +1,59 @@
 # File access and previews
 
+## Access
+
+`GET /api/files/<path>?type=` supports `list` (default), `kind` (directory check), `read` (text chunk or inline media/document stream), `download`, `meta`, `preview` (DOCX HTML), and `watch` (file-version SSE).
+
+`allowedRoots` (`lib/file-access.ts`, cached for 5 s) includes session working directories, their project roots, and directories registered through `allowFileRoot()`. Root-based access checks both the requested path and the resolved path; `..` segments are refused. A valid `sessionId` can authorize a specific out-of-root file through an exact path reference in eligible session entries (`lib/session-file-references-core.ts`). This is read-only: it grants neither `list`/`kind` nor editing or other mutations.
+
+## In-place text editing
+
+The viewer offers Edit for regular files inside allowed roots, excluding symlink entries and `.git` paths, when the first 256 KiB chunk contains the whole file. Content must be strict UTF-8 without NUL and use uniform LF or CRLF line endings; UTF-16 is view-only.
+
+Save sends `POST /api/files/<path>?type=write` with `{ text, base }` (LF-normalized text and the original bytes' SHA-256; 4 MiB JSON body limit). Writes serialize per file. The server reopens with `O_NOFOLLOW`, checks device/inode/size and the base hash, and returns `409` on a detected conflict. It atomically replaces the file, preserving the original BOM, line-ending style and mode. The final check and rename are not a single atomic operation against external writers.
+
+Drafts live in page memory, follow in-app renames and moves, are dropped on deletion, and trigger a warning on page unload if dirty. A disk change detected by hash or a save conflict keeps the draft but disables Save; reload from disk or copy the draft before discarding it.
+
+## Preview modes
+
+- **Source:** reads 256 KiB chunks by byte offset. Load all asks for confirmation above 16 MiB. Markdown file links with `:line`, `:start-end`, `#L42` or `#L10-L20` open Source at the requested range; optional columns are ignored and at most 16 MiB more is read per reveal.
+- **Markdown:** renders frontmatter and offers a heading outline; source chunks load automatically up to 4 MiB.
+- **CSV/TSV:** renders a table; a truncated prefix omits its incomplete last record.
+- **DOCX:** `mammoth` converts files up to 10 MiB to sandboxed HTML, with embedded images and no external file access. **PDF:** native browser preview with page-fragment links; the read route serves `application/pdf` with `nosniff`.
+- **Images and media:** inline images are limited to 10 MiB; audio and video stream and pause when hidden. **HTML:** see [HTML Preview](html-preview.md) for relative assets, sandboxing and inline fallback.
+
+### Text encoding
+
+Source recognizes UTF-16LE/BE BOMs before binary detection; it does not infer UTF-16 without a BOM. Offsets remain bytes, and chunk boundaries preserve UTF-8 sequences and UTF-16 surrogate pairs.
+
+### Mutable previews
+
+Media/document URLs use page-wide increasing versions on reopen or file change, not on visibility changes, so mounted previews retain position. On watch resume or reconnect, the viewer compares the `connected` version with the previous one; only changed files get a new URL. PDF page fragments stay separate from the cache-busting query.
+
 ## Uploads
 
-Drop files or folders onto the tree root, a folder row, or chat. The Files toolbar also opens file and folder pickers. Folder uploads retain subfolders with files and skip dot-entries inside the selected folder; empty folders are not uploaded. Chat attaches loose images as before and inserts one mention per uploaded folder. The explorer highlights the uploaded top-level entries.
+Drop files or folders on the tree root, a folder row or chat, or use the Files toolbar pickers. Chat drops and the attachment button share one path: loose images remain attachments; other entries upload to the cwd with `conflict=skip`, and each uploaded folder gets one `@` mention. Folder uploads retain nested files but skip internal dot-entries and empty folders. The explorer highlights the uploaded top-level entries.
 
-The files route takes multipart `files` and parallel `paths` fields for `?type=upload`; `?type=upload-check` takes JSON `{ paths }`. Paths are relative to the requested directory, and intermediate symlinks are refused. Conflicts are handled per file.
+`POST ?type=upload` takes multipart `files` and parallel `paths`; `POST ?type=upload-check` takes `{ paths }`. Paths are relative to the destination and intermediate symlinks are refused. Conflicts are per file. The browser and server enforce 100 MiB combined (101 MiB multipart body), with no separate per-file cap. Writes are asynchronous; replacements preserve mode via chmod, use an exclusive same-directory temp file and recheck that the target is regular just before rename.
 
-Uploads have a 100 MiB combined file limit (101 MiB wire-body limit for multipart overhead), checked in the browser before sending and on the server before any file is written; there is no separate per-file cap. Writes are asynchronous. Replacements retain the target's mode with an explicit chmod, use a same-directory exclusive temporary file, and synchronously recheck that the target is a regular file immediately before rename.
+## File tree mutations
 
-## File tree changes
+Create folders from the toolbar or row menu; rename and confirm deletion from the row menu. Drag entries onto a folder or the tree root to move them. Open tabs follow moves and renames and close on deletion.
 
-Use the toolbar or a folder row menu to create a folder, or the row menu to rename or confirm deletion. Folder deletion includes its contents. Drag a row onto a folder or the tree root to move it. Open tabs follow moves and renames and close on deletion.
+Under `/api/files/<path>`, POST `?type=mkdir` takes `{ name }` at the parent, `?type=rename` takes `{ name }` at the entry, and `?type=move` takes `{ directory }` at the entry. DELETE requires `?recursive=1` for real folders (otherwise `409`); recursive removal runs asynchronously. Same-origin mutations stay inside allowed roots and operate on symlink entries, not their targets. They refuse roots and their ancestors, `.git` segments (case-insensitive, ignoring Windows trailing dots/spaces), directories that are or directly hold a checkout, and directories holding a linked worktree of their own repo. They do not scan other deeply nested repositories or move across filesystems.
 
-Under `/api/files/<path>`, POST `?type=mkdir` takes `{ name }` at the parent; POST `?type=rename` takes `{ name }` at the entry; POST `?type=move` takes `{ directory }` at the entry. DELETE removes the entry itself; a real folder only with `?recursive=1`, which the client sends only after a folder was confirmed (otherwise 409), and asynchronously so a big tree does not stall other requests. Mutations are same-origin and confined to authorized roots. They refuse project/session roots and folders holding one, any `.git` path segment (any case, Windows trailing dots/spaces ignored), a folder that is or directly holds a checkout (own `.git`, e.g. `<repo>-worktrees/<branch>`), and a folder holding a linked worktree that `git worktree list` reports; links are operated on as links. Other nested repositories deeper inside a folder are not searched (a recursive walk would block the server on large trees). Cross-filesystem moves are refused.
+## Git status and diff
 
-## Git status
+`GET /api/git/status?cwd=…` reports changes with line totals; the explorer uses `?lines=0` to skip numstat and untracked file reads. `StatusRound` coalesces overlapping requests with the same resolved cwd and line-count mode into a shared follow-up scan, not a result cache; a scan is aborted when its last waiter leaves. Full counts use four async workers with reusable 64 KiB buffers and stop at each untracked file's original size. Empty, NUL-containing, non-regular and over-preview-limit files count zero. Status preserves the explorer's symlink spelling and reports renames out of the cwd as deletions. `GET /api/git/diff?cwd=…&path=…` retrieves a single file's patch, including for deleted paths.
 
-Untracked line totals use four asynchronous workers, each reusing a 64 KiB buffer. Reads stop at the initial file size; empty, NUL-containing, non-regular and over-preview-limit files count zero. Status path mapping yields every 1,000 entries and resolves the cwd/repository only once per request, while retaining the explorer's symlink spelling and renames leaving the cwd as deletions. Replaced explorer requests abort the server scan; open handles are always closed. Counts are fresh per request, not cached.
+### Diff rendering
 
-## Text encoding
-
-Source previews recognize UTF-16LE/BE BOMs before binary detection. Pagination offsets remain byte offsets; chunk boundaries preserve UTF-8 sequences and UTF-16 surrogate pairs. UTF-16 without a BOM is not inferred.
-
-## Mutable previews
-
-Media/document URLs use page-wide monotonically increasing versions on reopen and file changes. Visibility alone never changes a mounted preview's URL/key, so unchanged playback and document reading positions survive tab switches (including hidden mounted previews). The existing heartbeat/reconnecting `FileWatchEventSource` recovers watches; a resumed/reconnected `connected` version is compared with the last seen version and only a changed file bumps the URL. No second reconnect mechanism is added. PDF page fragments remain separate from the cache-busting query.
-
-## Diff rendering
-
-Git diffs use paired old/new columns when the viewer content is at least 720 px wide (about 47 code columns a side; the default side panel stays unified). Both columns wrap, so the wrap toggle is hidden in split view. Narrower panels use the unified view and keep the user's wrap preference.
-
-Added, removed and context text reuse Source's Prism pipeline and its light/dark styles. Language detection lives in `lib/file-types.ts` and is shared with the read route, so deleted files highlight without fetching missing content. Memoized inline line components reset theme pre/code geometry so gutters, row backgrounds and wrapping stay unchanged; Git mode/rename metadata stays plain. Diffs exceeding 1,000 rows or the 128 KiB UTF-8 highlighting budget fall back to plain text.
-
-<!-- shortcut: line-by-line highlighting cannot track multiline comments/template strings; tokenize both full file versions if that becomes necessary. -->
+At 720 px of viewer content width, diffs switch from unified to paired old/new columns. Split columns always wrap; unified view retains the user's wrap preference. Diff rows reuse Source's Prism styles and language detection (`lib/file-types.ts`), including for deleted files. Git mode/rename metadata stays plain; patches over 1,000 rows or 128 KiB fall back to plain text. Line-by-line highlighting does not track multiline syntax.
 
 ## Windows shell paths
 
-Markdown file links with a `:line` or `:start-end` suffix open in Source and mark the requested lines. Optional column numbers are ignored; the viewer reads more chunks only as needed to reach the end of the range.
-
-File links and tool paths normalize `/d`, `/mnt/d` and `/cygdrive/d` to `D:/` only when the caller's cwd has a Windows drive letter. No browser OS inference is used: POSIX paths and UNC inputs retain their meaning. Cross-drive paths, drive roots and PDF page fragments work through the same resolvers.
+File links and tool paths map `/d`, `/mnt/d` and `/cygdrive/d` to `D:/` only when the caller's cwd has a Windows drive letter. This uses the cwd, not the browser OS, so POSIX and UNC paths retain their meaning. Cross-drive paths, drive roots and PDF page fragments use the same resolvers.
 
 ## Session export
 
-HTML exports create a private `mkdtemp` directory for each request, avoiding cross-user ownership conflicts and concurrent-export interference. The entire directory is removed in `finally`, including partial output after a failure. Markdown exports never create it.
+HTML exports use a private `mkdtemp` directory per request to avoid ownership and concurrency conflicts. The whole directory is removed in `finally`, including partial output. Markdown exports need no temp directory.

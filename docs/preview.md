@@ -1,21 +1,22 @@
 # Browser Tab (Local-Service Preview)
 
-The right panel's browser tab opens services of the Pi Web machine
-(`localhost:5173`, `127.0.0.1:3000`, a bare `5173`) inside Pi Web. Open it from
-the globe button next to the terminal button in the sidebar, or click a local
-address in a chat reply (a link or inline code such as `http://localhost:5173`).
-Other addresses stay normal links.
+Open **Browser** from the right panel’s `+` menu or the chat top bar’s `⋯`
+menu. The address bar accepts `localhost:5173`, `127.0.0.1:3000` or a bare
+`5173`. In chat Markdown, click a loopback link or inline code with an explicit
+`http://` or `https://` scheme (e.g. `http://localhost:5173`). Modifier and
+middle clicks keep normal browser behavior, and non-local links open normally.
+The tab and its entered address survive refresh via `sessionStorage`
+(`pi-web:browser-tab`).
 
 ## Detected servers
 
-An empty browser tab (or an emptied address + Enter) offers "Detect dev
-servers". Only that click lists the HTTP services listening on the machine's
-loopback (`lib/dev-servers.ts`); switching chats clears the result. Those whose process
-runs inside the focused chat's directory come first, so each worktree sees its
-own dev server; the rest fold under "Other local services". Sources: `ss` on
-Linux, `lsof` on macOS, `netstat` on Windows (no process name or directory
-there, so nothing is sorted first). A port counts as HTTP if a `HEAD /` gets any
-response within 1.5 s; HTTPS-only servers are not listed.
+An empty browser tab (or an emptied address + Enter) offers **Detect dev
+servers**. Detection is manual, with **Refresh** to rescan; results reset when
+the focused chat’s cwd changes, not when switching chats in the same cwd.
+Processes running inside that directory come first. **Other local services**
+expands automatically if none match. Detection uses `ss` on Linux, `lsof` on
+macOS and `netstat` on Windows (no process name or cwd there). A port counts
+as HTTP if `HEAD /` gets any response within 1.5 s; HTTPS-only servers are not listed.
 
 ## How it reaches the service
 
@@ -24,7 +25,8 @@ response within 1.5 s; HTTPS-only servers are not listed.
 - **Remote browser** (Tailscale, LAN): the frame goes through the preview proxy,
   a second HTTP listener inside Pi Web on `127.0.0.1:$PI_WEB_PREVIEW_PORT`.
   The page loads, renders, and runs in your browser; Pi Web only relays bytes,
-  including WebSockets (dev-server hot reload).
+  including WebSockets (dev-server hot reload). The proxy accepts self-signed
+  certificates from local HTTPS upstreams.
 
 ## Remote setup (once)
 
@@ -43,8 +45,9 @@ be allowed (`PI_WEB_ALLOWED_HOSTS`). Run one proxy port per Pi Web instance.
 
 ## Boundaries
 
-- Targets are loopback only (`localhost`, `127.0.0.0/8`, `[::1]`; `0.0.0.0` maps
-  to `127.0.0.1`). The proxy refuses to target itself.
+- Targets are loopback only (`localhost`, `127.0.0.0/8`, `[::1]`); wildcard
+  addresses `0.0.0.0` and `[::]` normalize to `127.0.0.1`. The proxy refuses
+  to target itself.
 - Pi Web instances (e.g. a dev server on another port) can be previewed, so
   their UI can be checked without exposing each port over Tailscale. Accepted
   trade-off: any previewed page can switch the target, so script running in a
@@ -57,7 +60,8 @@ be allowed (`PI_WEB_ALLOWED_HOSTS`). Run one proxy port per Pi Web instance.
   are still same-site, Pi Web's API rejects `Sec-Fetch-Site: same-site` and its
   pages send `X-Frame-Options: SAMEORIGIN`.
 - Responses lose `X-Frame-Options`/`frame-ancestors` so they can be framed; the
-  frame is sandboxed without top navigation.
+  frame is sandboxed without top navigation and sets
+  `allow="clipboard-write; fullscreen"`.
 
 ## Caching (stale CSS)
 
@@ -66,10 +70,8 @@ be allowed (`PI_WEB_ALLOWED_HOSTS`). Run one proxy port per Pi Web instance.
   browsers then guess a lifetime and keep edited CSS. Revalidation costs a 304;
   explicit rules (Vite's hashed `immutable` deps) pass through.
 - "Open in new window" is the hard reload: it goes through the proxy with
-  `hard=1`, whose redirect sends `Clear-Site-Data: "cache"`. There is no in-frame
-  hard reload because Chrome keeps the frame's subresources in its in-memory
-  cache for the life of the Pi Web tab, even after that header (verified on
-  Chrome 149: disk cache cleared, frame still served the old file).
+  `hard=1`, whose redirect sends `Clear-Site-Data: "cache"`. In-frame reload
+  cannot reliably clear Chrome’s in-memory subresource cache.
 - A browser on the Pi Web machine loads pages directly, so neither applies;
   use the new window and Ctrl+Shift+R.
 
@@ -79,9 +81,9 @@ The file panel's maximize button covers the whole Pi Web page (see `docs/ui.md`,
 
 ## Mobile
 
-The panel is full screen on phones. The address field is 16px on touch screens
-so iOS does not zoom into it. A home-screen app (PWA) opens new windows in
-Safari, which has its own cookies: with `PI_WEB_PASSWORD` set, sign in there once.
+The panel is full screen on phones. On iOS, the home-screen app (PWA) opens
+new windows in Safari, which has its own cookies: with `PI_WEB_PASSWORD` set,
+sign in there once.
 
 ## Limits
 
@@ -89,30 +91,10 @@ Safari, which has its own cookies: with `PI_WEB_PASSWORD` set, sign in there onc
   (also in a window opened with "Open in new window").
 - The address bar shows the address you opened, not in-page navigation; Reload
   reopens that address (normal reload, cached files may be reused).
-- Back/Forward step the browser's joint session history (the frame is
-  cross-origin, so its own history is out of reach). The position is inferred
-  from `history.length` (`lib/frame-history.ts`), so some steps go unseen: the
-  page's own back links, the browser's buttons, a navigation exactly one step
-  after Back, new pages while the history stays at 50 entries (the browser's
-  cap; Back may stay off; a fresh Pi Web tab resets it), and navigations of
-  other Pi Web frames (an HTML file preview), which a click may then step
-  instead. Unseen new pages only make Back more cautious. Reload starts a new
-  frame; after Back its Back stays off until a navigation shortens the history,
-  which bounds where the frame started (it may still count fewer steps than
-  exist). Unseen back steps (the page's links, the browser's buttons, a phone's
-  back gesture) could make it overshoot. Two guards:
-  - A heuristic: a frame load with the same `history.length` as the previous
-    load, unless it finishes one of the panel's own steps (each excuses one load
-    within 3 s), turns Back/Forward off until the next new page. It catches most
-    steps to another document, and also fires on a dev server's full reload or
-    an own step loading slower than 3 s. It misses SPA route steps (no load), and
-    a step back to another document after SPA routes changed the length (that
-    load looks like a new page).
-  - For a second after each click, any unload of Pi Web asks first (verified in
-    Chrome; iOS Safari fires no `beforeunload`, so there it leaves). Not tied to
-    that click: an unrelated unload in that second asks too, and a step to an
-    earlier Pi Web URL would not ask (Pi Web replaces its URL instead of adding
-    entries).
+- Back/Forward infer frame navigation from the browser’s joint history
+  (`lib/frame-history.ts`). They may miss navigation (including SPA or capped
+  history) or step another frame; ambiguous loads disable the controls, and a
+  brief unload prompt can catch navigation away from Pi Web where supported.
 - Remote pages that call another local port directly (a hardcoded
   `http://localhost:8000` API) fail, because that request runs in your browser.
   Same-origin `/api` proxies in the dev server work.

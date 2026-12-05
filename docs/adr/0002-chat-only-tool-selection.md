@@ -15,9 +15,8 @@ themes, context files, or Pi base system prompt. Its exact system prompt is the
 profile system prompt. If parent context inheritance is enabled, that context is
 included with the delegated user task instead of being appended to the system
 prompt. A profile may opt into skills or extensions independently. Extension
-tools are activated alongside the profile's built-in tools except for Pi Web's
-reserved subagent-control tools, which remain excluded to prevent nested Agent
-dispatch.
+tools are admitted alongside the profile's built-ins, but Pi Web excludes the
+four subagent controls (no nested dispatch) and the host-only `generate_image`.
 
 The host may resolve `input_files` before dispatch and include their UTF-8 text
 in the delegated user task. This is input preparation, not a subagent tool: it
@@ -34,22 +33,28 @@ sessions therefore append versioned `pi-web:tool-selection` custom entries:
 }
 ```
 
-The latest valid entry is authoritative. No entry means a legacy session and
-retains Pi's default behavior; an empty `tools` array means Chat only; a nonempty
-array restores the selected built-in tools. The stored array is the user's
-selection before extension tools are added. Subagents keep using
-`resourceSnapshot` in their own metadata instead of duplicating this entry. The
-snapshot records their active tools and the profile's skill and extension
-loading switches so reopened sessions retain the same resource policy.
+The latest valid entry is authoritative. No valid entry means follow pi's
+`defaultTools` (new default-preset sessions as well as legacy sessions). Returning
+to that preset appends `data: { version: 1, cleared: true }` to retract an earlier
+pin in the append-only log. An empty `tools` array means Chat only; a nonempty
+array restores the selection before extension tools are added.
+
+Children instead persist `resourceSnapshot` in subagent metadata. It records
+`tools`, `loadSkills`, `loadExtensions`, `appendSystemPrompt`, optional
+`exactSystemPrompt` / `promptMode`, and `mcpServers`, `builtinTools`,
+`allExtensionTools`, `providerExtensions` and `providerExtensionTools` when
+applicable. See [subagent tool admission](../subagents.md#tools-and-resources)
+for compatibility and reopen rules.
 
 The persisted selection must be resolved before `createAgentSessionServices()`
 so Chat only never imports or executes session extensions. The exact system
 prompt must also be reapplied after Pi's `before_agent_start` phase, because the
 SDK rebuilds its base prompt immediately before the model call.
 
-Changing among nonempty tool presets can update an existing wrapper. Crossing
-the Chat-only boundary must append the new selection and rebuild the wrapper:
-normal wrappers have already loaded extensions, while Chat-only wrappers do not
-have those resources available to enable in place. Persisted sessions retain
-their id and JSONL file. An unpersisted empty composer session may be discarded
-and recreated with a new internal id.
+Changing between explicit nonempty presets can update a compatible wrapper in
+place. Crossing the Chat-only boundary appends the new selection and rebuilds
+the wrapper: a Chat-only wrapper lacks the resources to enable in place.
+Returning to the configured default (`toolNames === undefined`) always rebuilds
+the wrapper because pi must resolve the loadout at startup. Persisted sessions
+keep their ID and JSONL file; an unpersisted empty composer session may be
+recreated with a new internal ID.

@@ -1,103 +1,33 @@
-# Pi Web 里的 Worktree
+# Pi Web 的 Git 工作树
 
-Pi Web 会把同一个 Git 项目的 main checkout 和 linked worktree 放在同一个项目下。你可以用它在不同分支之间切换工作目录，同时保留统一的会话列表。
+主检出目录和关联工作树（linked worktree）共用一个项目和侧栏会话列表，但每个会话保留创建时的工作目录（`cwd`）。仓库子目录里的会话仍以该子目录为项目，不会自动改用仓库根目录。
 
-## 什么时候会看到 Worktree 控件
+## 在哪里切换
 
-新建会话页（侧栏顶部「新建会话」，或项目行的 +）的输入框上方有两个文字菜单：「项目 ⌄」和「运行位置 ⌄」。项目是 Git 仓库根目录时才有「运行位置」：项目目录 · 当前分支（默认）、已有 worktree、新建 worktree…。右栏「文件」视图在项目有多个 checkout 时也有分支菜单，只用来切换。
+- **新建会话**：侧栏「新建会话」或项目行的 `+` 打开草稿。输入区用「项目名 ⌄」选项目，也可用「打开文件夹…」选目录。Git 检出根目录会显示「分支图标＋当前分支名 ⌄」；菜单先列主检出，再列关联工作树，分隔线下是「新建 worktree…」。非 Git 目录、仓库子目录或无法读取工作树列表时不显示分支菜单。
+- **定时任务**：新建任务表单复用同一个目录控件（`NewSessionCwdControl`），可为任务切换、创建或移除工作树。编辑已有任务时只显示项目，不提供这个选择器。「每次运行使用独立 worktree」是另一个选项，用于隔离每次启动的新会话。
+- **右栏「文件」**（`FilesView`）：项目有多个可用检出时，分支菜单只负责切换浏览目录，不修改新建会话草稿的 `newSessionCwd`，也不会改变已有会话的 `cwd`。停靠在文件标签旁的文件树跟随该标签的 `cwd`。
 
-以下情况不会显示：
+打开另一个仍可用的工作树里的会话时，右栏可跟随它；同一检出里的历史会话或已移除工作树里的旧会话不会覆盖手动选择的浏览目录。查看会话自己的改动，用聊天顶栏「⋯ → 改动」，或回答下方改动文件条的「查看改动」。
 
-- 当前目录不是 Git 仓库。
-- 当前目录在某个 Git 仓库里面，但不是仓库根目录。
-- Git 无法读取这个仓库的 worktree 列表。
+新建会话和定时任务的分支菜单打开时会重新取列表。右栏文件菜单打开时不另发请求，使用侧栏随目录切换或刷新（例如代理回合结束后）取得的列表；停靠树需要时单独加载，在应用内工作树变更或手动刷新后重新取。两种选择器用 `/api/worktrees` 返回的 `currentWorktreePath` 对齐当前项；草稿选择器优先匹配草稿目录，再使用与该目录对应的服务端结果。
 
-如果你在仓库子目录里，先从「项目 ⌄ → 打开文件夹…」打开仓库根目录，再管理 worktree。
+## 创建与移除
 
-## 切换 Worktree 会影响什么
+在分支菜单选「新建 worktree…」并输入分支名。创建成功后，当前草稿或任务表单切到新目录。目录形如 `<repoRoot>-worktrees/<sanitized-branch>`，例如 `feature/ui` 对应 `feature-ui`。Git 先复用已有本地分支；否则用本地已有的 `origin/<branch>` 创建，没有时以主检出的 `HEAD` 为起点，不自动拉取远端。同一分支已在别处检出时，直接切到已有工作树即可。
 
-worktree 切换器决定 Pi Web 接下来使用哪个 checkout。
+关联工作树行的移除按钮在悬停时出现，触屏也可操作。先在行内确认；Git 因未提交或未跟踪文件拒绝时，`/api/worktrees` 返回 `409 { dirty: true }`，界面才提供「强制移除」。强制移除会丢弃该检出目录里的未提交文件。移除不会删除分支、历史会话或主检出；在菜单里移除当前草稿或任务所选的工作树，目录会切回主检出。
 
-它会影响：
+## 缺失工作目录恢复
 
-- 新建会话页正在写的这个会话。
-- 右栏「改动」「文件」两个视图显示的目录。
-- 从「文件」视图插入到输入框里的文件路径。
+- **接口语义**：目录不存在时，`GET /api/worktrees` 对已授权路径返回 `400`，`POST /api/cwd/validate` 和 `POST /api/terminal` 也用 `400`；`POST /api/agent/new` 和 `POST /api/agent/[id]` 用 `409`。响应带 `reason: "cwd-missing"` 和 `cwd`。代理拒绝在旧目录下运行，不会让工具悄悄重建目录，客户端保留待发草稿和图片。若目录还在，但已脱离 Git 工作树登记且可归回主仓库，`GET /api/worktrees` 可返回 `200`、`removedWorktree: true` 和 `projectRoot`。
+- **新会话**：外部移除工作树后，侧栏检测到 `cwd-missing` 或 `removedWorktree: true` 会标记原目录，不立即切换；点击「新建会话」才优先回到主仓库。无法回到可用项目时可选其他目录。已知关联工作树收到 `403` 时，侧栏可立即退回主仓库。
+- **模型列表**：若能从缺失路径推断出仍存在且获授权的主仓库，`/api/models` 使用主仓库配置并返回 `missingCwd`；这不改变会话的工作目录。
+- **旧会话**：历史仍可读。目录确实不存在时，用「分叉到其他文件夹…」选一个现有目录，复制完整历史和分支，把待发草稿移到新会话。源目录已恢复则拒绝（`409 cwd-exists`）；子代理和旁聊不支持这种分叉。仍存在但已脱离登记的目录也不满足此条件。
+- **旧链接**：初次打开 `?cwd=` 时若确认目录缺失，会从 URL 移除该参数。恢复操作可直接在当前或已知项目新建会话（`direct`）、等侧栏采用一个目录后打开草稿（`adopt`），或让用户选择目录（`pick`）。
 
-已有会话仍然按同一个 project root 分组。点开另一个还活着的 worktree 里的会话时，右栏会切到那个 checkout；同一 checkout 里的历史会话不会改右栏。「文件」视图的分支菜单也能切换已有的 worktree（和新建会话页的「运行位置」是同一个状态）；新建、删除在新建会话页。
+## 实现要点
 
-## 新建 Worktree
-
-在新建会话页的「运行位置 ⌄」里选「新建 worktree…」，输入 branch name（输入框下写着「基于 <main checkout 的分支>」）。建好后草稿直接切到这个 checkout。从侧栏开始数：新建会话、运行位置、新建 worktree…、输入名字后点创建，共 4 次点击。
-
-Pi Web 会把 checkout 放在：
-
-```text
-<repo>-worktrees/<branch>
-```
-
-例如 main checkout 是：
-
-```text
-/Users/alex/Documents/Workspace/pi-web
-```
-
-新建 `codex/worktree-help` 时，目录会是：
-
-```text
-/Users/alex/Documents/Workspace/pi-web-worktrees/codex-worktree-help
-```
-
-如果这个 branch 已存在，Pi Web 会为它添加 worktree。如果 branch 不存在，Pi Web 会从已知的 `origin/<branch>` 创建，否则从 main checkout 的 `HEAD` 创建（不是当前选中的 linked worktree）。
-
-agent 或其他客户端用 `git worktree add` 新建的 checkout，会在打开 worktree 菜单或一轮 agent 结束时出现。
-
-## 删除 Worktree
-
-新建会话页「运行位置 ⌄」的「已有 worktree」里，每行右侧有删除按钮，点击后该行先变成确认（取消 / 移除）。删掉草稿正在用的 checkout 后，草稿回到 main checkout；在 Pi Web 外删掉当前选中的 checkout 后，侧栏也会回到 main checkout。它删除的是这个 checkout 目录。
-
-删除 worktree 不会删除：
-
-- Git branch。
-- Pi Web 的历史会话。
-- main checkout。
-
-如果 worktree 里有未提交或未跟踪文件，Git 会拒绝删除。确认行会变成 force remove。force remove 会丢弃这个 checkout 里的未提交文件，只在确定不需要这些改动时使用。
-
-## 会话和 Worktree 的关系
-
-Pi Web 按 project root 分组会话，所以 main checkout 和 linked worktree 里的会话会显示在一起。
-
-但每个会话仍然记得自己创建时的 working directory：
-
-- 在某个 worktree 创建的会话，会继续使用那个 worktree path。
-- 在 main checkout 创建的会话，会继续使用 main checkout。
-- 如果某个 worktree 已被删除，它的历史会话仍会显示在项目下，方便你找回上下文。
-
-## 常见问题
-
-**为什么新建会话页没有「运行位置」？**
-请确认当前选择的是 Git 仓库根目录。非 Git 目录和仓库子目录只显示项目菜单。
-
-**为什么某个 branch 不能创建 worktree？**
-Git 不允许同一个 branch 同时被多个 worktree checkout。你可以切到已有的 worktree，或者先删除那个 checkout。
-
-**Git 里还有已经消失的 worktree 记录怎么办？**
-Git 有时会保留 prunable worktree 记录。Pi Web 会过滤这些记录，不在切换器里显示。
-
-**右栏和当前聊天看起来不在同一个分支？**
-右栏跟随当前选择的 worktree；聊天跟随打开的会话。如果点开的会话在另一个还活着的 worktree 里，侧边栏会切到那个 checkout。同一 checkout 里点历史会话不会改右栏，已删除 worktree 的会话也不会把右栏拽走。顶栏「改动 N」总是打开会话自己的 cwd。
-
-## Directory picker
-
-The path field browses on Enter, not while typing. Select accepts a typed path directly: it first calls the same browse route to obtain the realpath, then selects that canonical folder. A refusal keeps the dialog open and returns focus to the field. Editing the path, cancellation or unmount invalidates the existing latest-request lane, so a pending Select cannot choose a folder afterwards. Editing also ends loading immediately without disabling or moving focus from the input.
-
-## Implementation notes
-
-- `lib/worktree.ts` resolves linked worktree top-levels back to the main repo `projectRoot`; `listAllSessions()` attaches that to each `SessionInfo` so all worktrees for one repo are grouped together in the sidebar.
-- `repoRootFromCommonDir()` picks that root: the parent of a `.git` dir, or the folder of a `.git` file pointing at a bare `project/.bare`. Any other bare clone (`parent/repo.git`) is its own root, so its worktrees never fall into the folder holding every clone, and new ones go to `repo.git-worktrees/`. Removed ones are inferred back into it by the same `-worktrees` rule (#1049).
-- Worktree operations are served by `/api/worktrees` and guarded by the same allowed-root rules as `/api/files`.
-- New worktrees are created under `<repoRoot>-worktrees/<sanitized-branch>`. Existing branches are reused; otherwise `git worktree add -b` creates the branch.
-- Removing a dirty worktree returns `409` with `{ dirty: true }` so the UI can ask before retrying with `force`.
-- Sessions whose cwd points at a removed worktree are inferred back into the main project instead of becoming a phantom project row.
-- git prints POSIX-style absolute paths even on Windows, so every path read out of git goes through `toNativePath()` (`lib/paths.ts`) before it is compared or returned. Compare paths with `samePath()`, never `===` — raw equality made `isTopLevel` permanently false on Windows and hid the worktree switcher entirely. Branch names are not paths and must keep their forward slashes. Browser code cannot apply Node path rules, so `/api/worktrees` resolves `currentWorktreePath` server-side; the sidebar must use that identity for highlighting and removal fallback.
+- `lib/worktree.ts` 通过 Git 公共目录定位 `projectRoot`。通常是主检出；`project/.bare` 布局归到 `project`，独立裸仓库 `repo.git` 自己就是项目根，工作树放在 `repo.git-worktrees/`。缺失的工作树可按 `-worktrees` 布局归回原项目，不另造侧栏项目。
+- `/api/worktrees` 与文件 API 共用目录授权规则；Git 确认并列出的工作树可加入文件授权根。列表过滤可清理（`prunable`）、已不存在和目录名以 `pi-web-agent-` 开头的临时工作树。创建时 `seedWorktreeOverrides()` 向新目录同步项目覆盖项；同步失败会记录日志，不撤销已创建的工作树。
+- Git 在 Windows 上也可能输出 POSIX 风格路径。服务端用 `toNativePath()` 转换、用 `samePath()` 比较，并把 `currentWorktreePath` 交给前端；分支名不是路径，保留其中的 `/`。

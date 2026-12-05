@@ -24,10 +24,10 @@ pi-web 内置的 provider：通过官方 Antigravity CLI 自带的 ACP 服务端
 
 ## 用法
 
-- **进程（0.6.1）**：每个 ACP 会话在自己的工作目录独占一个进程组。空闲 10 分钟释放，不看标签页租约；仅剩后台工作时从最后一次活动起最多保留 4 小时，收到进展后重新计时。释放不删除绑定，下次消息自动恢复。升级到此版本需要重启 pi-web。
+- **进程**：每个 ACP 会话在自己的工作目录独占一个进程组。空闲 10 分钟释放，不看标签页租约；仅剩后台工作时从最后一次活动起最多保留 4 小时，收到进展后重新计时。释放不删除绑定，下次消息自动恢复。
 - **权限**：会话 `agy acp` 默认加 `--dangerously-skip-permissions`，agy 可以直接执行命令和修改文件，请只在你信任的目录里使用。插件只有收到 ACP 请求才能干预：聊天权限自动确认，维护类请求或已按 Stop 的回合收到普通权限请求则拒绝；收到 `interaction_*` 提问才弹出选择框，真实 agy 不一定会上报提问。
 - **只读只是建议**：pi-web 的只读预设、side chat、只读的子代理靠 pi 的工具清单生效，对 agy 不起作用。这些场合插件会告诉 agy“本次请求不要改文件、不要运行会改动东西的命令”，但没有强制手段。
-- **工具卡片**：`agy_bash`（命令及输出）、`agy_edit` / `agy_write`（并排 diff）、`agy_read`、`agy_tool`、`agy_todo`（计划）。这些卡片只用来展示，pi 不会把这些操作再执行一遍。
+- **工具卡片**：`agy_bash`（命令及输出）、`agy_edit`（并排 diff）、`agy_write`（内容预览）、`agy_read`、`agy_tool`、`agy_todo`（计划）。这些卡片只用来展示，pi 不会把这些操作再执行一遍。
 - **运行中发消息**：和 pi-web 其他模型一致，steer 会先在 pi 队列里排队（按停止可退回输入框），在工具边界或本轮结束后转给 agy；想要在长回复或等待期间立刻介入时，按停止（向 agy 发送 `session/cancel`）再发送即可。
 - **后台命令**：agy 把耗时命令转到后台时，回复会一直等到命令结束，agy 的结果汇报会接在同一条回复里，和 pi 自己的 bash 一样。dev server 这类常驻进程不会占住回复；之后 agy 如果主动汇报，插件会自动开一轮回复显示出来。
 - **语言**：插件自身的提示文字都是英文；agy 的回答语言跟随你提问的语言。
@@ -43,7 +43,7 @@ pi-web 内置的 provider：通过官方 Antigravity CLI 自带的 ACP 服务端
 
 - 开启方式：用 `ACP_DEBUG=1` 启动 pi / pi-web，或者在 pi 里执行 `/agy debug on`。
 - 抓包写到 `~/.pi/agent/pi-agy-acp/logs/acp-*.ndjson`，每帧一行，图片已脱敏。
-- 只看发给 agy 的内容：`npm run acp:tail`；连同 agy 的回复一起看：`npm run acp:tail -- --all`。
+- 只看发给 agy 的内容：`cd extensions/agy && npm run acp:tail`；在同一目录加 `-- --all` 可连同 agy 的回复一起看。
 
 ## 文件位置
 
@@ -61,10 +61,10 @@ pi-web 内置的 provider：通过官方 Antigravity CLI 自带的 ACP 服务端
 ```sh
 npm run test:agy        # 单元测试 + 通过真实 pi SDK 跑的端到端测试（用 test/fake-agy 模拟 agy）；也包含在 npm test 里
 npm run typecheck:agy
-(cd extensions/agy && npm run smoke)   # 连真实 agy 的冒烟测试（gemini-3.8-flash、low，会消耗少量额度）
+(cd extensions/agy && npm run smoke)   # 连真实 agy 的冒烟测试（gemini-4-carbon、low，会消耗少量额度）
 ```
 
-设计见 [docs/design.md](docs/design.md)，调研见 [docs/research/](docs/research/README.md)，评审记录见 [docs/review-2026-11-22.md](docs/review-2026-11-22.md)。
+设计见 [docs/design.md](docs/design.md)，调研见 [docs/research/](docs/research/README.md)。
 
 ## 许可证
 

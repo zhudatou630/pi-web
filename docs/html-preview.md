@@ -8,25 +8,28 @@ media it references by relative path load from the project, `../` included.
 
 1. On a fresh open the viewer reads one source chunk for the file version and size,
    then asks `POST /api/html-preview { path }` for a URL; it does not wait for
-   the remaining source chunks. The file must lie inside an allowed root
-   (`lib/file-access.ts`) after symlinks resolve.
+   the remaining source chunks. The requested path must be inside an allowed
+   root (`lib/file-access.ts`) both lexically (without `..` segments) and after
+   resolving symlinks.
 2. The server picks the grant root (`chooseHtmlPreviewRoot`, `lib/html-preview.ts`):
    the git checkout holding the file when an allowed root covers it, otherwise
-   the narrowest allowed root holding it. Never wider than an allowed root.
+   the narrowest allowed root holding it. Never wider than an allowed root;
+   the resolved file must also stay within this same grant root.
 3. It returns `/api/html-preview/<token>/<path relative to the root>`, built
    from the file's real directory plus the name it was opened by (a symlinked
    page keeps its name and relative files, as from `file://`). The iframe
    loads that URL (`sandbox="allow-scripts"`), so relative references resolve
    under the same token. A new file version issues a new URL and reloads.
 4. `GET /api/html-preview/<token>/...` serves any file under the root
-   (`app/api/html-preview/[token]/[...path]/route.ts`). HTML gets the storage
-   polyfill (`lib/html-sandbox-polyfill.ts`); everything else streams with ranges.
+   (`app/api/html-preview/[token]/[...path]/route.ts`). HTML is decoded as UTF-8
+   only (unlike Source, no UTF-16 BOM support) and gets the storage polyfill
+   (`lib/html-sandbox-polyfill.ts`); everything else streams with ranges.
    Both use `Cache-Control: no-cache, no-transform` so Next does not compress
    the preview or change the bytes served for a range.
 
-Files reachable only as a session reference (outside every allowed root) get
-403 from step 1 and preview inline from their text as before (`srcdoc`),
-without their relative files.
+Any non-2xx grant response or network error falls back to inline `srcdoc`
+without relative files. This includes `403` for files reachable only through
+a session reference or symlinks that escape the chosen grant root.
 
 ## Security model
 
@@ -61,10 +64,11 @@ without their relative files.
 - Module scripts (`<script type="module" src>`, `import`) always load in CORS
   mode, so local ones fail; classic `<script src>` works. Enabling them would
   make the project's JS sources readable by the page.
-- HTML over 10 MB (fully loaded in Source) previews inline, without its files.
+- HTML over 10 MiB initially opens in Source with Preview hidden. Load all in
+  Source to enable inline preview without relative assets.
 - Root-absolute references (`/img/x.png`) point at Pi Web, not the project.
 - Directory URLs do not serve `index.html`.
 - Pi Web sets `X-Frame-Options: SAMEORIGIN` globally, so an HTML preview that
   frames another project HTML file in a nested iframe is blocked.
-- A changed image (without a change to the HTML) shows after a manual reload of
-  the preview.
+- If only a relative asset changes, reload by switching Source → Preview,
+  reopening the tab, or reloading the frame from the browser context menu.

@@ -4,7 +4,7 @@
 
 `ctx.shutdown()` 记录退出请求，等待绑定、当前 prompt、手动 compaction、Bash 和正在执行的变更完成；等待期间仍接受 Stop、steer 和 follow-up，不预先关闭 admission。空闲后使用现有五秒 `session_shutdown` 清理期限，最终 dispose/unregister，然后通过 SSE 发 `session_ended`，最后关闭流。已经在 `session_start` 中结束的冷启动 wrapper 也回放终止事件；清理期间新订阅不会被当作 idle 回收重连。
 
-结束只影响当前视图的连接实例：它停止主动/被动重连，保留 transcript、标签位置、分屏和草稿，以现有通知栏持续提示只读状态，禁用 composer。用户关闭再打开标签或刷新页面得到新的连接，可以正常恢复同一个 session id；没有进程级永久禁止重开列表。与上游自动关闭标签不同，稳定标签组件是本项目保留草稿、滚动位置和 split pane 的边界，因此不强制切走。
+结束只影响当前视图的连接实例：它停止主动/被动重连，保留 transcript、标签位置、分屏和草稿，以现有通知栏持续提示只读状态，禁用 composer。用户关闭再打开标签或刷新页面得到新的连接，可以正常恢复同一个 session id；没有进程级永久禁止重开列表。页面不自动关闭或切走标签；稳定挂载的标签保留草稿、滚动位置和 split pane。
 
 结束视图的整个 composer 控件区（含模型、thinking、tools、compact）禁用，分支面板保留行但不提供导航操作。hook 和窗格顶栏的公共 agent 命令入口按视图状态拒绝全部 RPC（包括可能隐式启动 runtime 的查询），以挡住旧回调或已经打开的菜单；模型、thinking、tools 的乐观偏好更新也在结束后跳过。这个限制不在服务端保存，关闭重开不受影响。
 
@@ -16,7 +16,7 @@
 
 仅可见 custom 的空闲 `message_end` 请求历史刷新（隐藏判定复用 `message-display.ts`），不直接把 SSE 对象塞进 transcript；SDK 已先保存消息，因此 HTTP 快照提供真实 entry id、leaf 和树。同步连发共用一次读取，读取期间的后续通知只追加一次读取。通知递增既有 local-append fence，旧 HTTP 响应不能覆盖它；空闲读取跨运行、分支、会话切换或卸载时丢弃。Bash 和导航期间推迟刷新，完成后再读，避免 pending command 与已保存记录双显。
 
-与上游的 tail/cache 增量方案不同，本项目复用 `/sessions/[id]` 和 `mergeLoadedHistory`，同步刷新 leaf/tree，Clone 无需另存 leaf。空闲请求带最后已加载 entry 的 `anchor`，服务端仅在它属于当前分支时扩展尾窗以保证重叠：超长连发也不丢间隙，合并保留已经向上翻出的分页。普通刷新和分页行为不变。
+空闲同步复用 `/sessions/[id]` 和 `mergeLoadedHistory` 刷新 leaf/tree；Clone 无需另存 leaf。空闲请求带最后已加载 entry 的 `anchor`，服务端仅在它属于当前分支时扩展尾窗以保证重叠：超长连发也不丢间隙，合并保留已经向上翻出的分页。普通刷新和分页行为不变。
 
 ## 启动和重载诊断
 
@@ -28,7 +28,7 @@ SDK service diagnostics、loader errors/warnings 和绑定时 `session_start` �
 
 消息 Fork 和 `/clone` 在复制锁之外询问已绑定的 `session_before_fork`，分别使用目标消息 `before` 和 leaf `at`。扩展取消不写文件，Clone 的扩展取消不显示“空会话”错误。Stop 期间被 SDK 吞掉的对话框异常也按取消处理；等待结束后重新检查忙碌状态、删除预留及目标。运行中消息 Fork 走非破坏性的磁盘复制，仍在目标消息之前截断；若扩展注册了 `session_before_fork`，必须等运行结束后再分叉，避免绕过守卫。`/clone` 仍只在空闲时使用。侧栏 Fork、分叉到当前 leaf 和旁问不询问扩展。
 
-prompt、reload、tree navigation 和 compact 都会更新此前 Stop 已取消的 UI controller。SDK 的 tree hook 内部吞掉异常后仍可能移动分支；本改动不接管 SDK 的树导航事务。
+prompt、reload、tree navigation 和 compact 都会更新此前 Stop 已取消的 UI controller。树导航事务由 SDK 管理；tree hook 内部吞掉异常后仍可能移动分支。
 
 ## 编辑器文本
 
