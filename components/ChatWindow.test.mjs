@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Script } from "node:vm";
-import { createJiti } from "jiti";
+import { jiti } from "../lib/__fixtures__/test-helpers.mjs";
 import ts from "typescript";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -11,8 +11,7 @@ import { MOUNTED_GROUP_LIMIT } from "../lib/chat-lazy-load.ts";
 
 // === ChatWindow.attach-files.test.mjs ===
 {
-const jiti = createJiti(import.meta.url);
-const { dropMentionText, splitDroppedItems } = await jiti.import("../lib/file-upload-client.ts");
+const { dropMentionText, splitDroppedItems } = await jiti.import("@/lib/file-upload-client.ts");
 
 const sourceText = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
 const source = ts.createSourceFile("ChatWindow.tsx", sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -147,16 +146,15 @@ test("only successful writes request explorer refresh, not skipped files or fail
 
 // === ChatWindow.hidden-window.test.mjs ===
 {
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-const display = await jiti.import("../lib/message-display.ts");
-const lazy = await jiti.import("../lib/chat-lazy-load.ts");
-const outline = await jiti.import("../lib/chat-outline-jump.ts");
-const modelTiming = await jiti.import("../lib/model-timing.ts");
-const agyTodo = await jiti.import("../lib/agy-todo.ts");
-const { agyDelegationLabel, toolPresentation } = await jiti.import("../lib/tool-names.ts");
-const { imageToolDisplayKind } = await jiti.import("../lib/image-generation.ts");
-const { enLocale } = await jiti.import("../lib/i18n/messages/en.ts");
-const { translateMessage } = await jiti.import("../lib/i18n/format.ts");
+const display = await jiti.import("@/lib/message-display.ts");
+const lazy = await jiti.import("@/lib/chat-lazy-load.ts");
+const outline = await jiti.import("@/lib/chat-outline-jump.ts");
+const modelTiming = await jiti.import("@/lib/model-timing.ts");
+const agyTodo = await jiti.import("@/lib/agy-todo.ts");
+const { agyDelegationLabel, toolPresentation } = await jiti.import("@/lib/tool-names.ts");
+const { imageToolDisplayKind } = await jiti.import("@/lib/image-generation.ts");
+const { enLocale } = await jiti.import("@/lib/i18n/messages/en.ts");
+const { translateMessage } = await jiti.import("@/lib/i18n/format.ts");
 const file = ts.createSourceFile("ChatWindow.tsx", readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function find(node, predicate) {
   if (predicate(node)) return node;
@@ -634,7 +632,7 @@ const {
   nextOutlineTargetIndex,
   resolveActiveLocateEntryId,
   shouldAbortLocateOnLeafChange,
-} = await createJiti(import.meta.url).import("../lib/chat-outline-jump.ts");
+} = await jiti.import("@/lib/chat-outline-jump.ts");
 
 const page = (ids, cursor, hasMore = true) => ({ entryIds: ids, oldestEntryId: cursor, hasMore });
 
@@ -771,7 +769,7 @@ test("keeps one process group identity from streaming into the persisted assista
   const [streamingKey, persistedKey] = expressions.map((expression) => (
     new Function("messageKeys", "firstIdx", `return ${expression};`)
   ));
-  const { carryMessageKeys, messageRenderKeys } = await createJiti(import.meta.url).import("../lib/message-keys.ts");
+  const { carryMessageKeys, messageRenderKeys } = await jiti.import("@/lib/message-keys.ts");
   for (const entryIds of [[], ["anchor"]]) {
     const firstIdx = entryIds.length;
     const prompt = { role: "user", content: "question", timestamp: 1 };
@@ -788,9 +786,8 @@ test("keeps one process group identity from streaming into the persisted assista
 });
 
 test("live process turn meta cache reuses stable process blocks, invalidates on timing or block changes, and clears when turn ends", async () => {
-  const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-  const { extractTurnWrittenFiles } = await jiti.import("../lib/turn-written-files.ts");
-  const { summarizeTurnActivity } = await jiti.import("../lib/turn-activity.ts");
+  const { extractTurnWrittenFiles } = await jiti.import("@/lib/turn-written-files.ts");
+  const { summarizeTurnActivity } = await jiti.import("@/lib/turn-activity.ts");
 
   const start = source.indexOf("  const liveProcessSummaryCacheRef = useRef<");
   const end = source.indexOf("  const streamingPlan =");

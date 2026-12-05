@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
-import { createJiti } from "jiti";
+import { jiti } from "../lib/__fixtures__/test-helpers.mjs";
 import vm, { Script } from "node:vm";
 import { newTerminalTab, restoreTerminalTabs } from "./terminal-tab-state.ts";
 
@@ -15,7 +15,7 @@ const shellFile = ts.createSourceFile("AppShell.tsx", source, ts.ScriptTarget.La
 const {
   openSessionInNewTab, openSessionPreview, openDraftInTabs, closeChatTab, closeChatTabs,
   switchSessionInPlace, promoteDraftToSession, mergeChatTabPanes,
-} = await createJiti(import.meta.url).import("../lib/chat-tab-state.ts");
+} = await jiti.import("@/lib/chat-tab-state.ts");
 
 function shellCallback(name, scope) {
   const find = (node) => {
@@ -193,9 +193,9 @@ test("chat file-change prop invokes the shared coalesced explorer refresh", (t) 
 
 // === AppShell.file-tabs.test.mjs ===
 {
-const { panelChangesScope, panelDockFor, panelViewCwd, panelDockToggleWidth, panelWorktreeFetchCwd, panelWorktreeInfo } = await createJiti(import.meta.url).import("../lib/panel-dock.ts");
+const { panelChangesScope, panelDockFor, panelViewCwd, panelDockToggleWidth, panelWorktreeFetchCwd, panelWorktreeInfo } = await jiti.import("@/lib/panel-dock.ts");
 
-const { sortFileTreeSiblings } = await createJiti(import.meta.url).import("../lib/file-tree-sort.ts");
+const { sortFileTreeSiblings } = await jiti.import("@/lib/file-tree-sort.ts");
 
 test("file tree sorts each sibling group naturally with directories first in both directions", () => {
   const entries = [
@@ -314,7 +314,7 @@ test("Android Back closes the phone drawer and the full-screen file panel first,
 
 // === AppShell.session-fork.test.mjs ===
 {
-const { openSessionInNewTab, pinSessionTab, chatTabPane } = await createJiti(import.meta.url).import("../lib/chat-tab-state.ts");
+const { openSessionInNewTab, pinSessionTab, chatTabPane } = await jiti.import("@/lib/chat-tab-state.ts");
 const shellText = readFileSync(new URL("./AppShell.tsx", import.meta.url), "utf8");
 const source = ts.createSourceFile("AppShell.tsx", shellText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const component = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "AppShell");
@@ -401,8 +401,7 @@ test("sidebar refusal is visible and releases the guard", async () => {
 
 // === AppShell.session-opening.test.mjs ===
 {
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-const tabState = await jiti.import("../lib/chat-tab-state.ts");
+const tabState = await jiti.import("@/lib/chat-tab-state.ts");
 const source = ts.createSourceFile("AppShell.tsx", await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function find(node, predicate) {
   if (predicate(node)) return node;
@@ -731,9 +730,8 @@ test("mobile drawer actions preserve both open and collapsed desktop sidebar pre
 // === AppShell.stale-cwd.test.mjs ===
 {
 const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
-const jiti = createJiti(import.meta.url);
-const { withoutCwdParameter } = await jiti.import("../lib/initial-navigation.ts");
-const { missingCwdFromBody } = await jiti.import("../lib/missing-cwd.ts");
+const { withoutCwdParameter } = await jiti.import("@/lib/initial-navigation.ts");
+const { missingCwdFromBody } = await jiti.import("@/lib/missing-cwd.ts");
 const helper = source.slice(source.indexOf("function forgetRequestedCwd("), source.indexOf("\nexport function AppShell()"));
 const compile = (code) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 
@@ -798,7 +796,7 @@ test("validation forgets only a typed missing folder, and ignores aborted reques
 });
 
 test("the recovery button dismisses the request and opens a fresh draft when the sidebar adopts a project", async () => {
-  const { openDraftInTabs } = await jiti.import("../lib/chat-tab-state.ts");
+  const { openDraftInTabs } = await jiti.import("@/lib/chat-tab-state.ts");
   const openRecoveryComposerRef = { current: false };
   const updates = [];
   const { context, replaced } = setup("?cwd=/gone&theme=dark", {
@@ -904,7 +902,7 @@ test("storage corruption cannot create invalid or duplicate terminal tabs", () =
 
 // === AppShell.workspace.test.mjs ===
 {
-const helpers = await createJiti(import.meta.url).import("../lib/chat-workspace-state.ts");
+const helpers = await jiti.import("@/lib/chat-workspace-state.ts");
 const text = readFileSync(new URL("./AppShell.tsx", import.meta.url), "utf8");
 const start = text.indexOf("  useEffect(() => {\n    if (chatWorkspaceRestored ||");
 const code = text.slice(start, text.indexOf("  const handleFocusPane =", start));

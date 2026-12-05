@@ -1,29 +1,27 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createJiti } from "jiti";
+import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import ts from "typescript";
 import vm, { Script } from "node:vm";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { setImmediate as _setImmediatePromise } from "node:timers/promises";
 
-const sharedJiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
-const React = await sharedJiti.import("react");
-const { renderToStaticMarkup } = await sharedJiti.import("react-dom/server");
-const { I18nProvider } = await sharedJiti.import("@/hooks/useI18n");
-const { getSessionListIndices, SessionItem, SessionActivitySummary } = await sharedJiti.import("./SessionSidebar.tsx");
+const React = await jitiJsx.import("react");
+const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
+const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
+const { getSessionListIndices, SessionItem, SessionActivitySummary } = await jitiJsx.import("@/components/SessionSidebar.tsx");
 
 // === SessionSidebar.test.mjs ===
 {
-const jiti = sharedJiti;
-const { parseUnreadMarks, sameUnreadMarks, withoutReadMarks, hasRecentAttention } = await jiti.import("../lib/unread-state.ts");
+const { parseUnreadMarks, sameUnreadMarks, withoutReadMarks, hasRecentAttention } = await jitiJsx.import("@/lib/unread-state.ts");
 
 const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
 test("a folded group shows only its most urgent state as one dot, without counts", async () => {
-  const React = await jiti.import("react");
-  const { renderToStaticMarkup } = await jiti.import("react-dom/server");
-  const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+  const React = await jitiJsx.import("react");
+  const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
+  const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
   const render = (activity, props = {}) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SessionActivitySummary, { activity, ...props })));
   const base = { awaiting: 0, running: 0, unread: 0, error: 0, keepalive: 0 };
   const dots = (html) => [...html.matchAll(/data-status="(\w+)"/g)].map((match) => match[1]);
@@ -131,9 +129,9 @@ test("background completion waits across waves, respects Stop, and treats either
 });
 
 test("session rows use one compact line without message counts", async () => {
-  const React = await jiti.import("react");
-  const { renderToStaticMarkup } = await jiti.import("react-dom/server");
-  const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+  const React = await jitiJsx.import("react");
+  const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
+  const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
   const title = "A complete title " + "long enough to overflow ".repeat(5);
   const html = renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SessionItem, {
     session: { id: "example", name: title, firstMessage: "", modified: new Date(Date.now() - 120 * 60_000).toISOString(), messageCount: 987654 },
@@ -183,9 +181,9 @@ test("session windows stay valid after a project shrinks and before the viewport
 });
 
 test("a row's state is one dot left of the title; waiting and error also replace the time with a word", async () => {
-  const React = await jiti.import("react");
-  const { renderToStaticMarkup } = await jiti.import("react-dom/server");
-  const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+  const React = await jitiJsx.import("react");
+  const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
+  const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
   const session = { id: "parked", name: "Parked", firstMessage: "", modified: new Date().toISOString(), messageCount: 1 };
   const render = (props) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SessionItem, {
     session, isSelected: false, onClick() {}, onTogglePin() {}, ...props,
@@ -218,12 +216,11 @@ test("a row's state is one dot left of the title; waiting and error also replace
 
 // === SessionSidebar.archive.test.mjs ===
 {
-const jiti = sharedJiti;
-const familyHelpers = await jiti.import("../lib/session-family.ts");
-const { workspaceKeyOf } = await jiti.import("../lib/workspace-key.ts");
-const { applyProjectOrderUpdate } = await jiti.import("../lib/project-groups.ts");
+const familyHelpers = await jitiJsx.import("@/lib/session-family.ts");
+const { workspaceKeyOf } = await jitiJsx.import("@/lib/workspace-key.ts");
+const { applyProjectOrderUpdate } = await jitiJsx.import("@/lib/project-groups.ts");
 const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
-const { selectionFamilies } = await jiti.import("../lib/session-selection.ts");
+const { selectionFamilies } = await jitiJsx.import("@/lib/session-selection.ts");
 const noop = () => {};
 const reactDom = createRequire(import.meta.url)("react-dom");
 
@@ -499,7 +496,7 @@ test("selection toolbar exposes tri-state select-all, disables empty actions, an
   for (const archiveView of [false, true]) {
     let selection = { ids: new Set(["a"]) };
     const element = execute(bar, {
-      React, selectionBusy: false, archiveView, ToolbarIconButton: "button",
+      React, selectionBusy: false, archiveView, toolbarButtonStyle: {}, Icon: "svg",
       selectionSummary: { ids: [], all: false, indeterminate: true }, eligibleSelectionIds: ["a", "b"],
       t: (key) => key, setSelection: (edit) => { selection = edit(selection); },
       archiveSelection: noop, setDeleteConfirm: noop,
@@ -559,7 +556,7 @@ test("eligibility changes reconcile the stored selection rather than only maskin
 // === SessionSidebar.read-retry.test.mjs ===
 {
 const setImmediate = _setImmediatePromise;
-const { withoutReadMarks } = await createJiti(import.meta.url).import("../lib/unread-state.ts");
+const { withoutReadMarks } = await jiti.import("@/lib/unread-state.ts");
 
 const text = readFileSync(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
 const ast = ts.createSourceFile("SessionSidebar.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -674,7 +671,7 @@ test("polls send known read versions and retain omitted reads while adopting upd
 
 // === SessionSidebar.reveal.test.mjs ===
 {
-const { sessionRevealScrollTop } = await createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true }).import("./SessionSidebar.tsx");
+const { sessionRevealScrollTop } = await jitiJsx.import("@/components/SessionSidebar.tsx");
 const source = readFileSync(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
 const code = source.slice(source.indexOf("  // \"Show in sidebar\" (a chat tab's menu)"), source.indexOf("  const pinnedActivity ="));
 const script = new Script(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText);
@@ -861,7 +858,7 @@ test("a different project's write is independent and a single failure restores i
   await first;
 });
 
-const { getSessionListIndices } = await createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true }).import("./SessionSidebar.tsx");
+const { getSessionListIndices } = await jitiJsx.import("@/components/SessionSidebar.tsx");
 
 test("virtualization retains the renaming project as well as the focused session across scrolls", () => {
   const workspaceRows = Array.from({ length: 2000 }, (_, index) => index % 20 === 0
@@ -932,10 +929,8 @@ const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), 
 test("clicking + on an unselected project only treats 403 as removed when a different repo root exists", async () => {
   const { stripTypeScriptTypes } = await import("node:module");
   const vm = await import("node:vm");
-  const { createJiti } = await import("jiti");
-  const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
-  const { missingCwdFromBody } = await jiti.import("../lib/missing-cwd.ts");
-  const { newSessionCwdIsGone, newSessionCwdOf } = await jiti.import("../lib/worktree-recovery.ts");
+  const { missingCwdFromBody } = await jiti.import("@/lib/missing-cwd.ts");
+  const { newSessionCwdIsGone, newSessionCwdOf } = await jiti.import("@/lib/worktree-recovery.ts");
 
   const start = source.indexOf("const createSessionForCwd = (cwd: string | null) => {");
   const end = source.indexOf("\n  // Opt-in pre-1.1.3 layout:", start);

@@ -1,6 +1,7 @@
 "use client";
 
-import { useSyncExternalStore, type MouseEventHandler } from "react";
+import type { MouseEventHandler } from "react";
+import { createExternalStore, readStorage, writeStorage } from "@/lib/client-storage";
 import { restoreReadingAnchor, type ChatReadingAnchor } from "@/lib/chat-reading-anchor";
 
 /** Reading preferences for Markdown blocks, toggled from any block and shared by all (per browser). */
@@ -17,20 +18,18 @@ const ATTRIBUTES: Record<MarkdownLayoutKey, string> = {
 };
 
 const values: Partial<Record<MarkdownLayoutKey, boolean>> = {};
-const listeners = new Set<() => void>();
+const stores = {
+  codeWrap: createExternalStore(() => read("codeWrap"), false),
+  tableFit: createExternalStore(() => read("tableFit"), false),
+};
 
 function read(key: MarkdownLayoutKey): boolean {
   if (typeof window === "undefined") return false;
   if (values[key] === undefined) {
-    try { values[key] = window.localStorage.getItem(STORAGE_KEYS[key]) === "1"; } catch { values[key] = false; }
+    values[key] = readStorage(STORAGE_KEYS[key]) === "1";
     document.documentElement.toggleAttribute(ATTRIBUTES[key], values[key]);
   }
   return values[key]!;
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
 }
 
 function toggle(key: MarkdownLayoutKey, button: HTMLButtonElement): void {
@@ -47,11 +46,11 @@ function toggle(key: MarkdownLayoutKey, button: HTMLButtonElement): void {
   values[key] = next;
   document.documentElement.toggleAttribute(ATTRIBUTES[key], next);
   for (const [box, anchor] of anchors) restoreReadingAnchor(box, anchor);
-  try { window.localStorage.setItem(STORAGE_KEYS[key], next ? "1" : "0"); } catch { /* best effort */ }
-  listeners.forEach((listener) => listener());
+  writeStorage(STORAGE_KEYS[key], next ? "1" : "0");
+  stores[key].emit();
 }
 
 export function useMarkdownLayout(key: MarkdownLayoutKey): [boolean, MouseEventHandler<HTMLButtonElement>] {
-  const value = useSyncExternalStore(subscribe, () => read(key), () => false);
+  const value = stores[key].useSnapshot();
   return [value, (event) => toggle(key, event.currentTarget)];
 }

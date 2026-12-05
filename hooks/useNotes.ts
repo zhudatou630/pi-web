@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
+import { createExternalStore } from "@/lib/client-storage";
 import type { Note, NoteKind } from "@/lib/notes-store";
 
 export type { Note, NoteKind };
 
 // One copy per page, shared by the Notes view and every composer's + menu (docs/notes.md).
 let notes: Note[] | null = null;
-const listeners = new Set<() => void>();
+const store = createExternalStore(() => notes, null);
 /**
  * Unsaved local text and the server version it was based on, kept across editor unmounts: a
  * reopened editor resumes from both, so its next save still conflicts if another client saved.
@@ -18,7 +19,7 @@ let mutations = 0;
 
 function publish(next: Note[]) {
   notes = next;
-  listeners.forEach((listener) => listener());
+  store.emit();
 }
 
 function upsert(note: Note) {
@@ -160,14 +161,9 @@ export function settleNoteDraft(previousBase: Note, saved: Note, sentText: strin
   else if (draft.base.updatedAt === previousBase.updatedAt) drafts.set(saved.id, { base: saved, text: draft.text });
 }
 
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-}
-
 /** All notes (null until the first load). Loads once per page and again when the page comes back. */
 export function useNotes(): Note[] | null {
-  const value = useSyncExternalStore(subscribe, () => notes, () => null);
+  const value = store.useSnapshot();
   useEffect(() => {
     if (notes === null) void refreshNotes();
     const onVisible = () => { if (document.visibilityState === "visible") void refreshNotes(); };

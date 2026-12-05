@@ -1,7 +1,10 @@
 "use client";
 
+import { readStorage, writeStorage } from "@/lib/client-storage";
+import { Icon } from "./Icons";
+
 import type { MessageKey } from "@/lib/i18n/types";
-import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode, type Ref } from "react";
+import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { isImeComposing } from "@/lib/ime";
 import { attentionExpiresIn, hasRecentAttention, parseUnreadMarks, sameUnreadMarks, withoutReadMarks, UNREAD_SESSIONS_STORAGE_KEY, type UnreadMarks } from "@/lib/unread-state";
 import type { SessionInfo } from "@/lib/types";
@@ -83,70 +86,9 @@ export function deleteRefusalText(t: ReturnType<typeof useI18n>["t"], data: { co
   return data.error ?? t("sidebar.deleteFailed");
 }
 
-function ToolbarIconButton({
-  onClick,
-  title,
-  disabled,
-  skipHover,
-  color,
-  background = "none",
-  marginRight,
-  ariaPressed,
-  className,
-  buttonRef,
-  children,
-}: {
-  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
-  title: string;
-  disabled?: boolean;
-  skipHover?: boolean;
-  color: string;
-  background?: string;
-  marginRight?: number;
-  ariaPressed?: boolean;
-  className?: string;
-  buttonRef?: Ref<HTMLButtonElement>;
-  children: ReactNode;
-}) {
-  const enter = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (disabled || skipHover) return;
-    e.currentTarget.style.color = "var(--text)";
-    e.currentTarget.style.background = "var(--bg-hover)";
-  };
-  const leave = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (disabled || skipHover) return;
-    e.currentTarget.style.color = color;
-    e.currentTarget.style.background = background;
-  };
-  return (
-    <button
-      ref={buttonRef}
-      onClick={onClick}
-      disabled={disabled}
-      title={title}
-      aria-label={title}
-      aria-pressed={ariaPressed}
-      className={className}
-      style={{
-        position: "relative",
-        display: "flex", alignItems: "center", justifyContent: "center",
-        width: 22, height: 22, padding: 0, marginRight,
-        background,
-        border: "none",
-        color,
-        cursor: disabled ? "default" : "pointer",
-        borderRadius: 4,
-        flexShrink: 0,
-        opacity: disabled ? 0.6 : 1,
-        transition: "color var(--motion-slow), background var(--motion-slow)",
-      }}
-      onMouseEnter={enter}
-      onMouseLeave={leave}
-    >
-      {children}
-    </button>
-  );
-}
+
+
+const toolbarButtonStyle = { position: "relative", width: 22, height: 22, transition: "color var(--motion-slow), background var(--motion-slow)" } as const;
 
 function PinIcon({ size }: { size: number }) {
   return (
@@ -169,11 +111,11 @@ function ProjectFolderIcon({ open, pinnedLabel }: { open: boolean; pinnedLabel?:
   }
   return (
     <span className="sidebar-section-gutter workspace-folder-icon">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <Icon size={14}>
         {open
           ? <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-1.94V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
           : <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />}
-      </svg>
+      </Icon>
     </span>
   );
 }
@@ -182,7 +124,7 @@ function ProjectFolderIcon({ open, pinnedLabel }: { open: boolean; pinnedLabel?:
 function FolderGroupIcon({ open }: { open: boolean }) {
   return (
     <span className="sidebar-section-gutter workspace-folder-icon">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <Icon size={14}>
         {open ? (
           <>
             <path d="M2 9v10a2 2 0 0 0 2 2h13" />
@@ -194,7 +136,7 @@ function FolderGroupIcon({ open }: { open: boolean }) {
             <path d="M2 8v11a2 2 0 0 0 2 2h14" />
           </>
         )}
-      </svg>
+      </Icon>
     </span>
   );
 }
@@ -326,83 +268,21 @@ const RUNNING_SESSIONS_POLL_MS = 2500;
 const HIDDEN_RUNNING_SESSIONS_POLL_MS = 30_000;
 
 function loadExpandedWorkspaceKeys(): Set<string> | null {
-  if (typeof window === "undefined") return null;
+  const raw = readStorage(WORKSPACE_EXPANSION_STORAGE_KEY);
+  if (!raw) return null;
   try {
-    const raw = window.localStorage.getItem(WORKSPACE_EXPANSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
+    const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) ? new Set(parsed.filter((key): key is string => typeof key === "string")) : null;
-  } catch {
-    return null;
-  }
+  } catch { return null; }
 }
 
-function saveExpandedWorkspaceKeys(keys: Set<string>): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(WORKSPACE_EXPANSION_STORAGE_KEY, JSON.stringify([...keys]));
-  } catch {
-    // Persistence is best-effort.
-  }
-}
-
-function loadSidebarGrouping(): SidebarGrouping {
-  if (typeof window === "undefined") return "project";
-  try {
-    return parseSidebarGrouping(window.localStorage.getItem(SIDEBAR_GROUPING_STORAGE_KEY));
-  } catch {
-    return "project";
-  }
-}
-
-function loadSidebarOrdering(): SidebarOrdering {
-  if (typeof window === "undefined") return "updated";
-  try {
-    return parseSidebarOrdering(window.localStorage.getItem(SIDEBAR_ORDERING_STORAGE_KEY));
-  } catch {
-    return "updated";
-  }
-}
-
-function saveSidebarChoice(key: string, value: string): void {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    // Persistence is best-effort.
-  }
-}
-
-function loadLastCustomCwd(): string {
-  if (typeof window === "undefined") return "";
-  try {
-    return window.localStorage.getItem(LAST_CUSTOM_CWD_STORAGE_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function saveLastCustomCwd(cwd: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(LAST_CUSTOM_CWD_STORAGE_KEY, cwd);
-  } catch {
-    // Persistence is best-effort.
-  }
-}
-
-function loadUnreadMarks(): UnreadMarks {
-  if (typeof window === "undefined") return new Map();
-  try {
-    return parseUnreadMarks(window.localStorage.getItem(UNREAD_SESSIONS_STORAGE_KEY));
-  } catch { return new Map(); }
-}
-
-function saveUnreadMarks(marks: UnreadMarks): void {
-  try {
-    if (marks.size === 0) window.localStorage.removeItem(UNREAD_SESSIONS_STORAGE_KEY);
-    else window.localStorage.setItem(UNREAD_SESSIONS_STORAGE_KEY, JSON.stringify(Object.fromEntries(marks)));
-  } catch { /* storage is best-effort */ }
-}
+const saveExpandedWorkspaceKeys = (keys: Set<string>) => writeStorage(WORKSPACE_EXPANSION_STORAGE_KEY, JSON.stringify([...keys]));
+const loadSidebarGrouping = () => parseSidebarGrouping(readStorage(SIDEBAR_GROUPING_STORAGE_KEY));
+const loadSidebarOrdering = () => parseSidebarOrdering(readStorage(SIDEBAR_ORDERING_STORAGE_KEY));
+const loadLastCustomCwd = () => readStorage(LAST_CUSTOM_CWD_STORAGE_KEY) ?? "";
+const saveLastCustomCwd = (cwd: string) => writeStorage(LAST_CUSTOM_CWD_STORAGE_KEY, cwd);
+const loadUnreadMarks = () => parseUnreadMarks(readStorage(UNREAD_SESSIONS_STORAGE_KEY));
+const saveUnreadMarks = (marks: UnreadMarks) => writeStorage(UNREAD_SESSIONS_STORAGE_KEY, marks.size ? JSON.stringify(Object.fromEntries(marks)) : null);
 
 /** Substitute the home dir prefix with ~ */
 function displayCwd(cwd: string, homeDir?: string): string {
@@ -1918,7 +1798,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     setFilterOpen(false);
     if (next === grouping) return;
     setGrouping(next);
-    saveSidebarChoice(SIDEBAR_GROUPING_STORAGE_KEY, next);
+    writeStorage(SIDEBAR_GROUPING_STORAGE_KEY, next);
     // Selecting acts on one project's rows, which the status and time groupings do not show.
     setSelection(null);
     setDeleteConfirm(null);
@@ -1926,7 +1806,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const chooseOrdering = (next: SidebarOrdering) => {
     setFilterOpen(false);
     setOrdering(next);
-    saveSidebarChoice(SIDEBAR_ORDERING_STORAGE_KEY, next);
+    writeStorage(SIDEBAR_ORDERING_STORAGE_KEY, next);
   };
   const startNewSession = () => createSessionForCwd(selectedCwd ?? workspaceProjects[0]?.root ?? null);
 
@@ -2132,9 +2012,9 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           aria-haspopup="dialog"
           aria-expanded={sessionSearchOpen}
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <Icon size={16}>
             <circle cx="11" cy="11" r="7" /><path d="m21 21-4.5-4.5" />
-          </svg>
+          </Icon>
         </button>
         <div ref={filterMenuRef} className="sidebar-filter" style={{ marginLeft: "auto" }}>
           <button
@@ -2146,7 +2026,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
             aria-haspopup="menu"
             aria-expanded={filterOpen}
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 6h18M6.5 12h11M10 18h4" /></svg>
+            <Icon size={16}><path d="M3 6h18M6.5 12h11M10 18h4" /></Icon>
           </button>
           {filterOpen && (
             <div role="menu" aria-label={t("sidebar.filterMenu")} className="menu-surface sidebar-filter-menu">
@@ -2227,10 +2107,10 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
             title={t("common.settings")}
             aria-label={t("common.settings")}
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={16}>
               {/* Three dots: the lightest mark in the row (a gear, sliders and blocks read heavy). */}
               <circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" />
-            </svg>
+            </Icon>
           </button>
         )}
       </div>
@@ -2239,7 +2119,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           <span className="sidebar-section-gutter">
             {/* Cursor's New Chat glyph: a paper plane seen nose-on. Its heavy top edge is drawn low so the ink's
                 centre of mass meets the label's (measured: within 0.2px), not the box's centre. */}
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3.5 8h17L11.5 22.5l-2-6.5z" /><path d="M20.5 8 9.5 16" /></svg>
+            <Icon size={16}><path d="M3.5 8h17L11.5 22.5l-2-6.5z" /><path d="M20.5 8 9.5 16" /></Icon>
           </span>
           <span>{t("sidebar.newSession")}</span>
         </button>
@@ -2249,7 +2129,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           <button type="button" className="sidebar-nav-item" aria-pressed={routinesOpen} onClick={onToggleRoutines}>
             <span className="sidebar-section-gutter">
               {/* Cursor's Automations glyph: a small robot, its body raised so the ink's centre meets the label's. */}
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3.5" y="7" width="17" height="13" rx="2.5" /><path d="M12 7V2.5" /><path d="M9 12v3M15 12v3" /></svg>
+              <Icon size={16}><rect x="3.5" y="7" width="17" height="13" rx="2.5" /><path d="M12 7V2.5" /><path d="M9 12v3M15 12v3" /></Icon>
             </span>
             <span>{t("routines.title")}</span>
           </button>
@@ -2292,9 +2172,9 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
               setDeleteConfirm({ kind: "selection", x: rect.right - 150, y: rect.bottom + 2 });
             }}>{t("sidebar.delete")}</button>
           </div>
-          <ToolbarIconButton onClick={() => { if (!selectionBusy) { setSelection(null); setDeleteConfirm(null); } }} title={t("sidebar.cancel")} color="var(--text-dim)">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
-          </ToolbarIconButton>
+          <button type="button" className="ghost-icon-button" style={toolbarButtonStyle} onClick={() => { if (!selectionBusy) { setSelection(null); setDeleteConfirm(null); } }} title={t("sidebar.cancel")} aria-label={t("sidebar.cancel")}>
+            <Icon size={13} strokeLinejoin={undefined}><path d="M18 6 6 18" /><path d="m6 6 12 12" /></Icon>
+          </button>
         </div>
       ) : flatView ? null : (
       <div ref={dropdownRef} className="sidebar-section-row" style={{ position: "relative" }}>
@@ -2605,7 +2485,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                     </button>
                     )}
                     <span className="workspace-row-action">
-                      <ToolbarIconButton
+                      <button
+                        type="button"
                         onClick={() => {
                           setExpandedWorkspaceKeys((current) => {
                             const next = new Set(current ?? defaultExpandedWorkspaceKeys);
@@ -2616,12 +2497,12 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                           createSessionForCwd(workspaceCwd);
                         }}
                         title={t("sidebar.newSessionTitle", { path: workspaceCwd })}
-                        color="var(--text-dim)"
-                        className="workspace-new-session"
-                        marginRight={6}
+                        aria-label={t("sidebar.newSessionTitle", { path: workspaceCwd })}
+                        className="ghost-icon-button workspace-new-session"
+                        style={{ ...toolbarButtonStyle, marginRight: 6 }}
                       >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
-                      </ToolbarIconButton>
+                        <Icon size={14}><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></Icon>
+                      </button>
                     </span>
                   </div>
                 );
@@ -2849,9 +2730,9 @@ export function SessionItem({
   const { locale, t } = useI18n();
   const worktree = session.isWorktree && session.branch ? (
     <span role="img" className="session-row-worktree" title={`Worktree: ${session.branch}\n${session.cwd}`} aria-label={`Worktree: ${session.branch}`}>
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <Icon size={12}>
         <line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" />
-      </svg>
+      </Icon>
     </span>
   ) : null;
   const [hovered, setHovered] = useState(false);
@@ -3178,11 +3059,11 @@ export function SessionItem({
                     cursor: "pointer", flexShrink: 0,
                   }}
                 >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <Icon size={13}>
                     <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
                     <polyline points="15 3 21 3 21 9" />
                     <line x1="10" y1="14" x2="21" y2="3" />
-                  </svg>
+                  </Icon>
                 </button>
               )}
             </div>

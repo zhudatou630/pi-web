@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createJiti } from "jiti";
+import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 
-const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
-const { AgyTodoChecklist, ToolCallBlock } = await jiti.import("./MessageView.tsx");
-const { I18nProvider, useI18n } = await jiti.import("../hooks/useI18n.tsx");
-const { readAgyTodoPlan } = await jiti.import("../lib/agy-todo.ts");
+const { AgyTodoChecklist, ToolCallBlock } = await jitiJsx.import("@/components/MessageView.tsx");
+const { I18nProvider, useI18n } = await jitiJsx.import("@/hooks/useI18n.tsx");
+const { readAgyTodoPlan } = await jitiJsx.import("@/lib/agy-todo.ts");
 
 // Render the real process panel without loading the chat/session stack.
 const source = ts.createSourceFile("ChatWindow.tsx", await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useCallback, useEffect } from "react";
+import { readStorage, writeStorage } from "@/lib/client-storage";
 
 export const AUDIO_PREWARM_QUIET_MS = 2000;
 
@@ -32,14 +33,7 @@ function playTone(ctx: AudioContext) {
 }
 
 export function useAudio() {
-  const [enabled, setEnabled] = useState<boolean>(() => {
-    if (typeof window === "undefined") return true;
-    try {
-      return localStorage.getItem("pi-sound-enabled") !== "false";
-    } catch {
-      return true; // Storage blocked by the browser.
-    }
-  });
+  const [enabled, setEnabled] = useState(() => readStorage("pi-sound-enabled") !== "false");
 
   const enabledRef = useRef(enabled);
   useEffect(() => { enabledRef.current = enabled; }, [enabled]);
@@ -153,11 +147,7 @@ export function useAudio() {
     if (next) unlockAudio(true);
     else ctxRef.current?.suspend().catch(() => {});
     enabledRef.current = next;
-    try {
-      localStorage.setItem("pi-sound-enabled", String(next));
-    } catch {
-      // Storage blocked: the toggle still applies to this page.
-    }
+    writeStorage("pi-sound-enabled", String(next));
     setEnabled(next);
   }, [unlockAudio]);
 

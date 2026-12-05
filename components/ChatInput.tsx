@@ -1,6 +1,7 @@
 "use client";
 
 import type { MessageKey, Translate } from "@/lib/i18n/types";
+import { Icon } from "./Icons";
 import React, { memo, useRef, useState, useCallback, useEffect, useId, useLayoutEffect, useImperativeHandle, useMemo, useSyncExternalStore, forwardRef, KeyboardEvent } from "react";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
@@ -738,6 +739,51 @@ export function ModelScopeWarningBanner({ warnings }: { warnings?: string[] }) {
   );
 }
 
+function useSubmenuFlyout(panelRef: React.RefObject<HTMLDivElement | null>) {
+  const [flyout, setFlyout] = useState<{ panel: MenuRect; row: MenuRect } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancel = useCallback(() => {
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+  }, []);
+  useEffect(() => cancel, [cancel]);
+  const close = useCallback(() => { cancel(); setFlyout(null); }, [cancel]);
+  const scheduleClose = useCallback(() => {
+    cancel();
+    timer.current = setTimeout(close, FLYOUT_CLOSE_DELAY_MS);
+  }, [cancel, close]);
+  const open = useCallback((element: Element | null) => {
+    cancel();
+    const panel = rectOf(panelRef.current), row = rectOf(element);
+    if (panel && row) setFlyout({ panel, row });
+  }, [cancel, panelRef]);
+  function triggerProps(flyoutRef: React.RefObject<HTMLDivElement | null>, drill: () => void, disabled = false) {
+    return {
+      disabled, "aria-haspopup": "menu" as const, "aria-expanded": Boolean(flyout), "data-active": flyout ? true : undefined,
+      onPointerEnter(event: React.PointerEvent<HTMLButtonElement>) {
+        if (!disabled && isMousePointer(event)) open(event.currentTarget);
+      },
+      onPointerLeave(event: React.PointerEvent<HTMLButtonElement>) {
+        if (isMousePointer(event)) scheduleClose();
+      },
+      onKeyDown(event: React.KeyboardEvent<HTMLButtonElement>) {
+        if (event.key !== "ArrowRight" || disabled) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!hasFinePointer()) { drill(); return; }
+        open(event.currentTarget);
+        requestAnimationFrame(() => flyoutRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus());
+      },
+      onClick(event: React.MouseEvent<HTMLButtonElement>) {
+        if (isMousePointer(event)) { open(event.currentTarget); return; }
+        close();
+        drill();
+      },
+    };
+  }
+  return { flyout, setFlyout, cancel, close, scheduleClose, triggerProps };
+}
+
 export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
   isEditing = false, onSend, onOpenImageGeneration, onAbort, onSteer, onFollowUp, isStreaming, disabled = false, model, isAutoModelSelection, modelNames, modelList, allModelList, providerNames, modelError, missingCwd, onForkMissingCwd, modelScopeWarnings, onModelChange, modelSwitching,
   onCompact, onAbortCompaction, isCompacting, compactError, onDismissCompactError, compactResult, toolPreset, onToolPresetChange,
@@ -773,11 +819,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const quotesRef = useRef(quotes);
   quotesRef.current = quotes;
   const [controlsView, setControlsView] = useState<"root" | "tools" | "compact">("root");
-  const [controlsFlyout, setControlsFlyout] = useState<{ panel: MenuRect; row: MenuRect } | null>(null);
   const [controlsDrillMinWidth, setControlsDrillMinWidth] = useState<number | null>(null);
   const [imageMenuOpen, setImageMenuOpen] = useState(false);
   const [attachView, setAttachView] = useState<"root" | "snippets">("root");
-  const [attachFlyout, setAttachFlyout] = useState<{ panel: MenuRect; row: MenuRect } | null>(null);
   const [attachDrillMinWidth, setAttachDrillMinWidth] = useState<number | null>(null);
   const notes = useNotes();
   const snippetGroups = useMemo(
@@ -838,12 +882,16 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const attachMenuPanelRef = useRef<HTMLDivElement>(null);
   const attachFlyoutRef = useRef<HTMLDivElement>(null);
   const attachSnippetsTriggerRef = useRef<HTMLButtonElement>(null);
-  const attachFlyoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const controlsMenuRef = useRef<HTMLDivElement>(null);
   const controlsMenuPanelRef = useRef<HTMLDivElement>(null);
   const controlsFlyoutRef = useRef<HTMLDivElement>(null);
   const controlsToolsTriggerRef = useRef<HTMLButtonElement>(null);
-  const controlsFlyoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const attachSubmenu = useSubmenuFlyout(attachMenuPanelRef);
+  const controlsSubmenu = useSubmenuFlyout(controlsMenuPanelRef);
+  const { flyout: attachFlyout, setFlyout: setAttachFlyout, cancel: cancelAttachFlyoutClose,
+    close: closeAttachFlyout, scheduleClose: scheduleAttachFlyoutClose } = attachSubmenu;
+  const { flyout: controlsFlyout, setFlyout: setControlsFlyout, cancel: cancelControlsFlyoutClose,
+    close: closeControlsFlyout, scheduleClose: scheduleControlsFlyoutClose } = controlsSubmenu;
   const sendMenuRef = useRef<HTMLDivElement>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const historyMenuRef = useRef<HTMLDivElement>(null);
@@ -2105,7 +2153,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     return () => {
       document.removeEventListener("pointerdown", handler);
     };
-  }, [closeArgumentMenu, dismissHistoryMenu]);
+  }, [closeArgumentMenu, dismissHistoryMenu, setAttachFlyout, setControlsFlyout]);
 
   const contextPercent = contextUsage && contextUsage.contextWindow > 0
     ? contextUsage.percent ?? (contextUsage.tokens !== null ? (contextUsage.tokens / contextUsage.contextWindow) * 100 : null)
@@ -2168,59 +2216,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       <path d="M4 2.5 6.5 5 4 7.5" />
     </svg>
   );
-  const cancelAttachFlyoutClose = useCallback(() => {
-    if (attachFlyoutTimerRef.current !== null) {
-      clearTimeout(attachFlyoutTimerRef.current);
-      attachFlyoutTimerRef.current = null;
-    }
-  }, []);
 
-  const closeAttachFlyout = useCallback(() => {
-    cancelAttachFlyoutClose();
-    setAttachFlyout(null);
-  }, [cancelAttachFlyoutClose]);
-
-  const scheduleAttachFlyoutClose = useCallback(() => {
-    cancelAttachFlyoutClose();
-    attachFlyoutTimerRef.current = setTimeout(() => {
-      attachFlyoutTimerRef.current = null;
-      setAttachFlyout(null);
-    }, FLYOUT_CLOSE_DELAY_MS);
-  }, [cancelAttachFlyoutClose]);
-
-  const openAttachFlyout = useCallback((rowElement: Element | null) => {
-    cancelAttachFlyoutClose();
-    const panel = rectOf(attachMenuPanelRef.current);
-    const row = rectOf(rowElement);
-    if (panel && row) setAttachFlyout({ panel, row });
-  }, [cancelAttachFlyoutClose]);
-
-  const cancelControlsFlyoutClose = useCallback(() => {
-    if (controlsFlyoutTimerRef.current !== null) {
-      clearTimeout(controlsFlyoutTimerRef.current);
-      controlsFlyoutTimerRef.current = null;
-    }
-  }, []);
-
-  const closeControlsFlyout = useCallback(() => {
-    cancelControlsFlyoutClose();
-    setControlsFlyout(null);
-  }, [cancelControlsFlyoutClose]);
-
-  const scheduleControlsFlyoutClose = useCallback(() => {
-    cancelControlsFlyoutClose();
-    controlsFlyoutTimerRef.current = setTimeout(() => {
-      controlsFlyoutTimerRef.current = null;
-      setControlsFlyout(null);
-    }, FLYOUT_CLOSE_DELAY_MS);
-  }, [cancelControlsFlyoutClose]);
-
-  const openControlsFlyout = useCallback((rowElement: Element | null) => {
-    cancelControlsFlyoutClose();
-    const panel = rectOf(controlsMenuPanelRef.current);
-    const row = rectOf(rowElement);
-    if (panel && row) setControlsFlyout({ panel, row });
-  }, [cancelControlsFlyoutClose]);
 
   useEffect(() => {
     if (!imageMenuOpen) {
@@ -2237,11 +2233,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       setControlsDrillMinWidth(null);
     }
   }, [controlsMenuOpen, closeControlsFlyout]);
-
-  useEffect(() => () => {
-    cancelAttachFlyoutClose();
-    cancelControlsFlyoutClose();
-  }, [cancelAttachFlyoutClose, cancelControlsFlyoutClose]);
 
   const closeMenuOnEscape = (e: React.KeyboardEvent) => {
     if (e.key !== "Escape") return;
@@ -2305,10 +2296,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // Return glyph after Claude Desktop's ⏎ (tight corners, open arrowhead), drawn on the
   // settings sliders' 13px box and 4-20 ink span so the column reads as one set.
   const sendIcon = (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <Icon size={13}>
       <path d="M14 4h4.5A1.5 1.5 0 0 1 20 5.5v7A1.5 1.5 0 0 1 18.5 14H4" />
       <path d="m8 8.7-4 5.3 4 5.3" />
-    </svg>
+    </Icon>
   );
   // As tall as the ↵ ink (4-19.3), as in Claude Desktop where the square matches its neighbour.
   const stopIcon = (
@@ -2336,10 +2327,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       title={t("chat.recallTitle")}
       aria-label={t("chat.recall")}
     >
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <Icon size={13}>
         <polyline points="9 14 4 9 9 4" />
         <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
-      </svg>
+      </Icon>
     </button>
   ) : null;
   // Bash / direct image runs are busy without a queue: the verb stays Stop, so a click
@@ -2530,11 +2521,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         )}
         {compactError && (
           <div role="alert" className="chat-input-feedback chat-input-feedback-error chat-input-feedback-detail" style={{ whiteSpace: "pre-wrap" }}>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 3 }} aria-hidden="true">
+            <Icon size={12} stroke="var(--danger)" style={{ flexShrink: 0, marginTop: 3 }}>
               <circle cx="12" cy="12" r="10" />
               <line x1="12" y1="8" x2="12" y2="12" />
               <line x1="12" y1="16" x2="12.01" y2="16" />
-            </svg>
+            </Icon>
             <span style={{ minWidth: 0, flex: 1 }}>{compactError}</span>
             {onDismissCompactError && (
               <button
@@ -3035,10 +3026,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 userSelect: "none",
               }}
             >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ display: "block" }} aria-hidden="true">
+              <Icon size={12} style={{ display: "block" }}>
                 <polyline points="4 17 10 11 4 5" />
                 <line x1="12" y1="19" x2="20" y2="19" />
-              </svg>
+              </Icon>
               <span style={{ lineHeight: 1 }}>{t("chat.shell")} · {bashExcluded ? t("chat.outputLocal") : t("chat.outputModel")}</span>
             </div>
           )}
@@ -3149,9 +3140,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   aria-expanded={hasAttachMenu ? imageMenuOpen : undefined}
                   aria-haspopup={hasAttachMenu ? "menu" : undefined}
                 >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <Icon size={13}>
                     <path d="M12 5v14M5 12h14" />
-                  </svg>
+                  </Icon>
                 </button>
                 {imageMenuOpen && hasAttachMenu && (() => {
                   const viewportWidth = typeof window !== "undefined" ? (window.visualViewport?.width ?? window.innerWidth) : 1200;
@@ -3210,32 +3201,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                                 ref={attachSnippetsTriggerRef}
                                 type="button"
                                 role="menuitem"
-                                aria-haspopup="menu"
-                                aria-expanded={Boolean(attachFlyout)}
-                                data-active={attachFlyout ? true : undefined}
-                                onPointerEnter={(event) => { if (isMousePointer(event)) openAttachFlyout(event.currentTarget); }}
-                                onPointerLeave={(event) => { if (isMousePointer(event)) scheduleAttachFlyoutClose(); }}
-                                onKeyDown={(event) => {
-                                  if (event.key !== "ArrowRight") return;
-                                  event.preventDefault();
-                                  event.stopPropagation();
-                                  if (hasFinePointer()) {
-                                    openAttachFlyout(event.currentTarget);
-                                    requestAnimationFrame(() => attachFlyoutRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus());
-                                  } else {
-                                    setAttachDrillMinWidth(rectOf(attachMenuPanelRef.current)?.width ?? null);
-                                    setAttachView("snippets");
-                                  }
-                                }}
-                                onClick={(event) => {
-                                  if (isMousePointer(event)) {
-                                    openAttachFlyout(event.currentTarget);
-                                    return;
-                                  }
-                                  closeAttachFlyout();
+                                {...attachSubmenu.triggerProps(attachFlyoutRef, () => {
                                   setAttachDrillMinWidth(rectOf(attachMenuPanelRef.current)?.width ?? null);
                                   setAttachView("snippets");
-                                }}
+                                })}
                               >
                                 <span>{t("notes.phrases")}</span>
                                 {menuChevron}
@@ -3302,9 +3271,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                     }}
                   >
                     {/* ⋮, the sidebar's lightest mark for "more"; sliders read heavy. */}
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                    <Icon size={13} strokeLinejoin={undefined}>
                       <circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" />
-                    </svg>
+                    </Icon>
                     {toolPresetOffDefault && onToolPresetChange && <span className="composer-tools-label">{rawToolPresetLabel}</span>}
                   </button>
                   {controlsMenuOpen && (() => {
@@ -3363,33 +3332,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                                   ref={controlsToolsTriggerRef}
                                   type="button"
                                   role="menuitem"
-                                  aria-haspopup="menu"
-                                  aria-expanded={Boolean(controlsFlyout)}
-                                  data-active={controlsFlyout ? true : undefined}
-                                  disabled={isStreaming}
-                                  onPointerEnter={(event) => { if (!isStreaming && isMousePointer(event)) openControlsFlyout(event.currentTarget); }}
-                                  onPointerLeave={(event) => { if (isMousePointer(event)) scheduleControlsFlyoutClose(); }}
-                                  onKeyDown={(event) => {
-                                    if (event.key !== "ArrowRight" || isStreaming) return;
-                                    event.preventDefault();
-                                    event.stopPropagation();
-                                    if (hasFinePointer()) {
-                                      openControlsFlyout(event.currentTarget);
-                                      requestAnimationFrame(() => controlsFlyoutRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus());
-                                    } else {
-                                      setControlsDrillMinWidth(rectOf(controlsMenuPanelRef.current)?.width ?? null);
-                                      setControlsView("tools");
-                                    }
-                                  }}
-                                  onClick={(event) => {
-                                    if (isMousePointer(event)) {
-                                      openControlsFlyout(event.currentTarget);
-                                      return;
-                                    }
-                                    closeControlsFlyout();
+                                  {...controlsSubmenu.triggerProps(controlsFlyoutRef, () => {
                                     setControlsDrillMinWidth(rectOf(controlsMenuPanelRef.current)?.width ?? null);
                                     setControlsView("tools");
-                                  }}
+                                  }, isStreaming)}
                                 >
                                   <span>{t("chat.tools")}</span>
                                   <span className="chat-input-menu-note">{toolPresetLabel}</span>

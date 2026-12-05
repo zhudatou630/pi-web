@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { Icon } from "./Icons";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { ModalDialog } from "./ModalDialog";
@@ -29,19 +30,19 @@ async function loadDirectories(directory?: string): Promise<BrowseResponse> {
 
 function FolderIcon() {
   return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+    <Icon size={13} style={{ flexShrink: 0 }}>
       <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-    </svg>
+    </Icon>
   );
 }
 
 function DriveIcon() {
   return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+    <Icon size={13} style={{ flexShrink: 0 }}>
       <rect x="3" y="4" width="18" height="16" rx="2" />
       <line x1="3" y1="14" x2="21" y2="14" />
       <circle cx="7" cy="17" r="0.75" fill="currentColor" />
-    </svg>
+    </Icon>
   );
 }
 
@@ -153,9 +154,9 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, busy = false,
             title={t("directoryPicker.goToParent")}
             aria-label={t("directoryPicker.goToParent")}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={13}>
               <path d="m18 15-6-6-6 6" />
-            </svg>
+            </Icon>
           </button>
           <label className="settings-search-field">
             <input

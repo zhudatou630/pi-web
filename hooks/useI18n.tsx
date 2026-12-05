@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { readStorage, writeStorage } from "@/lib/client-storage";
 import { getLocalePlugin, getSupportedLocales, resolveBrowserLocale } from "@/lib/i18n/registry";
 import { translateMessage } from "@/lib/i18n/format";
 import type { Locale, LocalePlugin, Translate } from "@/lib/i18n/types";
@@ -25,13 +26,9 @@ function getMessages(): Record<string, Record<string, string>> {
 }
 
 function readInitialLocale(): Locale {
-  try {
-    const stored = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-    if (stored === "en" || stored === "zh-CN") return stored;
-    if (stored === "zh-TW") return "zh-CN"; // removed locale
-  } catch {
-    // 隐私模式或存储不可用时继续使用浏览器语言。
-  }
+  const stored = readStorage(LOCALE_STORAGE_KEY);
+  if (stored === "en" || stored === "zh-CN") return stored;
+  if (stored === "zh-TW") return "zh-CN"; // removed locale
   return resolveBrowserLocale(window.navigator.languages.length ? window.navigator.languages : [window.navigator.language]);
 }
 
@@ -60,11 +57,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     if (!getLocalePlugin(next)) return;
     setLocaleState(next);
     document.documentElement.lang = next;
-    try {
-      window.localStorage.setItem(LOCALE_STORAGE_KEY, next);
-    } catch {
-      // 存储失败不影响当前页面内的语言切换。
-    }
+    writeStorage(LOCALE_STORAGE_KEY, next);
   }, []);
 
   const t = useCallback<Translate>((key, params) => translateMessage(locale, key, messages, params), [locale, messages]);

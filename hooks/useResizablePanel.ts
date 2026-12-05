@@ -10,6 +10,7 @@ import {
   type MutableRefObject,
   type PointerEvent,
 } from "react";
+import { readStorage, writeStorage } from "@/lib/client-storage";
 import { clampPanelWidth, getPanelTransitionMs, PANEL_RESIZE_END_EVENT } from "@/lib/panel-layout";
 
 interface DragState {
@@ -40,22 +41,8 @@ interface CommitOptions {
 }
 
 function readStoredWidth(storageKey: string): number | null {
-  try {
-    const stored = window.localStorage.getItem(storageKey);
-    if (stored === null) return null;
-    const parsed = Number.parseInt(stored, 10);
-    return Number.isFinite(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredWidth(storageKey: string, width: number): void {
-  try {
-    window.localStorage.setItem(storageKey, String(width));
-  } catch {
-    // Resizing remains available when storage is unavailable.
-  }
+  const parsed = Number.parseInt(readStorage(storageKey) ?? "", 10);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 export function useResizablePanel(options: UseResizablePanelOptions) {
@@ -115,7 +102,7 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
     const changed = nextWidth !== widthRef.current;
     settleWidth(nextWidth);
     setWidth(nextWidth);
-    if (persist && (changed || forcePersist)) writeStoredWidth(storageKey, nextWidth);
+    if (persist && (changed || forcePersist)) writeStorage(storageKey, String(nextWidth));
     return nextWidth;
   }, [clampWidth, settleWidth, storageKey, widthRef]);
 
@@ -143,7 +130,7 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
     // Release settles the width on the DOM only; no React state (see applyLiveWidth).
     const finalWidth = clampWidth(widthRef.current);
     settleWidth(finalWidth);
-    writeStoredWidth(storageKey, finalWidth);
+    writeStorage(storageKey, String(finalWidth));
     restoreBodyState(drag);
 
     try {
@@ -193,15 +180,7 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
     applyLiveWidth(nextWidth);
   }, [applyLiveWidth, clampWidth, finishResize, growthDirection]);
 
-  const onPointerUp = useCallback((event: PointerEvent<HTMLDivElement>) => {
-    finishResize(event.pointerId);
-  }, [finishResize]);
-
-  const onPointerCancel = useCallback((event: PointerEvent<HTMLDivElement>) => {
-    finishResize(event.pointerId);
-  }, [finishResize]);
-
-  const onLostPointerCapture = useCallback((event: PointerEvent<HTMLDivElement>) => {
+  const onPointerEnd = useCallback((event: PointerEvent<HTMLDivElement>) => {
     finishResize(event.pointerId);
   }, [finishResize]);
 
@@ -249,7 +228,7 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
     const candidate = storedWidth ?? getDefaultWidth?.() ?? defaultWidth;
     const restoredWidth = commitWidth(candidate, { persist: false });
     if (storedWidth !== null && storedWidth !== restoredWidth) {
-      writeStoredWidth(storageKey, restoredWidth);
+      writeStorage(storageKey, String(restoredWidth));
     }
 
     if (panel) {
@@ -316,11 +295,11 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
       "aria-valuetext": `${width} px`,
       onDoubleClick: resetWidth,
       onKeyDown,
-      onLostPointerCapture,
-      onPointerCancel,
+      onLostPointerCapture: onPointerEnd,
+      onPointerCancel: onPointerEnd,
       onPointerDown,
       onPointerMove,
-      onPointerUp,
+      onPointerUp: onPointerEnd,
       ref: attachSeparator,
       role: "separator" as const,
       tabIndex: 0,

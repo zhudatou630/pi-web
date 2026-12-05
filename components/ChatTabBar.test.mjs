@@ -2,18 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createJiti } from "jiti";
+import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import { Script } from "node:vm";
 import ts from "typescript";
 
-const jiti = createJiti(import.meta.url, {
-  jsx: { runtime: "automatic" },
-  tsconfigPaths: true,
-});
-const React = await jiti.import("react");
-const { renderToStaticMarkup } = await jiti.import("react-dom/server");
-const { ChatTabBar } = await jiti.import("./ChatTabBar.tsx");
-const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+const React = await jitiJsx.import("react");
+const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
+const { ChatTabBar } = await jitiJsx.import("@/components/ChatTabBar.tsx");
+const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
 
 function render(tabs, activeTabId = tabs[0]?.id, splitTabId = null, sessionMarkers = undefined) {
   return renderToStaticMarkup(React.createElement(

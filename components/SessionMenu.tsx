@@ -1,10 +1,18 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState } from "react";
+import { useI18n } from "@/hooks/useI18n";
+import { Icon } from "./Icons";
 import { isModalDialogOpen } from "./ModalDialog";
 import { MenuCheck } from "./MenuCheck";
 import type { CacheKeepaliveStatus } from "@/lib/cache-keepalive";
 
+function Spinner() {
+  return <Icon size={12} className="animate-spin" style={{ marginLeft: 6, flexShrink: 0 }}>
+    <circle cx="12" cy="12" r="9" opacity="0.25" />
+    <path d="M21 12a9 9 0 0 0-9-9" />
+  </Icon>;
+}
 
 type Props = {
   mobile: boolean;
@@ -26,26 +34,7 @@ type Props = {
   cacheKeepalivePending?: boolean;
   exporting?: boolean;
   error?: string | null;
-  labels: {
-    tools: string;
-    system: string;
-    full: string;
-    menu: string;
-    changes: string;
-    files: string;
-    notes: string;
-    terminal: string;
-    browser: string;
-    exportMarkdown: string;
-    exportMarkdownTitle: string;
-    fork: string;
-    pin: string;
-    unpin: string;
-    forkTitle: string;
-    cacheKeepalive: string;
-    cacheKeepaliveTitle: string;
-    cacheKeepaliveNext: (time: string) => string;
-  };
+  shareReady: boolean;
   onToggleCacheKeepalive?: () => void;
   onOpenTools: () => void;
   onOpenSystem: () => void;
@@ -71,7 +60,7 @@ export function SessionMenu({
   cacheKeepalivePending = false,
   exporting = false,
   error,
-  labels,
+  shareReady,
   onOpenTools,
   onOpenSystem,
   onToggleCacheKeepalive,
@@ -81,6 +70,9 @@ export function SessionMenu({
   onMenuOpenChange,
   onOpenPanel,
 }: Props) {
+  const { t } = useI18n();
+  const menuLabel = t("session.moreActions");
+  const keepaliveTitle = t("session.cacheKeepaliveTitle");
   const rootRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
@@ -131,25 +123,25 @@ export function SessionMenu({
           onMenuOpenChange(!menuOpen);
         }}
         disabled={disabled}
-        title={labels.menu}
-        aria-label={labels.menu}
+        title={menuLabel}
+        aria-label={menuLabel}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         className="workspace-header-action"
         data-mobile-toolbar-action={mobile ? "session-menu" : undefined}
         data-session-menu-trigger
       >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <Icon size={16}>
           <circle cx="5" cy="12" r="1" />
           <circle cx="12" cy="12" r="1" />
           <circle cx="19" cy="12" r="1" />
-        </svg>
+        </Icon>
       </button>
       {menuOpen && !disabled && menuPos && (
         <div
           ref={menuRef}
           role="menu"
-          aria-label={labels.menu}
+          aria-label={menuLabel}
           className="menu-surface"
           style={{
             position: "fixed",
@@ -164,7 +156,7 @@ export function SessionMenu({
         >
           {onOpenPanel && (["changes", "files", "notes", "terminal", "browser"] as const).map((target) => (
             <button key={target} type="button" role="menuitem" onClick={() => { onMenuOpenChange(false); onOpenPanel(target); }}>
-              {labels[target]}
+              {t(`panel.${target}`)}
             </button>
           ))}
           {/* Without a saved session (the new-session page) only the panel shortcuts apply. */}
@@ -176,13 +168,8 @@ export function SessionMenu({
             disabled={infoDisabled || infoPending !== null}
             onClick={onOpenTools}
           >
-            <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{labels.tools}</span>
-            {infoPending === "tools" && (
-              <svg className="animate-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" style={{ marginLeft: 6, flexShrink: 0 }} aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2.2" opacity="0.25" />
-                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-              </svg>
-            )}
+            <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("tools.title")}</span>
+            {infoPending === "tools" && <Spinner />}
           </button>
           <button
             type="button"
@@ -190,13 +177,8 @@ export function SessionMenu({
             disabled={infoDisabled || infoPending !== null}
             onClick={onOpenSystem}
           >
-            <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{labels.system}</span>
-            {infoPending === "system" && (
-              <svg className="animate-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" style={{ marginLeft: 6, flexShrink: 0 }} aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2.2" opacity="0.25" />
-                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-              </svg>
-            )}
+            <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("system.prompt")}</span>
+            {infoPending === "system" && <Spinner />}
           </button>
           {cacheKeepalive && cacheKeepalive.available !== false && onToggleCacheKeepalive && (() => {
             const next = cacheKeepalive.enabled && cacheKeepalive.nextRefreshAt !== null
@@ -208,10 +190,10 @@ export function SessionMenu({
                 role="menuitemcheckbox"
                 aria-checked={cacheKeepalive.enabled}
                 disabled={cacheKeepalivePending}
-                title={next ? `${labels.cacheKeepaliveTitle}\n${labels.cacheKeepaliveNext(next)}` : labels.cacheKeepaliveTitle}
+                title={next ? `${keepaliveTitle}\n${t("session.cacheKeepaliveNext", { time: next })}` : keepaliveTitle}
                 onClick={onToggleCacheKeepalive}
               >
-                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{labels.cacheKeepalive}</span>
+                <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("session.cacheKeepalive")}</span>
                 {next && <span style={{ marginLeft: 8, color: "var(--text-dim)", fontSize: 11, flexShrink: 0 }}>{next}</span>}
                 <MenuCheck checked={cacheKeepalive.enabled} />
               </button>
@@ -220,23 +202,18 @@ export function SessionMenu({
           <div role="separator" className="menu-surface-divider" />
           {sessionPinned !== null && onToggleSessionPin && (
             <button type="button" role="menuitem" onClick={() => { onMenuOpenChange(false); onToggleSessionPin(); }}>
-              {sessionPinned ? labels.unpin : labels.pin}
+              {t(sessionPinned ? "sidebar.unpinSession" : "sidebar.pinSession")}
             </button>
           )}
           <button
             type="button"
             role="menuitem"
             disabled={forkDisabled || forking}
-            title={labels.forkTitle}
+            title={t("session.forkTitle")}
             onClick={onForkSession}
           >
-            <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{labels.fork}</span>
-            {forking && (
-              <svg className="animate-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" style={{ marginLeft: 6, flexShrink: 0 }} aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2.2" opacity="0.25" />
-                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-              </svg>
-            )}
+            <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("session.fork")}</span>
+            {forking && <Spinner />}
           </button>
           <button
             type="button"
@@ -247,27 +224,22 @@ export function SessionMenu({
             }}
           >
             <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {labels.full}
+              {t("history.full")}
             </span>
           </button>
           <button
             type="button"
             role="menuitem"
-            title={labels.exportMarkdownTitle}
+            title={t("history.exportMarkdownTitle")}
             disabled={exporting}
             onClick={() => {
               onExportMarkdown();
             }}
           >
             <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {labels.exportMarkdown}
+              {t(shareReady ? "history.exportMarkdownShare" : "history.exportMarkdown")}
             </span>
-            {exporting && (
-              <svg className="animate-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" style={{ marginLeft: 6, flexShrink: 0 }} aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2.2" opacity="0.25" />
-                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
-              </svg>
-            )}
+            {exporting && <Spinner />}
           </button>
           </>)}
           {error && (

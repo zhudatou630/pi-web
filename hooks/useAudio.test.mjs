@@ -60,7 +60,7 @@ test.beforeEach(() => {
   stored.clear();
   globalThis.window = new EventTarget();
   globalThis.document = { readyState: "complete" };
-  globalThis.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) };
+  window.localStorage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) };
   globalThis.AudioContext = FakeAudioContext;
   mock.timers.enable({ apis: ["setTimeout", "Date"] });
 });
@@ -69,7 +69,6 @@ test.afterEach(() => {
   mock.timers.reset();
   delete globalThis.window;
   delete globalThis.document;
-  delete globalThis.localStorage;
   delete globalThis.AudioContext;
 });
 

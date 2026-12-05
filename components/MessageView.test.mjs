@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createJiti } from "jiti";
+import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import ts from "typescript";
@@ -9,12 +9,8 @@ import { chromium } from "playwright";
 
 // === MessageView.test.mjs ===
 {
-const jiti = createJiti(import.meta.url, {
-  jsx: { runtime: "automatic" },
-  tsconfigPaths: true,
-});
-const React = await jiti.import("react");
-const { renderToStaticMarkup } = await jiti.import("react-dom/server");
+const React = await jitiJsx.import("react");
+const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
 const {
   MessageView,
   SplitDiffFiles,
@@ -23,9 +19,9 @@ const {
   getToolCallInputText,
   replaceUserMessageText,
   renderFullBlocks,
-} = await jiti.import("./MessageView.tsx");
-const { I18nProvider } = await jiti.import("@/hooks/useI18n");
-const { splitFinalAssistantBlocks } = await jiti.import("@/lib/message-display");
+} = await jitiJsx.import("@/components/MessageView.tsx");
+const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
+const { splitFinalAssistantBlocks } = await jitiJsx.import("@/lib/message-display");
 const source = await readFile(new URL("./MessageView.tsx", import.meta.url), "utf8");
 
 test("chat diff counts the visible page across files, not per file", () => {
@@ -44,7 +40,7 @@ test("chat diff counts the visible page across files, not per file", () => {
 });
 
 test("stopped replies keep one footer through answer/process partitioning", async () => {
-  const { partitionAssistantMessage } = await jiti.import("@/lib/message-display");
+  const { partitionAssistantMessage } = await jitiJsx.import("@/lib/message-display");
   for (const content of [[], [{ type: "text", text: "Half an ans" }],
     [{ type: "thinking", thinking: "Plan" }],
     [{ type: "toolCall", toolCallId: "stopped-tool", toolName: "write", input: { path: "a.txt" }, rawInput: '{"path":"a.txt"' }]]) {
@@ -491,7 +487,7 @@ test("renders subagents as standard tool calls with only an extra session button
   const mirrored = renderMessage({ role: "assistant", content: [{ ...block, toolName: "agy_tool" }] }, {
     toolResults: new Map([[block.toolCallId, result]]),
   });
-  const { ToolIcon } = await jiti.import("./ToolIcon.tsx");
+  const { ToolIcon } = await jitiJsx.import("@/components/ToolIcon.tsx");
   assert.ok(mirrored.includes(renderToStaticMarkup(React.createElement(ToolIcon, { toolName: "Agent", size: 12 }))));
 
   const ordinaryHtml = renderMessage({
@@ -859,7 +855,7 @@ test("read image cards explain the model placeholder beneath both image sizes", 
 });
 
 test("a streaming apply_patch shows its patch text, never the JSON wrapper", async () => {
-  const { extractStreamedPatchArgument } = await jiti.import("./MessageView.tsx");
+  const { extractStreamedPatchArgument } = await jitiJsx.import("@/components/MessageView.tsx");
   assert.equal(extractStreamedPatchArgument(undefined), undefined);
   assert.equal(extractStreamedPatchArgument(""), undefined);
   assert.equal(extractStreamedPatchArgument("{\"pat"), undefined);
@@ -869,7 +865,7 @@ test("a streaming apply_patch shows its patch text, never the JSON wrapper", asy
 });
 
 test("names an unconfigured model by its bare id", async () => {
-  const { getModelDisplayName } = await jiti.import("./MessageView.tsx");
+  const { getModelDisplayName } = await jitiJsx.import("@/components/MessageView.tsx");
   assert.equal(getModelDisplayName("xai", "grok-4.7", {}), "grok-4.7");
   assert.equal(getModelDisplayName("openrouter", "anthropic/claude-x", {}), "claude-x");
   assert.equal(getModelDisplayName("xai", "grok-4.7", { "xai:grok-4.7": "Grok 4.7" }), "Grok 4.7");
