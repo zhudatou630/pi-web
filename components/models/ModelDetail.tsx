@@ -1,5 +1,6 @@
 "use client";
 
+import { errorMessage } from "@/lib/errors";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { readJsonBody, readJsonOrThrow } from "@/lib/fetch-json";
@@ -27,10 +28,12 @@ import {
 import {
   ConfigButton,
   ConfigField,
+  SettingsDetailPage,
   SettingsGroup,
   SettingsRow,
+  SwitchRow,
 } from "../SettingsUi";
-import { CompatChoiceRow, HeaderListEditor, Notice, NumInput, SectionHeading, Select, SwitchRow, TextInput, ThinkingLevelMapEditor } from "./fields";
+import { CompatChoiceRow, HeaderListEditor, Notice, NumInput, SectionHeading, Select, TextInput, ThinkingLevelMapEditor } from "./fields";
 import { API_OPTIONS, type ModelEntry, type ProviderEntry } from "./types";
 
 type ModelTestState =
@@ -44,6 +47,37 @@ type ModelCatalogState =
   | { phase: "loading" }
   | { phase: "success"; recommendation: ModelCatalogRecommendation; appliedCount: number }
   | { phase: "error"; message: string };
+
+export async function runModelConnectionTest({ providerName, provider, model, cwd }: {
+  providerName: string; provider: ProviderEntry; model: ModelEntry; cwd: string | null;
+}, generation: { current: number }, publish: (state: ModelTestState) => void) {
+  const requestId = ++generation.current;
+  let outcome: ModelTestState;
+  try {
+    const res = await fetch("/api/models-config/test", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ providerName, provider, model, cwd: cwd ?? undefined }),
+    });
+    const data = await readJsonBody<{ ok?: boolean; error?: string; latencyMs?: number; status?: number; responseText?: string }>(res);
+    const { latencyMs, status } = data;
+    outcome = res.ok && data.ok
+      ? { phase: "success", latencyMs, status, responseText: data.responseText }
+      : { phase: "error", latencyMs, status, message: data.error ?? `HTTP ${res.status}` };
+  } catch (error) {
+    outcome = { phase: "error", message: errorMessage(error) };
+  }
+  if (requestId === generation.current) publish(outcome);
+}
+
+export function catalogFillUrl(model: ModelEntry, provider: ProviderEntry, providerName: string, cwd: string | null) {
+  const params = new URLSearchParams({ q: model.id.trim(), provider: providerName, limit: "50" });
+  const baseUrl = (model.baseUrl ?? provider.baseUrl)?.trim();
+  const api = model.api || provider.api;
+  if (cwd) params.set("cwd", cwd);
+  if (baseUrl) params.set("baseUrl", baseUrl);
+  if (api) params.set("api", api);
+  return `/api/models-config/catalog?${params}`;
+}
 
 /** APIs whose request builders choose between the developer and system role. */
 const DEVELOPER_ROLE_APIS = new Set(["openai-completions", "openai-responses", "azure-openai-responses"]);
@@ -155,41 +189,8 @@ export function ModelDetail({
       setTestState({ phase: "error", message: t("models.samplingParamsInvalid") });
       return;
     }
-    const requestId = ++testRequestIdRef.current;
     setTestState({ phase: "testing" });
-    try {
-      const res = await fetch("/api/models-config/test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ providerName, provider, model, cwd: cwd ?? undefined }),
-      });
-      const d = await readJsonBody<{
-        ok?: boolean;
-        error?: string;
-        latencyMs?: number;
-        status?: number;
-        responseText?: string;
-      }>(res);
-      if (requestId !== testRequestIdRef.current) return;
-      if (!res.ok || !d.ok) {
-        setTestState({
-          phase: "error",
-          message: d.error ?? `HTTP ${res.status}`,
-          latencyMs: d.latencyMs,
-          status: d.status,
-        });
-        return;
-      }
-      setTestState({
-        phase: "success",
-        latencyMs: d.latencyMs,
-        status: d.status,
-        responseText: d.responseText,
-      });
-    } catch (e) {
-      if (requestId !== testRequestIdRef.current) return;
-      setTestState({ phase: "error", message: e instanceof Error ? e.message : String(e) });
-    }
+    await runModelConnectionTest({ providerName, provider, model, cwd }, testRequestIdRef, setTestState);
   }, [model, provider, providerName, testState.phase, cwd, t]);
 
   const handleCatalogFill = useCallback(async () => {
@@ -198,11 +199,7 @@ export function ModelDetail({
     const requestId = ++catalogRequestIdRef.current;
     setCatalogState({ phase: "loading" });
     try {
-      const params = new URLSearchParams({ q: query, provider: providerName, limit: "50" });
-      if (cwd) params.set("cwd", cwd);
-      if (effectiveBaseUrl?.trim()) params.set("baseUrl", effectiveBaseUrl.trim());
-      if (effectiveApi) params.set("api", effectiveApi);
-      const res = await fetch(`/api/models-config/catalog?${params}`);
+      const res = await fetch(catalogFillUrl(model, provider, providerName, cwd));
       const data = await readJsonOrThrow<{ recommendation?: ModelCatalogRecommendation }>(res);
       if (requestId !== catalogRequestIdRef.current) return;
       if (!data.recommendation) {
@@ -224,9 +221,9 @@ export function ModelDetail({
       });
     } catch (error) {
       if (requestId !== catalogRequestIdRef.current) return;
-      setCatalogState({ phase: "error", message: error instanceof Error ? error.message : String(error) });
+      setCatalogState({ phase: "error", message: errorMessage(error) });
     }
-  }, [catalogState.phase, model.id, onChange, effectiveBaseUrl, effectiveApi, providerName, cwd]);
+  }, [catalogState.phase, model, onChange, provider, providerName, cwd]);
 
   const undoCatalogFill = () => {
     const previous = catalogUndoRef.current;
@@ -303,11 +300,8 @@ export function ModelDetail({
     : t("models.providerDefaults");
 
   return (
-    <div className="models-form">
-      <header className="settings-detail-header">
-        <h2 className="settings-detail-title">{model.name || model.id || t("models.untitledModel")}</h2>
-        <div className="settings-detail-meta">
-          <span className="config-scope-tag">{lockId ? t("models.kindOverride") : t("models.kindDefinition")}</span>
+    <SettingsDetailPage className="models-form" title={model.name || model.id || t("models.untitledModel")}
+      meta={<> <span className="config-scope-tag">{lockId ? t("models.kindOverride") : t("models.kindDefinition")}</span>
           {shadowsBuiltIn && <span className="settings-row-status">{t("models.replacesBuiltIn")}</span>}
           {shadowsBuiltIn && onDelete && (
             <ConfigButton size="small" onClick={onDelete}>{t("models.restoreBuiltIn")}</ConfigButton>
@@ -328,8 +322,7 @@ export function ModelDetail({
               {testState.phase === "testing" ? t("i18n.checking") : t("models.testAction")}
             </ConfigButton>
           </span>
-        </div>
-      </header>
+      </>}>
 
       {testSummary && (
         <Notice tone={testState.phase === "success" ? "success" : "danger"}>
@@ -518,6 +511,6 @@ export function ModelDetail({
           </SettingsRow>
         </SettingsGroup>
       )}
-    </div>
+    </SettingsDetailPage>
   );
 }

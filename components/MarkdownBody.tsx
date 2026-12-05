@@ -7,7 +7,7 @@ import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
 import { iconStroke } from "./iconStroke";
 import { CopyGlyph } from "./CopyGlyph";
-import { WrapGlyph } from "./WrapGlyph";
+import { MarkdownWrapToggle } from "./MermaidBlock";
 import { useMarkdownLayout } from "@/hooks/useMarkdownLayout";
 import { ExportImageIcon, useExportImage } from "./ExportImage";
 import type { Components } from "react-markdown";
@@ -289,25 +289,12 @@ export function MarkdownTableBlock({ children, actions = true, getSource }: { ch
       {actions && (
         <div className="markdown-table-actions">
           {/* The table exactly as written, so a paste keeps its Markdown. */}
-          <TableFitButton />
+          <MarkdownWrapToggle table />
           {getSource && <TableCopyButton getSource={getSource} />}
           <TableExportButton />
         </div>
       )}
     </div>
-  );
-}
-
-function TableFitButton() {
-  const { t } = useI18n();
-  const [fit, toggle] = useMarkdownLayout("tableFit");
-  const label = fit ? t("chat.tableScrollWidth") : t("chat.tableFitWidth");
-  return (
-    <button type="button" className="markdown-table-copy" aria-pressed={fit} title={label} aria-label={t("chat.tableFitWidth")} onClick={toggle}>
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <WrapGlyph />
-      </svg>
-    </button>
   );
 }
 

@@ -1,101 +1,16 @@
 "use client";
 
+import { useI18n } from "@/hooks/useI18n";
 import type { ComponentPropsWithRef, CSSProperties, HTMLAttributes, ReactNode } from "react";
 
 type ConfigButtonVariant = "primary" | "secondary" | "danger" | "destructive" | "ghost";
 type ConfigButtonSize = "small" | "default";
 
-interface ConfigPanelShellProps {
-  embedded: boolean;
-  title: string;
-  subtitle?: string;
-  closeLabel?: string;
-  onClose: () => void;
-  onKeyDown?: HTMLAttributes<HTMLDivElement>["onKeyDown"];
-  children: ReactNode;
-  width?: number;
-  height?: string;
-}
-
-export function ConfigPanelShell({
-  embedded,
-  title,
-  subtitle,
-  closeLabel = "Close",
-  onClose,
-  onKeyDown,
-  children,
-  width = 900,
-  height = "78vh",
-}: ConfigPanelShellProps) {
-  const panelStyle = embedded
-    ? undefined
-    : ({
-        "--config-panel-width": `${width}px`,
-        "--config-panel-height": height,
-      } as CSSProperties);
-
+export function ConfigPanelShell({ title, onKeyDown, children }: { title: string; onKeyDown?: HTMLAttributes<HTMLDivElement>["onKeyDown"]; children: ReactNode }) {
   return (
-    <div
-      role={embedded ? undefined : "dialog"}
-      aria-modal={embedded ? undefined : "true"}
-      aria-label={title}
-      className={`config-panel-root ${embedded ? "is-embedded" : "is-modal"}`}
-      onKeyDown={onKeyDown}
-      onClick={(event) => {
-        if (!embedded && event.target === event.currentTarget) onClose();
-      }}
-    >
-      <div className="config-panel-surface" style={panelStyle}>
-        {!embedded && (
-          <div className="config-panel-header">
-            <strong className="config-panel-title">{title}</strong>
-            {subtitle && (
-              <span className="config-panel-subtitle" title={subtitle}>
-                {subtitle}
-              </span>
-            )}
-            <button
-              type="button"
-              className="config-close-button"
-              onClick={onClose}
-              title={closeLabel}
-              aria-label={closeLabel}
-            >
-              ×
-            </button>
-          </div>
-        )}
-        {children}
-      </div>
+    <div aria-label={title} className="config-panel-root is-embedded" onKeyDown={onKeyDown}>
+      <div className="config-panel-surface">{children}</div>
     </div>
-  );
-}
-
-export function ConfigDetailHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      {...props}
-      className={["config-detail-header", className].filter(Boolean).join(" ")}
-    />
-  );
-}
-
-export function ConfigDetailHeaderInfo({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      {...props}
-      className={["config-detail-header-info", className].filter(Boolean).join(" ")}
-    />
-  );
-}
-
-export function ConfigDetailActions({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return (
-    <div
-      {...props}
-      className={["config-detail-actions", className].filter(Boolean).join(" ")}
-    />
   );
 }
 
@@ -211,16 +126,18 @@ export function CountedTitle({ label, count }: { label: ReactNode; count: number
 }
 
 /** Detail page for one list item: title, a meta line (scope, path), then groups. */
-export function SettingsDetailPage({ title, meta, description, children }: {
+export function SettingsDetailPage({ title, meta, description, children, className = "settings-detail-page", titleClassName }: {
   title: ReactNode;
+  className?: string;
+  titleClassName?: string;
   meta?: ReactNode;
   description?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <div className="settings-detail-page">
+    <div className={className}>
       <header className="settings-detail-header">
-        <h2 className="settings-detail-title">{title}</h2>
+        <h2 className={titleClassName ? `settings-detail-title ${titleClassName}` : "settings-detail-title"}>{title}</h2>
         {meta && <div className="settings-detail-meta">{meta}</div>}
         {description && <p className="settings-detail-description">{description}</p>}
       </header>
@@ -323,4 +240,43 @@ export function ConfigSwitch({ checked, disabled = false, loading = false, label
 /** Marks a list item that needs attention. Enabled/disabled is shown by text tone, not a dot. */
 export function ConfigStatusDot({ tone, title }: { tone: "warning" | "danger"; title?: string }) {
   return <span role="img" aria-label={title} title={title} className={`config-status-dot is-${tone}`} />;
+}
+
+export function SwitchRow({ nested, ...props }: Parameters<typeof ConfigSwitch>[0] & { nested?: boolean }) {
+  return <SettingsRow label={props.label} nested={nested}><ConfigSwitch {...props} /></SettingsRow>;
+}
+
+export function InstallScopeRow({ value, onChange, projectResourcesLoaded }: {
+  value: "global" | "project"; onChange: (scope: "global" | "project") => void; projectResourcesLoaded: boolean;
+}) {
+  const { t } = useI18n();
+  const label = t("skills.installTo");
+  return <SettingsRow label={label}>
+    <SettingsSegmented label={label} value={value} onChange={onChange} options={[
+      { value: "global", label: t("skills.scope.global") },
+      { value: "project", label: t("skills.scope.project"), disabled: !projectResourcesLoaded,
+        title: projectResourcesLoaded ? undefined : t("trust.projectScopeUnavailable") },
+    ]} />
+  </SettingsRow>;
+}
+
+export function SaveButton({ saving, savedOk, disabled, savingLabel, saveLabel, ...props }: ComponentPropsWithRef<"button"> & {
+  saving: boolean; savedOk: boolean; savingLabel?: string; saveLabel?: string;
+}) {
+  const { t } = useI18n();
+  return <ConfigButton {...props} variant="primary" disabled={disabled || saving || savedOk} className={savedOk ? "is-success" : undefined}>
+    {savedOk && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="config-button-success-icon"><polyline points="20 6 9 17 4 12" /></svg>}
+    <span>{savedOk ? t("i18n.saved") : saving ? savingLabel ?? t("i18n.saving") : saveLabel ?? t("i18n.save")}</span>
+  </ConfigButton>;
+}
+
+export function SettingsMessage({ children, tone = "error", inline, multiline, role = tone === "error" ? "alert" : undefined }: {
+  children: ReactNode; tone?: "error" | "warning" | "success"; inline?: boolean; multiline?: boolean; role?: "alert" | "status";
+}) {
+  const Tag = inline ? "span" : "p";
+  return <Tag role={role} className={`settings-row-message is-${tone}${multiline ? " is-pre" : ""}`}>{children}</Tag>;
+}
+
+export function shortenPath(path: string) {
+  return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
 }

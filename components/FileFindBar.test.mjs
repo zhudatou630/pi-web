@@ -1,35 +1,36 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import ts from "typescript";
-import { chromium } from "playwright";
+import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 
-const findBar = await readFile(new URL("./FileFindBar.tsx", import.meta.url), "utf8");
+const { createFindCache } = await jitiJsx.import("@/components/FileFindBar.tsx");
 
-test("queries reuse the DOM index until mutation, root change or close", async (t) => {
-  const browser = await chromium.launch().catch(() => null);
-  if (!browser) return t.skip("no Playwright Chromium installed");
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  await page.setContent("<main><p>abc</p></main><aside>other</aside>");
-  const helpers = findBar.slice(findBar.indexOf("const MAX_MATCHES"), findBar.indexOf("export function scrollIntoScroller"));
-  await page.addScriptTag({ content: ts.transpile(helpers.replace("export function", "function"), { target: ts.ScriptTarget.ES2022 }) });
-  const result = await page.evaluate(async () => {
-    const root = document.querySelector("main");
-    let walks = 0;
-    const walk = document.createTreeWalker.bind(document);
-    document.createTreeWalker = (...args) => { walks++; return walk(...args); };
-    const cache = createFindCache();
-    const search = (q, el = root) => [cache.find(el, q).map(String), walks];
-    const results = [search("A"), search("bc")];
-    root.firstChild.firstChild.data = "new";
-    await Promise.resolve();
-    results.push(search("new"));
-    root.innerHTML = "<p>replaced</p>";
-    results.push(search("placed"), search("other", document.querySelector("aside")));
-    cache.clear();
-    results.push(search("other", document.querySelector("aside")));
-    return results;
+test("queries reuse the DOM index until mutation, root change or close", async () => {
+  let walks = 0, mutated = false;
+  const node = data => ({ data, parentElement: { closest() { return null; } } });
+  const main = { text: node("abc") }, aside = { text: node("other") };
+  const previous = Object.fromEntries(["NodeFilter", "MutationObserver", "document"].map(key => [key, globalThis[key]]));
+  Object.assign(globalThis, {
+    NodeFilter: { SHOW_TEXT: 4, FILTER_ACCEPT: 1 },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return mutated ? (mutated = false, [{}]) : []; }
+    },
+    document: {
+      createTreeWalker(root) { walks++; let node = root.text; return { nextNode() { const current = node; node = null; return current; } }; },
+      createRange: () => ({ setStart(node, start) { this.node = node; this.start = start; }, setEnd(_, end) { this.end = end; }, toString() { return this.node.data.slice(this.start, this.end); } }),
+    },
   });
-  assert.deepEqual(result, [[["a"], 1], [["bc"], 1], [["new"], 2], [["placed"], 3], [["other"], 4], [["other"], 5]]);
+  try {
+    const cache = createFindCache();
+    const search = (query, root = main) => [cache.find(root, query).map(String), walks];
+    const results = [search("A"), search("bc")];
+    main.text.data = "new"; mutated = true;
+    results.push(search("new"));
+    main.text = node("replaced"); mutated = true;
+    results.push(search("placed"), search("other", aside));
+    cache.clear();
+    results.push(search("other", aside));
+    assert.deepEqual(results, [[["a"], 1], [["bc"], 1], [["new"], 2], [["placed"], 3], [["other"], 4], [["other"], 5]]);
+  } finally { Object.assign(globalThis, previous); }
 });

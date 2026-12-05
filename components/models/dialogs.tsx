@@ -1,5 +1,7 @@
 "use client";
 
+import type { Translate } from "@/lib/i18n/types";
+
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { AGY_PROVIDER_ID, LLAMA_CPP_PROVIDER_ID } from "@/lib/provider-listing";
@@ -19,6 +21,10 @@ function useAutofocus<T extends HTMLElement>() {
   const ref = useRef<T>(null);
   useEffect(() => { setTimeout(() => ref.current?.focus(), 30); }, []);
   return ref;
+}
+
+export function providerModelCount(t: Translate, count: number) {
+  return t(count === 1 ? "models.modelCountOne" : "models.modelCount", { count });
 }
 
 export function AddProviderPicker({
@@ -132,7 +138,7 @@ export function AddProviderPicker({
           {availableOAuth.map((p) => card(p.id, p.name, t("models.kindOAuth"), <ProviderIcon id={p.id} size={28} />, () => { onSelectOAuth(p.id); onClose(); }))}
 
           {availableApiKey.length > 0 && <div className="models-card-group">{t("models.kindApiKey")}</div>}
-          {availableApiKey.map((p) => card(p.id, p.displayName, p.id === LLAMA_CPP_PROVIDER_ID ? t("models.optionalApiKey") : t(p.modelCount === 1 ? "models.modelCountOne" : "models.modelCount", { count: p.modelCount }), <ProviderIcon id={p.id} size={28} />, () => { onSelectApiKey(p.id); onClose(); }))}
+          {availableApiKey.map((p) => card(p.id, p.displayName, p.id === LLAMA_CPP_PROVIDER_ID ? t("models.optionalApiKey") : providerModelCount(t, p.modelCount), <ProviderIcon id={p.id} size={28} />, () => { onSelectApiKey(p.id); onClose(); }))}
         </div>
       )}
     </ModelsDialog>

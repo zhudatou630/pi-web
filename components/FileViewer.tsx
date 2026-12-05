@@ -1,5 +1,6 @@
 "use client";
 
+import { errorMessage } from "@/lib/errors";
 import { FileWatchEventSource as EventSource } from "@/lib/file-watch-client";
 import { memo, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
@@ -277,33 +278,22 @@ function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: So
     const lineNumberNode = hasLineNumber ? children[0] : null;
     const contentNodes = hasLineNumber ? children.slice(1) : children;
 
-    return (
-      <span
-        className="file-source-line"
-        data-line-number={lineIndex + 1}
-        key={`source-line-${lineIndex}`}
-        style={{ display: "flex", minWidth: "100%" }}
-      >
-        {lineNumberNode && <span className="file-source-line-number" data-line-number={lineIndex + 1} aria-hidden="true" style={lineNumberNode.properties?.style} />}
-        <span
-          className="file-source-line-content"
-          style={{
-            flex: "1 1 auto",
-            minWidth: 0,
-            overflowWrap: wrapLines ? "anywhere" : "normal",
-            whiteSpace: wrapLines ? "pre-wrap" : "pre",
-          }}
-        >
-          {contentNodes.map((node, tokenIndex) => renderSyntaxNode({
-            node,
-            stylesheet,
-            useInlineStyles,
-            key: `source-token-${lineIndex}-${tokenIndex}`,
-          }))}
-        </span>
-      </span>
-    );
+    return sourceLine(lineIndex, wrapLines, contentNodes.map((node, tokenIndex) => renderSyntaxNode({
+      node, stylesheet, useInlineStyles, key: `source-token-${lineIndex}-${tokenIndex}`,
+    })), hasLineNumber ? lineNumberNode?.properties?.style : null);
   }));
+}
+
+function sourceLine(index: number, wrap: boolean, content: ReactNode, numberStyle: CSSProperties | null | undefined) {
+  const line = index + 1;
+  return (
+    <span key={`source-line-${index}`} className="file-source-line" data-line-number={line} style={{ display: "flex", minWidth: "100%" }}>
+      {numberStyle !== null && <span className="file-source-line-number" data-line-number={line} aria-hidden="true" style={numberStyle} />}
+      <span className="file-source-line-content" style={{ flex: "1 1 auto", minWidth: 0, overflowWrap: wrap ? "anywhere" : "normal", whiteSpace: wrap ? "pre-wrap" : "pre" }}>
+        {content}
+      </span>
+    </span>
+  );
 }
 
 function getFileApiUrl(
@@ -348,12 +338,10 @@ function MentionButton({ filePath, cwd, onAtMention }: Pick<Props, "filePath" | 
   );
 }
 
-function MediaToolbar({ filePath, cwd, sourceSessionId, meta, watching, onAtMention }: Pick<Props, "filePath" | "cwd" | "sourceSessionId" | "onAtMention"> & {
-  meta: Array<string | false | null | undefined>;
-  watching: boolean;
+function ViewerToolbar({ filePath, cwd, metadata, showDisconnected, children }: Pick<Props, "filePath" | "cwd"> & {
+  metadata: string; showDisconnected: boolean; children: ReactNode;
 }) {
   const { t } = useI18n();
-  const metadata = meta.filter(Boolean).join(" · ");
   return (
     <div
       className="file-viewer-toolbar"
@@ -371,15 +359,8 @@ function MediaToolbar({ filePath, cwd, sourceSessionId, meta, watching, onAtMent
     >
       <span className="file-viewer-path" title={filePath}>{getRelativeFilePath(filePath, cwd)}</span>
       <span className="file-viewer-meta" title={metadata}>{metadata}</span>
-      {!watching && <span title={t("i18n.notWatching")} aria-label={t("i18n.notWatching")} className="file-viewer-live-indicator" />}
-      <div className="file-viewer-controls">
-        {onAtMention && (
-          <div className="file-viewer-actions">
-            <MentionButton filePath={filePath} cwd={cwd} onAtMention={onAtMention} />
-          </div>
-        )}
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
-      </div>
+      {showDisconnected && <span title={t("i18n.notWatching")} aria-label={t("i18n.notWatching")} className="file-viewer-live-indicator" />}
+      <div className="file-viewer-controls">{children}</div>
     </div>
   );
 }
@@ -436,7 +417,7 @@ const DiffLineCode = memo(function DiffLineCode({ text, language, isDark, wrapLi
   );
 });
 
-function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, language = "text", prismReady = false, isDark = false }: {
+export function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, language = "text", prismReady = false, isDark = false }: {
   patch: string; split: boolean; onSplitChange: (split: boolean) => void; wrapLines: boolean;
   language?: string; prismReady?: boolean; isDark?: boolean;
 }) {
@@ -567,110 +548,115 @@ function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, language
 
 const MemoizedDiffView = memo(DiffView);
 
-function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true, onAtMention }: Props) {
-  const { t } = useI18n();
+function watchPayload(event: Event): { size?: number; version?: string | null } | undefined {
+  try {
+    return JSON.parse((event as MessageEvent).data) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function useMediaFileWatch<T>({ filePath, sourceSessionId, watchEnabled = true }: Props, documentKind?: "pdf" | "docx") {
   const [watching, setWatching] = useState(false);
   const [bust, setBust] = useState(0);
   const [size, setSize] = useState<number | null>(null);
-  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [detail, setDetail] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-  const syncRequestRef = useRef(0);
-  // Version the element last loaded; undefined until the first connect.
-  const seenVersionRef = useRef<string | null | undefined>(undefined);
+  // Retain the last version across a paused watch, but not across file changes.
+  const seenVersion = useRef<string | null | undefined>(undefined);
+  const syncRequest = useRef(0);
+  const metaUrl = getFileApiUrl(filePath, "meta", sourceSessionId);
+  const watchUrl = getFileApiUrl(filePath, "watch", sourceSessionId);
 
-  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
+  const applySize = useCallback((bytes?: number) => {
+    if (typeof bytes !== "number") return true;
+    setSize(bytes);
+    if (documentKind !== "docx" || bytes <= DOCX_PREVIEW_MAX_BYTES) return true;
+    setError("DOCX too large for preview (>10MB)");
+    return false;
+  }, [documentKind]);
+
+  const synchronize = useCallback((signal: AbortSignal, reload: boolean) => {
+    const requestId = ++syncRequest.current;
+    const current = () => !signal.aborted && requestId === syncRequest.current;
+    fetch(metaUrl, { signal })
+      .then((response) => response.json())
+      .then(({ size, error }: { size?: number; error?: string }) => {
+        if (!current()) return;
+        if (error) return setError(error);
+        if (!applySize(size)) return;
+        setDetail(null);
+        setError(null);
+        if (reload) setBust((value) => value + 1);
+      })
+      .catch((cause) => { if (current()) setError(String(cause)); });
+  }, [applySize, metaUrl]);
 
   useEffect(() => {
+    seenVersion.current = undefined;
     setBust(0);
-    seenVersionRef.current = undefined;
     setSize(null);
-    setNaturalSize(null);
+    setDetail(null);
     setError(null);
-    setWatching(false);
-  }, [filePath, sourceSessionId]);
+    if (!documentKind) return;
+    const controller = new AbortController();
+    synchronize(controller.signal, false);
+    return () => controller.abort();
+  }, [documentKind, synchronize]);
 
   useEffect(() => {
     setWatching(false);
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
     if (!watchEnabled) return;
-
-    let active = true;
-    const synchronize = (reload: boolean) => {
-      const requestId = ++syncRequestRef.current;
-      fetch(getFileApiUrl(filePath, "meta", sourceSessionId))
-        .then((response) => response.json())
-        .then((next: { size?: number; error?: string }) => {
-          if (!active || requestId !== syncRequestRef.current) return;
-          if (next.error) {
-            setError(next.error);
-            return;
-          }
-          if (typeof next.size === "number") setSize(next.size);
-          setNaturalSize(null);
-          setError(null);
-          if (reload) setBust((value) => value + 1);
-        })
-        .catch((nextError) => {
-          if (active && requestId === syncRequestRef.current) setError(String(nextError));
-        });
-    };
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId));
-    esRef.current = es;
-
+    const controller = new AbortController();
+    const es = new EventSource(watchUrl);
     es.addEventListener("connected", (event) => {
       setWatching(true);
-      // The first connect only refreshes metadata; the element already loaded this file. A reconnect
-      // or resumed watch (hidden tab shown again) reloads it only if the file changed meanwhile.
-      const version = parseWatchVersion(event);
-      const seen = seenVersionRef.current;
-      seenVersionRef.current = version;
-      synchronize(seen !== undefined && seen !== version);
+      const version = watchPayload(event)?.version ?? null;
+      const seen = seenVersion.current;
+      seenVersion.current = version;
+      synchronize(controller.signal, seen !== undefined && seen !== version);
     });
-    es.addEventListener("change", (e) => {
-      syncRequestRef.current += 1;
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number; version?: string };
-        seenVersionRef.current = d.version ?? null;
-        if (typeof d.size === "number") setSize(d.size);
-      } catch { /* ignore */ }
-      setNaturalSize(null);
+    es.addEventListener("change", (event) => {
+      syncRequest.current++;
+      const next = watchPayload(event);
+      if (next !== undefined) seenVersion.current = next.version ?? null;
+      if (!applySize(next?.size)) return;
+      setDetail(null);
       setError(null);
-      setBust((b) => b + 1);
+      setBust((value) => value + 1);
     });
-    const markDisconnected = () => {
-      setWatching(false);
-    };
-    es.addEventListener("error", markDisconnected);
-    es.onerror = markDisconnected;
+    es.onerror = () => setWatching(false);
+    return () => { controller.abort(); es.close(); };
+  }, [applySize, synchronize, watchEnabled, watchUrl]);
 
-    return () => {
-      active = false;
-      es.close();
-      if (esRef.current === es) esRef.current = null;
-    };
-  }, [filePath, sourceSessionId, watchEnabled]);
+  return { watching, bust, size: size == null ? null : formatSize(size), detail, setDetail, error, setError };
+}
 
-  const src = usePreviewUrl(filePath, "read", sourceSessionId, bust);
-
-  const formatSizeStr = size != null ? formatSize(size) : null;
-
+function MediaViewerFrame({ props, meta, watching, children }: { props: Props; meta: Array<string | false | null | undefined>; watching: boolean; children: ReactNode }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <MediaToolbar
-        filePath={filePath}
-        cwd={cwd}
-        sourceSessionId={sourceSessionId}
-        meta={[ext || "image", naturalSize && `${naturalSize.w} × ${naturalSize.h}`, formatSizeStr]}
-        watching={watching}
-        onAtMention={onAtMention}
-      />
+      <ViewerToolbar {...props} metadata={meta.filter(Boolean).join(" · ")} showDisconnected={!watching}>
+        {props.onAtMention && <div className="file-viewer-actions"><MentionButton {...props} /></div>}
+        <DownloadLink {...props} />
+      </ViewerToolbar>
+      {children}
+    </div>
+  );
+}
+
+function ViewerMessage({ children, error, style }: { children: ReactNode; error?: boolean; style?: CSSProperties }) {
+  return <div style={{ color: error ? "var(--danger)" : "var(--text-muted)", fontSize: 12, ...style }}>{children}</div>;
+}
+
+const centeredMessage: CSSProperties = { height: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, textAlign: "center" };
+
+function ImageViewer(props: Props) {
+  const { t } = useI18n();
+  const { filePath, sourceSessionId } = props;
+  const { watching, bust, size, detail, setDetail, error, setError } = useMediaFileWatch<string>(props);
+  const src = usePreviewUrl(filePath, "read", sourceSessionId, bust);
+  return (
+    <MediaViewerFrame props={props} meta={[getFileExt(filePath) || "image", detail, size]} watching={watching}>
       <div
         style={{
           flex: 1,
@@ -687,7 +673,7 @@ function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true, onAt
         }}
       >
         {error ? (
-          <div style={{ color: "var(--danger)", fontSize: 12 }}>{error}</div>
+          <ViewerMessage error>{error}</ViewerMessage>
         ) : (
           <ImagePreview src={src} alt={filePath} style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}>
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -696,7 +682,7 @@ function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true, onAt
               alt={filePath}
               onLoad={(e) => {
                 const img = e.currentTarget;
-                setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+                setDetail(`${img.naturalWidth} × ${img.naturalHeight}`);
               }}
               onError={() => setError(t("files.imageLoadError"))}
               style={{
@@ -709,16 +695,8 @@ function ImageViewer({ filePath, cwd, sourceSessionId, watchEnabled = true, onAt
           </ImagePreview>
         )}
       </div>
-    </div>
+    </MediaViewerFrame>
   );
-}
-
-function parseWatchVersion(event: Event): string | null {
-  try {
-    return (JSON.parse((event as MessageEvent).data) as { version?: string | null }).version ?? null;
-  } catch {
-    return null;
-  }
 }
 
 function formatDuration(seconds: number): string {
@@ -729,489 +707,67 @@ function formatDuration(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-function AudioViewer({ filePath, cwd, sourceSessionId, watchEnabled = true, onAtMention }: Props) {
+function AudioVideoViewer({ kind, ...props }: Props & { kind: "audio" | "video" }) {
   const { t } = useI18n();
-  const mediaRef = useRef<HTMLAudioElement | null>(null);
-  // A hidden tab or closed panel pauses the watch; stop playback with it.
+  const { filePath, sourceSessionId, watchEnabled = true } = props;
+  const mediaRef = useRef<HTMLMediaElement | null>(null);
+  const { watching, bust, size, detail: duration, setDetail, error, setError } = useMediaFileWatch<number>(props);
+  const src = usePreviewUrl(filePath, "read", sourceSessionId, bust);
+  const video = kind === "video";
+  const Player = kind;
   useEffect(() => {
     if (!watchEnabled) mediaRef.current?.pause();
   }, [watchEnabled]);
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
-  const [size, setSize] = useState<number | null>(null);
-  const [duration, setDuration] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-  const syncRequestRef = useRef(0);
-  // Version the element last loaded; undefined until the first connect.
-  const seenVersionRef = useRef<string | null | undefined>(undefined);
-
-  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
-
-  useEffect(() => {
-    setBust(0);
-    seenVersionRef.current = undefined;
-    setSize(null);
-    setDuration(null);
-    setError(null);
-    setWatching(false);
-  }, [filePath, sourceSessionId]);
-
-  useEffect(() => {
-    setWatching(false);
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    if (!watchEnabled) return;
-
-    let active = true;
-    const synchronize = (reload: boolean) => {
-      const requestId = ++syncRequestRef.current;
-      fetch(getFileApiUrl(filePath, "meta", sourceSessionId))
-        .then((response) => response.json())
-        .then((next: { size?: number; error?: string }) => {
-          if (!active || requestId !== syncRequestRef.current) return;
-          if (next.error) {
-            setError(next.error);
-            return;
-          }
-          if (typeof next.size === "number") setSize(next.size);
-          setDuration(null);
-          setError(null);
-          if (reload) setBust((value) => value + 1);
-        })
-        .catch((nextError) => {
-          if (active && requestId === syncRequestRef.current) setError(String(nextError));
-        });
-    };
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId));
-    esRef.current = es;
-
-    es.addEventListener("connected", (event) => {
-      setWatching(true);
-      // The first connect only refreshes metadata; the element already loaded this file. A reconnect
-      // or resumed watch (hidden tab shown again) reloads it only if the file changed meanwhile.
-      const version = parseWatchVersion(event);
-      const seen = seenVersionRef.current;
-      seenVersionRef.current = version;
-      synchronize(seen !== undefined && seen !== version);
-    });
-    es.addEventListener("change", (e) => {
-      syncRequestRef.current += 1;
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number; version?: string };
-        seenVersionRef.current = d.version ?? null;
-        if (typeof d.size === "number") setSize(d.size);
-      } catch { /* ignore */ }
-      setDuration(null);
-      setError(null);
-      setBust((b) => b + 1);
-    });
-    const markDisconnected = () => {
-      setWatching(false);
-    };
-    es.addEventListener("error", markDisconnected);
-    es.onerror = markDisconnected;
-
-    return () => {
-      active = false;
-      es.close();
-      if (esRef.current === es) esRef.current = null;
-    };
-  }, [filePath, sourceSessionId, watchEnabled]);
-
-  const src = usePreviewUrl(filePath, "read", sourceSessionId, bust);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <MediaToolbar
-        filePath={filePath}
-        cwd={cwd}
-        sourceSessionId={sourceSessionId}
-        meta={[ext || "audio", duration != null && formatDuration(duration), size != null && formatSize(size)]}
-        watching={watching}
-        onAtMention={onAtMention}
-      />
-      <div
-        style={{
-          flex: 1,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 24,
-          background: "var(--bg-panel)",
-        }}
-      >
-        <div style={{ width: "min(680px, 100%)" }}>
-          {error && (
-            <div style={{ color: "var(--danger)", fontSize: 12, marginBottom: 12, textAlign: "center" }}>
-              {error}
-            </div>
-          )}
-          <audio
-            ref={mediaRef}
-            key={src}
-            controls
-            preload="metadata"
-            src={src}
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-            onError={() => setError(t("files.audioLoadError"))}
-            style={{ width: "100%" }}
-          />
+    <MediaViewerFrame props={props} meta={[getFileExt(filePath) || kind, duration != null && formatDuration(duration), size]} watching={watching}>
+      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 24, background: "var(--bg-panel)", minHeight: video ? 0 : undefined }}>
+        <div style={video ? { width: "min(960px, 100%)", height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minHeight: 0 } : { width: "min(680px, 100%)" }}>
+          {error && <ViewerMessage error style={{ marginBottom: 12, textAlign: "center" }}>{error}</ViewerMessage>}
+          <Player ref={(node) => { mediaRef.current = node; }} key={src} controls playsInline={video || undefined} preload="metadata" src={src}
+            onLoadedMetadata={(event) => setDetail(event.currentTarget.duration)} onError={() => setError(t(video ? "files.videoLoadError" : "files.audioLoadError"))}
+            style={video ? { maxWidth: "100%", maxHeight: "100%" } : { width: "100%" }} />
         </div>
       </div>
-    </div>
+    </MediaViewerFrame>
   );
 }
 
-function VideoViewer({ filePath, cwd, sourceSessionId, watchEnabled = true, onAtMention }: Props) {
-  const { t } = useI18n();
-  const mediaRef = useRef<HTMLVideoElement | null>(null);
-  // A hidden tab or closed panel pauses the watch; stop playback with it.
-  useEffect(() => {
-    if (!watchEnabled) mediaRef.current?.pause();
-  }, [watchEnabled]);
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
-  const [size, setSize] = useState<number | null>(null);
-  const [duration, setDuration] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-  const syncRequestRef = useRef(0);
-  // Version the element last loaded; undefined until the first connect.
-  const seenVersionRef = useRef<string | null | undefined>(undefined);
-
-  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
-
-  useEffect(() => {
-    setBust(0);
-    seenVersionRef.current = undefined;
-    setSize(null);
-    setDuration(null);
-    setError(null);
-    setWatching(false);
-  }, [filePath, sourceSessionId]);
-
-  useEffect(() => {
-    setWatching(false);
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    if (!watchEnabled) return;
-
-    let active = true;
-    const synchronize = (reload: boolean) => {
-      const requestId = ++syncRequestRef.current;
-      fetch(getFileApiUrl(filePath, "meta", sourceSessionId))
-        .then((response) => response.json())
-        .then((next: { size?: number; error?: string }) => {
-          if (!active || requestId !== syncRequestRef.current) return;
-          if (next.error) {
-            setError(next.error);
-            return;
-          }
-          if (typeof next.size === "number") setSize(next.size);
-          setDuration(null);
-          setError(null);
-          if (reload) setBust((value) => value + 1);
-        })
-        .catch((nextError) => {
-          if (active && requestId === syncRequestRef.current) setError(String(nextError));
-        });
-    };
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId));
-    esRef.current = es;
-
-    es.addEventListener("connected", (event) => {
-      setWatching(true);
-      // The first connect only refreshes metadata; the element already loaded this file. A reconnect
-      // or resumed watch (hidden tab shown again) reloads it only if the file changed meanwhile.
-      const version = parseWatchVersion(event);
-      const seen = seenVersionRef.current;
-      seenVersionRef.current = version;
-      synchronize(seen !== undefined && seen !== version);
-    });
-    es.addEventListener("change", (e) => {
-      syncRequestRef.current += 1;
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number; version?: string };
-        seenVersionRef.current = d.version ?? null;
-        if (typeof d.size === "number") setSize(d.size);
-      } catch { /* ignore */ }
-      setDuration(null);
-      setError(null);
-      setBust((b) => b + 1);
-    });
-    const markDisconnected = () => {
-      setWatching(false);
-    };
-    es.addEventListener("error", markDisconnected);
-    es.onerror = markDisconnected;
-
-    return () => {
-      active = false;
-      es.close();
-      if (esRef.current === es) esRef.current = null;
-    };
-  }, [filePath, sourceSessionId, watchEnabled]);
-
-  const src = usePreviewUrl(filePath, "read", sourceSessionId, bust);
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <MediaToolbar
-        filePath={filePath}
-        cwd={cwd}
-        sourceSessionId={sourceSessionId}
-        meta={[ext || "video", duration != null && formatDuration(duration), size != null && formatSize(size)]}
-        watching={watching}
-        onAtMention={onAtMention}
-      />
-      <div
-        style={{
-          flex: 1,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 24,
-          background: "var(--bg-panel)",
-          minHeight: 0,
-        }}
-      >
-        <div style={{ width: "min(960px, 100%)", height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minHeight: 0 }}>
-          {error && (
-            <div style={{ color: "var(--danger)", fontSize: 12, marginBottom: 12, textAlign: "center" }}>
-              {error}
-            </div>
-          )}
-          <video
-            ref={mediaRef}
-            key={src}
-            controls
-            playsInline
-            preload="metadata"
-            src={src}
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-            onError={() => setError(t("files.videoLoadError"))}
-            style={{ maxWidth: "100%", maxHeight: "100%" }}
-          />
-        </div>
-      </div>
-    </div>
-  );
+function PreviewFrame({ background = "var(--bg)", ...props }: Pick<React.ComponentProps<"iframe">, "src" | "srcDoc" | "sandbox" | "title"> & { background?: string }) {
+  // A new element per URL: changing src would add an iframe history entry.
+  return <iframe key={props.src} {...props} style={{ width: "100%", height: "100%", border: "none", background }} />;
 }
 
-function DocumentViewer({ filePath, cwd, sourceSessionId, watchEnabled = true, pdfPage, onAtMention }: Props) {
+function DocumentViewer(props: Props) {
   const { t } = useI18n();
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
-  const [size, setSize] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-  const syncRequestRef = useRef(0);
-  // Version the element last loaded; undefined until the first connect.
-  const seenVersionRef = useRef<string | null | undefined>(undefined);
-
-  const ext = getFileExt(filePath);
-  const isPdf = ext === "pdf";
+  const { filePath, sourceSessionId, pdfPage } = props;
+  const isPdf = getFileExt(filePath) === "pdf";
+  const { watching, bust, size, error } = useMediaFileWatch(props, isPdf ? "pdf" : "docx");
   const previewUrl = usePreviewUrl(filePath, isPdf ? "read" : "preview", sourceSessionId, bust)
-    // Keep the native PDF viewer's page instruction after the query string.
     + (isPdf && pdfPage ? `#page=${pdfPage}` : "");
-
-  useEffect(() => {
-    setBust(0);
-    seenVersionRef.current = undefined;
-    setSize(null);
-    setError(null);
-    setWatching(false);
-
-    let active = true;
-    const requestId = ++syncRequestRef.current;
-    fetch(getFileApiUrl(filePath, "meta", sourceSessionId))
-      .then((r) => r.json())
-      .then((d: { size?: number; error?: string }) => {
-        if (!active || requestId !== syncRequestRef.current) return;
-        if (d.error) setError(d.error);
-        if (typeof d.size === "number") {
-          setSize(d.size);
-          if (!isPdf && d.size > DOCX_PREVIEW_MAX_BYTES) {
-            setError("DOCX too large for preview (>10MB)");
-          }
-        }
-      })
-      .catch((nextError) => {
-        if (active && requestId === syncRequestRef.current) setError(String(nextError));
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [filePath, isPdf, sourceSessionId]);
-
-  useEffect(() => {
-    setWatching(false);
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    if (!watchEnabled) return;
-
-    let active = true;
-    const synchronize = (reload: boolean) => {
-      const requestId = ++syncRequestRef.current;
-      fetch(getFileApiUrl(filePath, "meta", sourceSessionId))
-        .then((r) => r.json())
-        .then((d: { size?: number; error?: string }) => {
-          if (!active || requestId !== syncRequestRef.current) return;
-          if (d.error) {
-            setError(d.error);
-            return;
-          }
-          if (typeof d.size === "number") {
-            setSize(d.size);
-            if (!isPdf && d.size > DOCX_PREVIEW_MAX_BYTES) {
-              setError("DOCX too large for preview (>10MB)");
-              return;
-            }
-          }
-          setError(null);
-          if (reload) setBust((value) => value + 1);
-        })
-        .catch((nextError) => {
-          if (active && requestId === syncRequestRef.current) setError(String(nextError));
-        });
-    };
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId));
-    esRef.current = es;
-
-    es.addEventListener("connected", (event) => {
-      setWatching(true);
-      // The first connect only refreshes metadata; the element already loaded this file. A reconnect
-      // or resumed watch (hidden tab shown again) reloads it only if the file changed meanwhile.
-      const version = parseWatchVersion(event);
-      const seen = seenVersionRef.current;
-      seenVersionRef.current = version;
-      synchronize(seen !== undefined && seen !== version);
-    });
-    es.addEventListener("change", (e) => {
-      syncRequestRef.current += 1;
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number; version?: string };
-        seenVersionRef.current = d.version ?? null;
-        if (typeof d.size === "number") {
-          setSize(d.size);
-          if (!isPdf && d.size > DOCX_PREVIEW_MAX_BYTES) {
-            setError("DOCX too large for preview (>10MB)");
-            return;
-          }
-        }
-      } catch { /* ignore */ }
-      setError(null);
-      setBust((b) => b + 1);
-    });
-    const markDisconnected = () => {
-      setWatching(false);
-    };
-    es.addEventListener("error", markDisconnected);
-    es.onerror = markDisconnected;
-
-    return () => {
-      active = false;
-      es.close();
-      if (esRef.current === es) esRef.current = null;
-    };
-  }, [filePath, isPdf, sourceSessionId, watchEnabled]);
-
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <MediaToolbar
-        filePath={filePath}
-        cwd={cwd}
-        sourceSessionId={sourceSessionId}
-        meta={[ext === "docx" ? "docx preview" : "pdf", size != null && formatSize(size)]}
-        watching={watching}
-        onAtMention={onAtMention}
-      />
+    <MediaViewerFrame props={props} meta={[isPdf ? "pdf" : "docx preview", size]} watching={watching}>
       <div style={{ flex: 1, minHeight: 0, background: "var(--bg-panel)" }}>
-        {error ? (
-          <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, color: "var(--danger)", fontSize: 12, textAlign: "center" }}>
-            {error}
-          </div>
-        ) : (
-          <iframe
-            key={previewUrl}
-            src={previewUrl}
-            sandbox={isPdf ? undefined : "allow-same-origin"}
-            title={t("i18n.previewFile", { file: getFileName(filePath) })}
-            style={{ width: "100%", height: "100%", border: "none", background: isPdf ? "var(--bg)" : "#eef1f5" }}
-          />
+        {error ? <ViewerMessage error style={centeredMessage}>{error}</ViewerMessage> : (
+          <PreviewFrame src={previewUrl} sandbox={isPdf ? undefined : "allow-same-origin"}
+            title={t("i18n.previewFile", { file: getFileName(filePath) })} background={isPdf ? undefined : "#eef1f5"} />
         )}
       </div>
-    </div>
+    </MediaViewerFrame>
   );
 }
 
-export function FileViewer({
-  filePath,
-  cwd,
-  sourceSessionId,
-  onOpenFile,
-  onAttachSelection,
-  reveal,
-  onRevealed,
-  onAtMention,
-  gitRefreshKey,
-  initialDisplayMode,
-  initialState,
-  onStateChange,
-  watchEnabled = true,
-  pdfPage,
-  onStartEditing,
-}: Props) {
-  // A mounted viewer reports its state back as `initialState`; read it once so the echo never reloads or re-lays out.
-  const [mountState] = useState(initialState);
-  const diffRequested = resolveFileDisplayMode(filePath, mountState, initialDisplayMode) === "diff";
-  if (!diffRequested && isImagePath(filePath)) {
-    return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} watchEnabled={watchEnabled} onAtMention={onAtMention} />;
+export function FileViewer(props: Props) {
+  const { filePath, initialDisplayMode, watchEnabled = true } = props;
+  // A mounted viewer reports its state back as initialState; ignore this echo.
+  const [mountState] = useState(props.initialState);
+  if (resolveFileDisplayMode(filePath, mountState, initialDisplayMode) !== "diff") {
+    if (isImagePath(filePath)) return <ImageViewer {...props} />;
+    if (isAudioPath(filePath)) return <AudioVideoViewer {...props} kind="audio" key="audio" />;
+    if (isVideoPath(filePath)) return <AudioVideoViewer {...props} kind="video" key="video" />;
+    if (isDocumentPreviewPath(filePath)) return <DocumentViewer {...props} />;
   }
-  if (!diffRequested && isAudioPath(filePath)) {
-    return <AudioViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} watchEnabled={watchEnabled} onAtMention={onAtMention} />;
-  }
-  if (!diffRequested && isVideoPath(filePath)) {
-    return <VideoViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} watchEnabled={watchEnabled} onAtMention={onAtMention} />;
-  }
-  if (!diffRequested && isDocumentPreviewPath(filePath)) {
-    return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} watchEnabled={watchEnabled} pdfPage={pdfPage} onAtMention={onAtMention} />;
-  }
-  return (
-    <TextFileViewer
-      filePath={filePath}
-      cwd={cwd}
-      sourceSessionId={sourceSessionId}
-      onOpenFile={onOpenFile}
-      onAttachSelection={onAttachSelection}
-      reveal={reveal}
-      onRevealed={onRevealed}
-      onAtMention={onAtMention}
-      gitRefreshKey={gitRefreshKey}
-      initialDisplayMode={initialDisplayMode}
-      initialState={mountState}
-      onStateChange={onStateChange}
-      watchEnabled={watchEnabled}
-      onStartEditing={onStartEditing}
-    />
-  );
+  return <TextFileViewer {...props} initialState={mountState} watchEnabled={watchEnabled} />;
 }
 
 // Stable pre/code renderer types keep fence state when the preview re-parses.
@@ -1353,6 +909,17 @@ const MarkdownFilePreview = memo(function MarkdownFilePreview({
     </>
   );
 });
+
+export function hasTextPreview(language: string, delimited: boolean, data?: Pick<FileData, "truncated" | "size"> | null) {
+  return delimited || (language === "html"
+    ? !!data && (!data.truncated || data.size <= HTML_PREVIEW_MAX_BYTES)
+    : language === "markdown" && !data?.truncated);
+}
+
+export function sourceRendering(mode: DisplayMode, hasGitDiff: boolean, hasPreview: boolean, lines: number, bytes: number) {
+  if ((mode === "diff" && hasGitDiff) || (mode === "preview" && hasPreview)) return null;
+  return lines > SOURCE_HIGHLIGHT_MAX_LINES || bytes > SOURCE_HIGHLIGHT_MAX_BYTES ? "lightweight" : "highlighted";
+}
 
 function TextFileViewer({
   filePath,
@@ -1557,7 +1124,7 @@ function TextFileViewer({
       else setGitDiff(next.supported && typeof next.patch === "string" ? next : null);
     } catch (error) {
       if (requestId === gitDiffRequestRef.current) {
-        setGitDiffError(error instanceof Error ? error.message : String(error));
+        setGitDiffError(errorMessage(error));
       }
     } finally {
       if (requestId === gitDiffRequestRef.current) {
@@ -1731,13 +1298,7 @@ function TextFileViewer({
         void fetchGitDiff(filePath);
       }
       if (skipContentLoad) return;
-      const connectedVersion = (() => {
-        try {
-          return (JSON.parse((event as MessageEvent).data) as { version?: string | null }).version ?? null;
-        } catch {
-          return null;
-        }
-      })();
+      const connectedVersion = watchPayload(event)?.version ?? null;
       void (initialContentLoadRef.current ?? Promise.resolve()).then(() => {
         if (esRef.current !== es || connectedVersion === contentVersionRef.current) return;
         void loadContent(filePath, Math.max(viewerStateRef.current.loadedBytes ?? 0, autoLoadBytes));
@@ -1871,9 +1432,7 @@ function TextFileViewer({
   const isMarkdown = language === "markdown";
   // A CSV/TSV table shows a loaded prefix too; its cut last record waits for "Load more".
   const isDelimitedTable = isDelimitedTablePath(filePath);
-  const hasPreview = isDelimitedTable || (isHtml
-    ? !!data && (!data.truncated || data.size <= HTML_PREVIEW_MAX_BYTES)
-    : isMarkdown && !data?.truncated);
+  const hasPreview = hasTextPreview(language, isDelimitedTable, data);
   const effectiveDisplayMode = isDeletedDiff
     ? "diff"
     : displayMode === "preview" && !hasPreview
@@ -1888,15 +1447,9 @@ function TextFileViewer({
   // A fresh token whenever the rendered text may change, so an open find bar searches again.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const findContentKey = useMemo(() => ({}), [data, gitDiff, htmlFull, effectiveDisplayMode, wrapLines, isSplitDiff]);
-  const useLightweightSource = (
-    sourceLines.length > SOURCE_HIGHLIGHT_MAX_LINES
-    || (data?.size ?? 0) > SOURCE_HIGHLIGHT_MAX_BYTES
-  )
-    && !(effectiveDisplayMode === "diff" && hasGitDiff)
-    && !(effectiveDisplayMode === "preview" && hasPreview);
-  const showHighlightedSource = !useLightweightSource
-    && !(effectiveDisplayMode === "diff" && hasGitDiff)
-    && !(effectiveDisplayMode === "preview" && hasPreview);
+  const sourceKind = sourceRendering(effectiveDisplayMode, hasGitDiff, hasPreview, sourceLines.length, data?.size ?? 0);
+  const useLightweightSource = sourceKind === "lightweight";
+  const showHighlightedSource = sourceKind === "highlighted";
   // react-syntax-highlighter rebuilds every token element on each render, which
   // costs hundreds of milliseconds on large files. Cache the rendered trees so
   // unrelated re-renders (panel open/close, selection changes) reuse them as-is.
@@ -1938,27 +1491,7 @@ function TextFileViewer({
     [isDark, language, prismReady, showHighlightedSource, viewerContent, wrapLines],
   );
   const lightweightSourceLines = useMemo(
-    () => useLightweightSource ? chunkSourceLines(sourceLines.map((line, lineIndex) => (
-      <span
-        className="file-source-line"
-        data-line-number={lineIndex + 1}
-        key={`source-line-${lineIndex}`}
-        style={{ display: "flex", minWidth: "100%" }}
-      >
-        <span className="file-source-line-number" data-line-number={lineIndex + 1} aria-hidden="true" style={FILE_LINE_NUMBER_STYLE} />
-        <span
-          className="file-source-line-content"
-          style={{
-            flex: "1 1 auto",
-            minWidth: 0,
-            overflowWrap: wrapLines ? "anywhere" : "normal",
-            whiteSpace: wrapLines ? "pre-wrap" : "pre",
-          }}
-        >
-          {line}
-        </span>
-      </span>
-    ))) : null,
+    () => useLightweightSource ? chunkSourceLines(sourceLines.map((line, index) => sourceLine(index, wrapLines, line, FILE_LINE_NUMBER_STYLE))) : null,
     [sourceLines, useLightweightSource, wrapLines],
   );
 
@@ -2224,138 +1757,114 @@ function TextFileViewer({
 
   return (
     <div ref={shellRef} className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", position: "relative" }}>
-      <div
-        className="file-viewer-toolbar"
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          padding: "5px 8px 5px 12px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span className="file-viewer-path" title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-
-        <span className="file-viewer-meta" title={metadata}>{metadata}</span>
-        {data && !isDeletedDiff && !watching && (
-          <span title={t("i18n.notWatching")} aria-label={t("i18n.notWatching")} className="file-viewer-live-indicator" />
+      <ViewerToolbar filePath={filePath} cwd={cwd} metadata={metadata} showDisconnected={Boolean(data && !isDeletedDiff && !watching)}>
+        {draft && (
+          <div className="file-viewer-mode-switch">
+            <button type="button" className="file-viewer-mode-button" onClick={cancelEditing}>{t("files.cancelEdit")}</button>
+            <button type="button" className="file-viewer-mode-button file-editor-save"
+              data-dirty={isFileDraftDirty(draft)} disabled={draft.saving || changedOnDisk} onClick={saveDraft}>
+              {draft.saving ? t("files.saving") : t("files.save")}
+            </button>
+          </div>
+        )}
+        {!editing && displayModes.length > 1 && (
+          <div className="file-viewer-mode-switch" aria-label={t("i18n.fileViewMode")}>
+            {displayModes.map((mode) => {
+              const active = effectiveDisplayMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => updateDisplayMode(mode)}
+                  title={mode === "diff" ? t("i18n.compareHead") : undefined}
+                  aria-pressed={active}
+                  className="file-viewer-mode-button"
+                >
+                  {mode === "source" ? t("i18n.source") : mode === "preview" ? t("i18n.preview") : t("i18n.diff")}
+                </button>
+              );
+            })}
+          </div>
         )}
 
-        <div className="file-viewer-controls">
-          {draft && (
-            <div className="file-viewer-mode-switch">
-              <button type="button" className="file-viewer-mode-button" onClick={cancelEditing}>{t("files.cancelEdit")}</button>
-              <button type="button" className="file-viewer-mode-button file-editor-save"
-                data-dirty={isFileDraftDirty(draft)} disabled={draft.saving || changedOnDisk} onClick={saveDraft}>
-                {draft.saving ? t("files.saving") : t("files.save")}
-              </button>
-            </div>
-          )}
-          {!editing && displayModes.length > 1 && (
-            <div className="file-viewer-mode-switch" aria-label={t("i18n.fileViewMode")}>
-              {displayModes.map((mode) => {
-                const active = effectiveDisplayMode === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => updateDisplayMode(mode)}
-                    title={mode === "diff" ? t("i18n.compareHead") : undefined}
-                    aria-pressed={active}
-                    className="file-viewer-mode-button"
-                  >
-                    {mode === "source" ? t("i18n.source") : mode === "preview" ? t("i18n.preview") : t("i18n.diff")}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="file-viewer-actions">
-            {!editing && !isDeletedDiff && data?.edit && (
-              <button
-                type="button"
-                onClick={startEditing}
-                aria-disabled={!data.edit.editable}
-                title={data.edit.editable ? t("files.edit") : t(NOT_EDITABLE_KEYS[data.edit.reason])}
-                aria-label={data.edit.editable ? t("files.edit") : t(NOT_EDITABLE_KEYS[data.edit.reason])}
-                className="file-viewer-icon-button file-editor-edit"
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                </svg>
-              </button>
-            )}
-            {!editing && <button
+        <div className="file-viewer-actions">
+          {!editing && !isDeletedDiff && data?.edit && (
+            <button
               type="button"
-              ref={findButtonRef}
-              onClick={() => setFindOpen((open) => !open)}
-              title={`${t("files.find")} (${FIND_SHORTCUT_LABEL})`}
-              aria-label={t("files.find")}
-              aria-pressed={findOpen}
-              className="file-viewer-icon-button"
+              onClick={startEditing}
+              aria-disabled={!data.edit.editable}
+              title={data.edit.editable ? t("files.edit") : t(NOT_EDITABLE_KEYS[data.edit.reason])}
+              aria-label={data.edit.editable ? t("files.edit") : t(NOT_EDITABLE_KEYS[data.edit.reason])}
+              className="file-viewer-icon-button file-editor-edit"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="7" />
-                <path d="m20 20-3.5-3.5" />
+                <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
               </svg>
-            </button>}
-            {!editing && isMarkdown && effectiveDisplayMode === "preview" && (
-              <MarkdownOutlineMenu items={outlineItems} scrollRoot={contentRef} />
-            )}
-            {!editing && (onAtMention || onAttachSelection) && (
+            </button>
+          )}
+          {!editing && <button
+            type="button"
+            ref={findButtonRef}
+            onClick={() => setFindOpen((open) => !open)}
+            title={`${t("files.find")} (${FIND_SHORTCUT_LABEL})`}
+            aria-label={t("files.find")}
+            aria-pressed={findOpen}
+            className="file-viewer-icon-button"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+          </button>}
+          {!editing && isMarkdown && effectiveDisplayMode === "preview" && (
+            <MarkdownOutlineMenu items={outlineItems} scrollRoot={contentRef} />
+          )}
+          {!editing && (onAtMention || onAttachSelection) && (
+            <button
+              type="button"
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={() => {
+                // Mention selected lines when a range is active (and line
+                // mention is wired up); otherwise fall back to a whole-file
+                // @mention. Same button, behavior follows the selection.
+                if (selectionAttachment) {
+                  attachSelection(selectionAttachment);
+                } else {
+                  onAtMention?.(getRelativeFilePath(filePath, cwd), false, cwd);
+                }
+              }}
+              title={
+                selectionAttachment?.startLine
+                  ? `${t("i18n.mentionSelectedLines")} (L${selectionAttachment.startLine}${selectionAttachment.startLine !== selectionAttachment.endLine ? `-L${selectionAttachment.endLine}` : ""})`
+                  : selectionAttachment ? t("i18n.mentionSelectedLines") : t("files.insertPath")
+              }
+              aria-label={t("files.mention")}
+              disabled={!onAtMention && !onAttachSelection}
+              className="file-viewer-icon-button"
+            >
+              <MentionIcon />
+            </button>
+          )}
+          {(editing || (!isSplitDiff && (effectiveDisplayMode === "source" || effectiveDisplayMode === "diff"))) && (
+            <>
               <button
                 type="button"
-                onPointerDown={(event) => event.preventDefault()}
-                onClick={() => {
-                  // Mention selected lines when a range is active (and line
-                  // mention is wired up); otherwise fall back to a whole-file
-                  // @mention. Same button, behavior follows the selection.
-                  if (selectionAttachment) {
-                    attachSelection(selectionAttachment);
-                  } else {
-                    onAtMention?.(getRelativeFilePath(filePath, cwd), false, cwd);
-                  }
-                }}
-                title={
-                  selectionAttachment?.startLine
-                    ? `${t("i18n.mentionSelectedLines")} (L${selectionAttachment.startLine}${selectionAttachment.startLine !== selectionAttachment.endLine ? `-L${selectionAttachment.endLine}` : ""})`
-                    : selectionAttachment ? t("i18n.mentionSelectedLines") : t("files.insertPath")
-                }
-                aria-label={t("files.mention")}
-                disabled={!onAtMention && !onAttachSelection}
+                onClick={toggleWrapLines}
+                title={wrapLines ? t("i18n.disableWrap") : t("i18n.enableWrap")}
+                aria-label={wrapLines ? t("i18n.disableWrap") : t("i18n.enableWrap")}
+                aria-pressed={wrapLines}
                 className="file-viewer-icon-button"
               >
-                <MentionIcon />
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <WrapGlyph />
+                </svg>
               </button>
-            )}
-            {(editing || (!isSplitDiff && (effectiveDisplayMode === "source" || effectiveDisplayMode === "diff"))) && (
-              <>
-                <button
-                  type="button"
-                  onClick={toggleWrapLines}
-                  title={wrapLines ? t("i18n.disableWrap") : t("i18n.enableWrap")}
-                  aria-label={wrapLines ? t("i18n.disableWrap") : t("i18n.enableWrap")}
-                  aria-pressed={wrapLines}
-                  className="file-viewer-icon-button"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <WrapGlyph />
-                  </svg>
-                </button>
-              </>
-            )}
-          </div>
-
-          {!editing && !isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
+            </>
+          )}
         </div>
-      </div>
+
+        {!editing && !isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />}
+      </ViewerToolbar>
 
       {!editing && findOpen && (
         <div style={{ position: "relative", height: 0, zIndex: 3 }}>
@@ -2456,26 +1965,12 @@ function TextFileViewer({
       >
         {effectiveDisplayMode === "diff" && hasGitDiff ? (
           <MemoizedDiffView patch={gitDiff.patch!} split={isSplitDiff} onSplitChange={setDiffSplit} wrapLines={wrapLines} language={language} prismReady={prismReady} isDark={isDark} />
-        ) : isHtml && effectiveDisplayMode === "preview" && !htmlInline && htmlServedForFile?.url ? (
-          <iframe
-            // A new element per URL: changing src would add an iframe history entry.
-            key={htmlServedForFile.url}
-            src={htmlServedForFile.url}
-            sandbox="allow-scripts"
-            style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }}
-            title={t("i18n.htmlPreview")}
-          />
-        ) : isHtml && effectiveDisplayMode === "preview" && (!htmlInline || (data?.truncated && !htmlFull?.text)) ? (
-          <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, color: htmlFull?.error ? "var(--danger)" : "var(--text-muted)", fontSize: 12, textAlign: "center" }}>
-            {htmlFull?.error ?? t("i18n.loading")}
-          </div>
         ) : isHtml && effectiveDisplayMode === "preview" ? (
-          <iframe
-            srcDoc={htmlPreview}
-            sandbox="allow-scripts"
-            style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }}
-             title={t("i18n.htmlPreview")}
-          />
+          htmlInline && (!data?.truncated || htmlFull?.text) ? (
+            <PreviewFrame srcDoc={htmlPreview} sandbox="allow-scripts" title={t("i18n.htmlPreview")} />
+          ) : !htmlInline && htmlServedForFile?.url ? (
+            <PreviewFrame src={htmlServedForFile.url} sandbox="allow-scripts" title={t("i18n.htmlPreview")} />
+          ) : <ViewerMessage error={Boolean(htmlFull?.error)} style={centeredMessage}>{htmlFull?.error ?? t("i18n.loading")}</ViewerMessage>
         ) : isMarkdown && effectiveDisplayMode === "preview" ? (
           <MarkdownFilePreview
             markdownPreview={markdownPreview}

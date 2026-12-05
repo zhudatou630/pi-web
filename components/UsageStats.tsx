@@ -1,10 +1,11 @@
 "use client";
 
+import { useCachedResource } from "@/hooks/useCachedResource";
 import type { Translate } from "@/lib/i18n/types";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { getJson, peekJson, settingsUrls } from "@/lib/settings-cache";
+import { settingsUrls } from "@/lib/settings-cache";
 import type { UsageRecord, UsageResponse } from "@/lib/usage-stats";
 import {
   addDays,
@@ -21,7 +22,7 @@ import {
   type UsageGroup,
   type UsageRange,
 } from "@/lib/usage-view";
-import { ConfigEmptyState, SettingsGroup, SettingsLoading, SettingsSegmented } from "./SettingsUi";
+import { SettingsMessage, ConfigEmptyState, SettingsGroup, SettingsLoading, SettingsSegmented } from "./SettingsUi";
 
 type Tab = "overview" | "models" | "projects" | "timeline" | "activity";
 
@@ -76,35 +77,15 @@ function periodLabel(key: string, grain: UsageGrain, format: Format, t: Translat
 
 const projectName = (path: string, t: Translate) => path ? path.split(/[\\/]/).filter(Boolean).pop() ?? path : t("usage.unknownProject");
 
+// A long scan runs in the background; poll until it settles.
+const usagePoll = (data: UsageResponse) => data.scan ? POLL_MS : undefined;
+
 export function UsageStats() {
   const { t, locale } = useI18n();
   const format = useFormat(locale);
-  const [data, setData] = useState<UsageResponse | null>(() => {
-    const reply = peekJson<UsageResponse>(settingsUrls.usage);
-    return reply?.ok ? reply.data : null;
-  });
-  const [error, setError] = useState<string | null>(null);
+  const { data, error } = useCachedResource<UsageResponse>(settingsUrls.usage, { pollMs: usagePoll });
   const [tab, setTab] = useState<Tab>("overview");
   const [range, setRange] = useState<UsageRange>("30d");
-
-  // A long scan runs in the background; poll until it settles.
-  useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = () => {
-      getJson<UsageResponse & { error?: string }>(settingsUrls.usage)
-        .then((reply) => {
-          if (cancelled) return;
-          if (!reply.ok || reply.data.error) throw new Error(reply.data.error ?? `HTTP ${reply.status}`);
-          setData(reply.data);
-          setError(null);
-          if (reply.data.scan) timer = setTimeout(load, POLL_MS);
-        })
-        .catch((cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause)); });
-    };
-    load();
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, []);
 
   const today = useMemo(() => {
     const d = new Date();
@@ -120,7 +101,7 @@ export function UsageStats() {
   if (!data) {
     return (
       <div className="settings-page">
-        {error ? <p role="alert" className="settings-row-message is-error">{error}</p> : <SettingsLoading label={t("i18n.loading")} />}
+        {error ? <SettingsMessage>{error}</SettingsMessage> : <SettingsLoading label={t("i18n.loading")} />}
       </div>
     );
   }
@@ -168,7 +149,7 @@ export function UsageStats() {
 
   return (
     <div className="settings-page usage-page">
-      {error && <p role="alert" className="settings-row-message is-error">{error}</p>}
+      {error && <SettingsMessage>{error}</SettingsMessage>}
       {scanning && (
         <p role="status" className="usage-scan">
           <span>{t("usage.scanning", { done: format.count(scanning.done), total: format.count(scanning.total) })}</span>

@@ -348,22 +348,14 @@ export function CodeBlockFrame({ lang, actions, children }: { lang: string; acti
   );
 }
 
-function CodeWrapButton() {
+export function MarkdownWrapToggle({ table = false }: { table?: boolean }) {
   const { t } = useI18n();
-  const [wrap, toggle] = useMarkdownLayout("codeWrap");
-  const label = wrap ? t("i18n.disableWrap") : t("i18n.enableWrap");
+  const [wrap, toggle] = useMarkdownLayout(table ? "tableFit" : "codeWrap");
+  const title = table ? t(wrap ? "chat.tableScrollWidth" : "chat.tableFitWidth") : t(wrap ? "i18n.disableWrap" : "i18n.enableWrap");
   return (
-    <button
-      type="button"
-      className="markdown-code-action"
-      aria-pressed={wrap}
-      title={label}
-      aria-label={t("chat.wordWrap")}
-      onClick={toggle}
-    >
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <WrapGlyph />
-      </svg>
+    <button type="button" className={table ? "markdown-table-copy" : "markdown-code-action"}
+      aria-pressed={wrap} title={title} aria-label={t(table ? "chat.tableFitWidth" : "chat.wordWrap")} onClick={toggle}>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><WrapGlyph /></svg>
     </button>
   );
 }
@@ -441,7 +433,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
   }, [plain, isStreaming, highlighted, languageReady]);
 
   return (
-    <CodeBlockFrame lang={lang} actions={<>{headerAction}<CodeWrapButton /><MarkdownCopyButton text={code} /></>}>
+    <CodeBlockFrame lang={lang} actions={<>{headerAction}<MarkdownWrapToggle /><MarkdownCopyButton text={code} /></>}>
       {isStreaming ? (
         <pre
           style={{

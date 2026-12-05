@@ -1,5 +1,9 @@
 "use client";
 
+import { readJsonOrThrow, requestJson } from "@/lib/fetch-json";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { useCachedResource } from "@/hooks/useCachedResource";
+import { errorMessage } from "@/lib/errors";
 import type { MessageKey, Translate } from "@/lib/i18n/types";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
@@ -8,12 +12,13 @@ import type { McpCheckResponse, McpConfigValue, McpServerView, McpSettingsRespon
 import { formatRelativeTime } from "@/lib/i18n/format";
 import { parseMcpDraft } from "@/lib/mcp-draft";
 import { mcpBuiltinLabel, mcpLogRecords, mcpNeedsCodemode, toolExposureOf } from "@/lib/mcp-view";
-import { getJson, peekJson, settingsUrls } from "@/lib/settings-cache";
+import { settingsUrls } from "@/lib/settings-cache";
 import { SettingsScopeRow } from "./SettingsScope";
 import { ProjectOverrideTag } from "./ProjectOverride";
 import { ReloadNotice } from "./ReloadNotice";
 import { Select } from "./Select";
 import {
+  SettingsMessage,
   ConfigButton, ConfigField, ConfigStatusDot, ConfigSwitch, CountedTitle, SettingsBackLink, SettingsDetailPage,
   SettingsGroup, SettingsLinkRow, SettingsLoading, SettingsProperties, SettingsProperty, SettingsRow, SettingsSegmented,
 } from "./SettingsUi";
@@ -34,12 +39,6 @@ type View = { kind: "list" } | { kind: "detail"; key: string } | { kind: "add" }
 type CodemodeDefault = { enabled: boolean; project?: ProjectFeatureState };
 
 const serverKey = (server: { name: string; scope: Scope }) => `${server.scope}:${server.name}`;
-
-async function readJson<T>(response: Response): Promise<T> {
-  const data = await response.json() as T & { error?: string };
-  if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-  return data;
-}
 
 /** One line for a server's state: the last test, else what the files say. */
 function stateText(server: McpServerView, report: CheckReport | undefined, t: Translate): { text: string; tone?: "warning" | "danger" } | null {
@@ -62,75 +61,31 @@ export function McpConfig({ cwd = null, sessionId = null, onReloaded, onChanged 
   const { t } = useI18n();
   const confirm = useConfirm();
   const url = settingsUrls.mcp(cwd);
-  const [settings, setSettings] = useState<McpSettingsResponse | null>(() => {
-    const reply = peekJson<McpSettingsResponse & { error?: string }>(url);
-    return reply?.ok && !reply.data.error ? reply.data : null;
-  });
-  const [view, setView] = useState<View>({ kind: "list" });
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { data: settings, setData: setSettings } = useCachedResource<McpSettingsResponse>(url, { onError: setError });
+  const { data: codemode, setData: setCodemode } = useCachedResource<CodemodeDefault>(settingsUrls.codemodeSettings(cwd), { onError: setError });
+  const [view, setView] = useState<View>({ kind: "list" });
+  const { busy: savingKey, run: runAction } = useAsyncAction(setError);
+  const saving = savingKey !== null;
+  const run = (action: () => Promise<void>) => runAction(true, action);
   const [reloadNeeded, setReloadNeeded] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   // Last test per server name (tests reach the effective entry of a name).
   const [reports, setReports] = useState<Map<string, CheckReport>>(new Map());
   const [testing, setTesting] = useState<Set<string>>(new Set());
   const [checkNotes, setCheckNotes] = useState<string[]>([]);
-  const codemodeUrl = settingsUrls.codemodeSettings(cwd);
-  const [codemode, setCodemode] = useState<CodemodeDefault | null>(() => {
-    const reply = peekJson<CodemodeDefault & { error?: string }>(codemodeUrl);
-    return reply?.ok && !reply.data.error ? reply.data : null;
-  });
-
-  useEffect(() => {
-    let cancelled = false;
-    void getJson<CodemodeDefault & { error?: string }>(codemodeUrl)
-      .then((response) => {
-        if (!response.ok || response.data.error) throw new Error(response.data.error ?? `HTTP ${response.status}`);
-        if (!cancelled) setCodemode(response.data);
-      })
-      .catch((cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause)); });
-    return () => { cancelled = true; };
-  }, [codemodeUrl]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void getJson<McpSettingsResponse & { error?: string }>(url)
-      .then((response) => {
-        if (!response.ok || response.data.error) throw new Error(response.data.error ?? `HTTP ${response.status}`);
-        if (!cancelled) setSettings(response.data);
-      })
-      .catch((cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause)); });
-    return () => { cancelled = true; };
-  }, [url]);
-
   const refresh = async () => {
-    setSettings(await readJson<McpSettingsResponse>(await fetch(url, { cache: "no-store" })));
+    setSettings(await readJsonOrThrow<McpSettingsResponse>(await fetch(url, { cache: "no-store" })));
   };
 
   const request = async (method: "PUT" | "PATCH" | "DELETE", body: Record<string, unknown>) => {
-    const data = await readJson<McpSettingsResponse & { failures?: { path: string; error: string }[] }>(await fetch("/api/mcp", {
-      method,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...body, ...(cwd ? { cwd } : {}) }),
-    }));
+    const data = await requestJson<McpSettingsResponse & { failures?: { path: string; error: string }[] }>("/api/mcp", method, { ...body, ...(cwd ? { cwd } : {}) });
     setSettings(data);
     // Project overrides also go to the repo's other worktrees.
     if (data.failures?.length) setError(t("project.sync.failed") + data.failures.map((failure) => `\n${failure.path}: ${failure.error}`).join(""));
     setReloadNeeded(true);
     // The Project page lists these servers too.
     onChanged?.();
-  };
-
-  const run = async (action: () => Promise<void>) => {
-    setSaving(true);
-    setError(null);
-    try {
-      await action();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
   };
 
   // Exposure edits keep a test's tool list; a changed, moved, removed, or switched entry drops it.
@@ -146,11 +101,7 @@ export function McpConfig({ cwd = null, sessionId = null, onReloaded, onChanged 
     setTesting((current) => new Set(current).add(key));
     setError(null);
     try {
-      const data = await readJson<McpCheckResponse>(await fetch("/api/mcp/check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...(cwd ? { cwd } : {}), ...(name ? { name } : {}) }),
-      }));
+      const data = await requestJson<McpCheckResponse>("/api/mcp/check", "POST", { ...(cwd ? { cwd } : {}), ...(name ? { name } : {}) });
       setReports((current) => {
         const next = name ? new Map(current) : new Map<string, CheckReport>();
         for (const report of data.servers) next.set(report.name, report);
@@ -158,7 +109,7 @@ export function McpConfig({ cwd = null, sessionId = null, onReloaded, onChanged 
       });
       if (!name) setCheckNotes([...data.errors, ...(data.note ? [data.note] : [])]);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorMessage(cause));
     } finally {
       setTesting((current) => { const next = new Set(current); next.delete(key); return next; });
     }
@@ -166,7 +117,7 @@ export function McpConfig({ cwd = null, sessionId = null, onReloaded, onChanged 
 
   const openEditor = (server: McpServerView) => void run(async () => {
     const params = new URLSearchParams({ scope: server.scope, name: server.name, ...(cwd ? { cwd } : {}) });
-    const { config } = await readJson<{ config: Record<string, unknown> }>(await fetch(`/api/mcp?${params}`, { cache: "no-store" }));
+    const { config } = await readJsonOrThrow<{ config: Record<string, unknown> }>(await fetch(`/api/mcp?${params}`, { cache: "no-store" }));
     setDraft({ name: server.name, scope: server.scope, json: JSON.stringify(config, null, 2), previous: { name: server.name, scope: server.scope } });
     setView({ kind: "edit", back: view });
   });
@@ -202,10 +153,10 @@ export function McpConfig({ cwd = null, sessionId = null, onReloaded, onChanged 
   };
 
   if (!settings) {
-    return <div className="settings-page">{error ? <p role="alert" className="settings-row-message is-error">{error}</p> : <SettingsLoading label={t("i18n.loading")} />}</div>;
+    return <div className="settings-page">{error ? <SettingsMessage>{error}</SettingsMessage> : <SettingsLoading label={t("i18n.loading")} />}</div>;
   }
 
-  const errorLine = error && <p role="alert" className="settings-row-message is-error is-pre">{error}</p>;
+  const errorLine = error && <SettingsMessage multiline>{error}</SettingsMessage>;
   const backToList = <SettingsBackLink label={t("settings.mcp")} onClick={() => { setError(null); setView({ kind: "list" }); }} />;
   let content;
 
@@ -344,7 +295,7 @@ export function McpConfig({ cwd = null, sessionId = null, onReloaded, onChanged 
                     disabled={saving || !builtin.globalEnabled}
                     label={t("mcp.codemodeDefault")}
                     onChange={(enabled) => void run(async () => {
-                      setCodemode(await readJson<CodemodeDefault>(await fetch("/api/tools/codemode", {
+                      setCodemode(await readJsonOrThrow<CodemodeDefault>(await fetch("/api/tools/codemode", {
                         method: "PUT",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ enabled, ...(cwd ? { cwd } : {}) }),
@@ -631,7 +582,7 @@ function McpSignIn({ server, cwd, disabled, onChanged }: { server: McpServerView
   const signOut = async () => {
     if (!(await confirm(t("mcp.signOutConfirm", { name: server.name }), { danger: true, confirmLabel: t("mcp.signOut") }))) return;
     try {
-      await readJson(await fetch("/api/mcp/sign-in", {
+      await readJsonOrThrow(await fetch("/api/mcp/sign-in", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: server.name, ...(cwd ? { cwd } : {}) }),
@@ -639,7 +590,7 @@ function McpSignIn({ server, cwd, disabled, onChanged }: { server: McpServerView
       setState({ phase: "idle" });
       onChanged();
     } catch (cause) {
-      setState({ phase: "error", message: cause instanceof Error ? cause.message : String(cause) });
+      setState({ phase: "error", message: errorMessage(cause) });
     }
   };
 
@@ -667,14 +618,14 @@ function McpSignIn({ server, cwd, disabled, onChanged }: { server: McpServerView
           <ConfigField label={t("mcp.signInPaste")}>
             <input value={paste} onChange={(event) => setPaste(event.target.value)} placeholder="http://127.0.0.1:…/callback?code=…" spellCheck={false} />
           </ConfigField>
-          {state.invalid && <p role="alert" className="settings-row-message is-error">{t("mcp.signInInvalid")}</p>}
+          {state.invalid && <SettingsMessage>{t("mcp.signInInvalid")}</SettingsMessage>}
           <div className="settings-inline-form-actions">
             <ConfigButton type="submit" variant="primary" size="small" disabled={!paste.trim()}>{t("mcp.signInContinue")}</ConfigButton>
           </div>
         </form>
       )}
       {state.phase === "done" && <p role="status" className="settings-row-message">{state.message}</p>}
-      {state.phase === "error" && <p role="alert" className="settings-row-message is-error">{state.message}</p>}
+      {state.phase === "error" && <SettingsMessage>{state.message}</SettingsMessage>}
     </>
   );
 }
@@ -690,7 +641,7 @@ function McpAddPaste({ onRead, onWriteJson }: { onRead: (draft: Draft) => void; 
     setReading(true);
     setError(null);
     try {
-      const data = await readJson<{ servers: { name: string; config: Record<string, unknown> }[]; notes: string[] }>(await fetch("/api/mcp/import", {
+      const data = await readJsonOrThrow<{ servers: { name: string; config: Record<string, unknown> }[]; notes: string[] }>(await fetch("/api/mcp/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
@@ -701,7 +652,7 @@ function McpAddPaste({ onRead, onWriteJson }: { onRead: (draft: Draft) => void; 
         ? { name: only!.name, scope: "global", json: JSON.stringify(only!.config, null, 2), notes: data.notes }
         : { name: "", scope: "global", json: JSON.stringify({ mcpServers: Object.fromEntries(data.servers.map((server) => [server.name, server.config])) }, null, 2), notes: data.notes });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorMessage(cause));
     } finally {
       setReading(false);
     }

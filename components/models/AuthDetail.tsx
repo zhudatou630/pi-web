@@ -1,9 +1,11 @@
 "use client";
 
+import { errorMessage } from "@/lib/errors";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isImeComposing } from "@/lib/ime";
 import { useI18n } from "@/hooks/useI18n";
-import { readJsonOrThrow } from "@/lib/fetch-json";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { readJsonOrThrow, requestJson } from "@/lib/fetch-json";
 import { useConfirm } from "@/hooks/useConfirm";
 import { DEFAULT_LLAMA_ROUTER_URL, LLAMA_CPP_PROVIDER_ID } from "@/lib/provider-listing";
 import { ConfigButton, ConfigField } from "../SettingsUi";
@@ -130,7 +132,7 @@ export function OAuthDetail({ provider, onRefresh, cwd }: {
       setLoginState({ phase: "idle" });
       onRefresh();
     } catch (e) {
-      setLoginState({ phase: "error", message: e instanceof Error ? e.message : String(e) });
+      setLoginState({ phase: "error", message: errorMessage(e) });
     }
   }, [confirm, provider.id, provider.name, onRefresh, t, cwd]);
 
@@ -150,7 +152,7 @@ export function OAuthDetail({ provider, onRefresh, cwd }: {
       setInputValue("");
       // Success path: SSE stream will emit "success" and update state
     } catch (e) {
-      setLoginState({ phase: "error", message: e instanceof Error ? e.message : String(e) });
+      setLoginState({ phase: "error", message: errorMessage(e) });
     }
   }, [provider.id]);
 
@@ -264,9 +266,12 @@ export function ApiKeyDetail({ provider, onRefresh, cwd }: {
   const llama = provider.id === LLAMA_CPP_PROVIDER_ID;
   const [serverUrl, setServerUrl] = useState(provider.configured ? "" : DEFAULT_LLAMA_ROUTER_URL);
   const [apiKey, setApiKey] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { busy: saveKey, run: save } = useAsyncAction(setError);
+  const { busy: removeKey, run: remove } = useAsyncAction(setError);
+  const saving = saveKey !== null;
+  const removing = removeKey !== null;
+  const url = `/api/auth/api-key/${encodeURIComponent(provider.id)}`;
   const [savedOk, setSavedOk] = useState(false);
   const { t } = useI18n();
   const confirm = useConfirm();
@@ -283,49 +288,29 @@ export function ApiKeyDetail({ provider, onRefresh, cwd }: {
     setServerUrl(provider.configured ? "" : DEFAULT_LLAMA_ROUTER_URL);
   }, [provider.id, provider.configured]);
 
-  const handleSave = useCallback(async () => {
+  const handleSave = async () => {
     if (!canSave || saving) return;
-    setSaving(true);
-    setError(null);
     setSavedOk(false);
-    try {
-      const res = await fetch(`/api/auth/api-key/${encodeURIComponent(provider.id)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apiKey: apiKey.trim(), cwd, ...(llama ? { serverUrl: serverUrl.trim() } : {}) }),
+    await save(true, async () => {
+      const data = await requestJson<{ success?: boolean; catalog?: { completed: boolean } }>(url, "POST", {
+        apiKey: apiKey.trim(), cwd, ...(llama ? { serverUrl: serverUrl.trim() } : {}),
       });
-      const d = await readJsonOrThrow<{ success?: boolean; catalog?: { completed: boolean } }>(res);
       setApiKey("");
       if (llama) setServerUrl("");
-      if (llama && !d.catalog?.completed) setError(t("models.llamaCatalogUnavailable"));
+      if (llama && !data.catalog?.completed) setError(t("models.llamaCatalogUnavailable"));
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 2000);
       onRefresh();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
-    }
-  }, [apiKey, provider.id, onRefresh, cwd, llama, serverUrl, canSave, saving, t]);
+    });
+  };
 
-  const handleRemove = useCallback(async () => {
+  const handleRemove = async () => {
     if (!(await confirm(t("models.disconnectConfirm", { name: provider.displayName }), { danger: true, confirmLabel: t("i18n.disconnect") }))) return;
-    setRemoving(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/auth/api-key/${encodeURIComponent(provider.id)}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd }),
-      });
-      await readJsonOrThrow(res);
+    await remove(true, async () => {
+      await requestJson(url, "DELETE", { cwd });
       onRefresh();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setRemoving(false);
-    }
-  }, [confirm, provider.id, provider.displayName, onRefresh, t, cwd]);
+    });
+  };
 
   return (
     <div className="models-auth">

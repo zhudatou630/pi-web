@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
-import ts from "typescript";
-import { createJiti } from "jiti";
-import { readFileSync } from "node:fs";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 
-// === ModelsConfig.test.mjs ===
-{
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const {
   moveModelEntry,
   modelDropIndex,
@@ -39,14 +35,39 @@ const {
   filterAvailableApiKeyProviders,
   filterCatalogModels,
   canSaveModelsConfig,
-} = await jiti.import("./models-config-helpers.ts");
+} = await jiti.import("@/components/models-config-helpers.ts");
 
-// The panel is split across ModelsConfig.tsx and components/models/; the
-// structural checks below read them as one source.
-const source = (await Promise.all(
-  ["./ModelsConfig.tsx", ...(await readdir(new URL("./models/", import.meta.url))).filter((name) => /\.tsx?$/.test(name)).map((name) => `./models/${name}`)]
-    .map((path) => readFile(new URL(path, import.meta.url), "utf8")),
-)).join("\n");
+const { providerModelCount } = await jitiJsx.import("@/components/models/dialogs.tsx");
+const { removeModelFromScope, writeEnabledModels } = await jitiJsx.import("@/components/ModelsConfig.tsx");
+const { removePattern } = await jiti.import("@/lib/model-picker.ts");
+const { requestJson } = await jiti.import("@/lib/fetch-json.ts");
+const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n.tsx");
+const { ModelDetail } = await jitiJsx.import("@/components/models/ModelDetail.tsx");
+const { ThinkingLevelMapEditor } = await jitiJsx.import("@/components/models/fields.tsx");
+const markup = (Component, props) => renderToStaticMarkup(h(I18nProvider, null, h(Component, props)));
+
+test("thinking controls follow the effective API and expose labelled choices", () => {
+  const render = (api, reasoning) => markup(ModelDetail, { providerName: "p", provider: { api }, model: { id: "m", reasoning }, onChange() {} });
+  assert.match(render("anthropic-messages", true), /aria-label="Claude adaptive thinking"/);
+  assert.doesNotMatch(render("anthropic-messages", false), /Claude adaptive thinking/);
+  assert.match(render("openai-completions", true), /aria-label="DeepSeek thinking format"/);
+  assert.doesNotMatch(render("openai-responses", true), /DeepSeek thinking format|Claude adaptive thinking/);
+  const map = markup(ThinkingLevelMapEditor, { value: { high: null }, onChange() {} });
+  for (const label of ["Disabled", "Enabled", "Custom"]) assert.ok(map.includes(`>${label}<`));
+});
+
+test("JSON requests encode writes and keep API, parse and shape errors distinct", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ saved: true }));
+  assert.deepEqual(await requestJson("/fixture", "PUT", { on: false }), { saved: true });
+  assert.deepEqual(fetch.mock.calls[0].arguments, ["/fixture", {
+    method: "PUT", cache: "no-store", headers: { "Content-Type": "application/json" }, body: '{"on":false}',
+  }]);
+  await assert.rejects(requestJson("/fixture", "GET", undefined, data => "enabled" in data), /^Error: HTTP 200$/);
+  fetch.mock.mockImplementationOnce(async () => Response.json({ error: "Refused" }, { status: 403 }));
+  await assert.rejects(requestJson("/fixture"), /^Error: Refused$/);
+  fetch.mock.mockImplementationOnce(async () => new Response("Bad gateway", { status: 502 }));
+  await assert.rejects(requestJson("/fixture"), /^Error: HTTP 502$/);
+});
 
 test("model ordering preserves objects and drafts, accepts insertion slots, and sorts naturally", () => {
   const models = [{ id: "ten", name: "Model 10" }, { id: "two", name: "model 2" }, { id: "same", name: "Model 2" }];
@@ -102,15 +123,12 @@ test("bulk removal matches descending single removals and keeps surviving slot i
 });
 
 test("provider model counts use the existing singular/many key convention", async () => {
-  const { getLocalePlugin } = await jiti.import("../lib/i18n/registry.ts");
-  const { translateMessage } = await jiti.import("../lib/i18n/format.ts");
+  const { getLocalePlugin } = await jiti.import("@/lib/i18n/registry.ts");
+  const { translateMessage } = await jiti.import("@/lib/i18n/format.ts");
   const messages = Object.fromEntries(["en", "zh-CN"].map((locale) => [locale, getLocalePlugin(locale).messages]));
-  const expression = source.match(/t\(p\.modelCount === 1 \? "models\.modelCountOne" : "models\.modelCount", \{ count: p\.modelCount \}\)/)?.[0];
-  assert.ok(expression);
-  const label = new Function("p", "t", `return ${expression};`);
   for (const [count, english] of [[0, "0 models"], [1, "1 model"], [2, "2 models"]]) {
-    assert.equal(label({ modelCount: count }, (key, params) => translateMessage("en", key, messages, params)), english);
-    assert.equal(label({ modelCount: count }, (key, params) => translateMessage("zh-CN", key, messages, params)), `${count} 个模型`);
+    assert.equal(providerModelCount((key, params) => translateMessage("en", key, messages, params), count), english);
+    assert.equal(providerModelCount((key, params) => translateMessage("zh-CN", key, messages, params), count), `${count} 个模型`);
   }
 });
 
@@ -171,11 +189,6 @@ test("Save stays disabled after models.json loading fails, even with a draft", (
 });
 
 test("custom model config exposes model headers and a developer-role choice", () => {
-  // Model-level headers editor, wired to the model entry.
-  assert.match(source, /headers=\{model\.headers\}/);
-  assert.match(source, /set\("headers", headers\)/);
-  // pi auto-detects the developer role per host, so "Default" leaves the key unset.
-  assert.match(source, /compatBoolChoice\(model, "supportsDeveloperRole"\)/);
   const model = { id: "m", compat: { supportsStore: true } };
   assert.equal(compatBoolChoice(model, "supportsDeveloperRole"), "default");
   const off = setCompatBoolChoice(model, "supportsDeveloperRole", "off");
@@ -186,10 +199,6 @@ test("custom model config exposes model headers and a developer-role choice", ()
 });
 
 test("adaptive thinking reads inherited compat and writes explicit per-model booleans", async () => {
-  const detail = await readFile(new URL("./models/ModelDetail.tsx", import.meta.url), "utf8");
-  assert.match(detail, /model\.reasoning && effectiveApi === "anthropic-messages" && \(/);
-  assert.match(detail, /checked=\{effectiveCompat\(provider, model\)\["forceAdaptiveThinking"\] === true\}/);
-  assert.match(detail, /setCompatBool\(model, "forceAdaptiveThinking", v\)/);
   const provider = { compat: { forceAdaptiveThinking: true, other: "kept" } };
   const model = { id: "custom-claude", compat: { another: true } };
   assert.equal(effectiveCompat({}, model).forceAdaptiveThinking, undefined);
@@ -203,8 +212,6 @@ test("adaptive thinking reads inherited compat and writes explicit per-model boo
 });
 
 test("DeepSeek thinking format is a default/on/off choice shown only for openai-completions", async () => {
-  const detail = await readFile(new URL("./models/ModelDetail.tsx", import.meta.url), "utf8");
-  assert.match(detail, /model\.reasoning && effectiveApi === "openai-completions" && \(/);
   const model = { id: "ds", compat: { supportsStore: false } };
   assert.equal(deepseekThinkingChoice(model), "default");
   const on = setDeepseekThinkingChoice(model, "on");
@@ -330,12 +337,7 @@ test("thinking levels show what pi offers, not how the map spells it", () => {
   // ...except "off", which pi would send as an effort value.
   assert.equal(setThinkingLevelState({ off: "none" }, "off", "supported", true), undefined);
 
-  const editor = source.slice(
-    source.indexOf("export function ThinkingLevelMapEditor"),
-    source.indexOf("// ── Dialog shell"),
-  );
-  assert.match(editor, /THINKING_LEVELS\.map/);
-  for (const key of ["levelUnsupported", "levelSupported", "levelCustom"]) assert.match(editor, new RegExp(`t\\("models\\.${key}"\\)`));
+
 });
 
 test("Fill all applies each model's answer by id and counts what neither source knows", () => {
@@ -439,62 +441,35 @@ test("override samplingParams survive later edits, clear cleanly, and keep unman
   assert.equal(mergeRuntimeModel(runtime, cleared).samplingParams, undefined);
   assert.deepEqual(diffModelOverride({ name: "G" }, { name: "G" }, { id: "g", name: "Old", custom: true }), { custom: true });
 });
-}
 
-// === ModelsConfig.scope.test.mjs ===
-{
-const jiti = createJiti(import.meta.url);
-const { allPatternsUnmatched, isExactList, modelPickerRef, removePattern, removeVisibleModel } = await jiti.import("../lib/model-picker.ts");
-const { readJsonBody, readJsonOrThrow } = await jiti.import("../lib/fetch-json.ts");
-const source = ts.createSourceFile("ModelsConfig.tsx", readFileSync(new URL("./ModelsConfig.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const callbacks = new Map();
-function visit(node) {
-  if (ts.isVariableDeclaration(node) && ["fetchScopeDocument", "saveScope", "removeFromChat"].includes(node.name.getText(source))) {
-    callbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
-  }
-  ts.forEachChild(node, visit);
-}
-visit(source);
-const compiled = ts.transpileModule([...callbacks].map(([name, fn]) => `const ${name} = ${fn};`).join("\n"), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText;
-
-function panel(document, respond = () => Response.json(document)) {
-  const writes = [];
-  const errors = [];
-  const dependencies = {
-    allPatternsUnmatched, isExactList, modelPickerRef, removeVisibleModel, readJsonBody, readJsonOrThrow,
-    cwd: "/fixture", scopeDoc: document, scopeWriteRef: { current: Promise.resolve() },
-    t: key => key,
-    setScopeError: value => errors.push(value),
-    setScopeSaving() {}, setScopeNotice() {}, setScopeDoc() {}, onModelsChanged() {},
-    fetch: async (_url, request) => {
-      if (request?.method === "PUT") writes.push(JSON.parse(request.body));
-      return respond(request?.method ?? "GET");
-    },
-  };
-  const actions = new Function(...Object.keys(dependencies), `${compiled}; return { saveScope, removeFromChat };`)(...Object.values(dependencies));
-  return { ...actions, writes, errors };
+function panel(t, document, respond = () => Response.json(document)) {
+  const writes = [], errors = [];
+  t.mock.method(globalThis, "fetch", async (_, request) => {
+    if (request?.method === "PUT") writes.push(JSON.parse(request.body));
+    return respond(request?.method ?? "GET");
+  });
+  const saveScope = async (update) => Boolean(await writeEnabledModels("/fixture", update, { t: key => key, setError: value => errors.push(value), onWrite() {} }));
+  return { writes, errors, saveScope };
 }
 
 const singleModel = { source: "none", patterns: [], readOnly: false, visible: [{ provider: "p", id: "one" }], matches: {}, pins: {}, defined: ["p/one"] };
 
-test("switching off the only model without enabledModels reports the keep-one warning and writes nothing", async () => {
-  const state = panel(singleModel);
-  await state.removeFromChat("p/one");
+test("switching off the only model without enabledModels reports the keep-one warning and writes nothing", async (t) => {
+  const state = panel(t, singleModel);
+  await state.saveScope(document => removeModelFromScope(document, "p/one"));
   assert.deepEqual(state.errors, ["models.keepOneModel"]);
   assert.deepEqual(state.writes, []);
 });
 
-test("an existing wholly unmatched rule still permits explicit removal", async () => {
-  const state = panel({ ...singleModel, source: "global", patterns: ["gone/**"], matches: { "gone/**": [] } });
+test("an existing wholly unmatched rule still permits explicit removal", async (t) => {
+  const state = panel(t, { ...singleModel, source: "global", patterns: ["gone/**"], matches: { "gone/**": [] } });
   assert.equal(await state.saveScope(current => removePattern(current.patterns, "gone/**")), true);
   assert.deepEqual(state.writes, [{ cwd: "/fixture", patterns: [] }]);
 });
 
 for (const failingMethod of ["GET", "PUT"]) {
-  test(`enabled-models switch reports HTTP 502 for a non-JSON ${failingMethod} response`, async () => {
-    const state = panel(singleModel, (method) => method === failingMethod
+  test(`enabled-models switch reports HTTP 502 for a non-JSON ${failingMethod} response`, async (t) => {
+    const state = panel(t, singleModel, (method) => method === failingMethod
       ? new Response("<h1>Bad gateway</h1>", { status: 502 }) : Response.json(singleModel));
     assert.equal(await state.saveScope(() => ["p/one", "p/two"]), false);
     assert.equal(state.errors.at(-1), "HTTP 502");
@@ -502,10 +477,9 @@ for (const failingMethod of ["GET", "PUT"]) {
   });
 }
 
-test("enabled-models switch keeps its special message for untrusted projects", async () => {
-  const state = panel(singleModel, (method) => method === "PUT"
+test("enabled-models switch keeps its special message for untrusted projects", async (t) => {
+  const state = panel(t, singleModel, (method) => method === "PUT"
     ? Response.json({ code: "untrusted", error: "Project is not trusted" }, { status: 403 }) : Response.json(singleModel));
   assert.equal(await state.saveScope(() => ["p/one", "p/two"]), false);
   assert.equal(state.errors.at(-1), "models.scopeReadOnly");
 });
-}

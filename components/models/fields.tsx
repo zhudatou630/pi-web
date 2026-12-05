@@ -15,7 +15,7 @@ import {
 } from "../models-config-helpers";
 import { ModalDialog } from "../ModalDialog";
 import { Select as SelectField } from "../Select";
-import { ConfigButton, ConfigSwitch, SettingsRow, SettingsSegmented } from "../SettingsUi";
+import { ConfigButton, SettingsRow, SettingsSegmented } from "../SettingsUi";
 
 // ── Inputs ────────────────────────────────────────────────────────────────────
 
@@ -96,20 +96,6 @@ export function Select({ value, onChange, options, required }: { value: string; 
       onChange={onChange}
       options={[...(required ? [] : [{ value: "", label: t("models.useDefault") }]), ...options.map((o) => ({ value: o, label: o }))]}
     />
-  );
-}
-
-/** A labelled on/off row, matching the switch rows on the General settings page. */
-export function SwitchRow({ label, checked, onChange, nested }: {
-  label: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  nested?: boolean;
-}) {
-  return (
-    <SettingsRow label={label} nested={nested}>
-      <ConfigSwitch checked={checked} label={label} onChange={onChange} />
-    </SettingsRow>
   );
 }
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { errorMessage } from "@/lib/errors";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { ModalDialog } from "./ModalDialog";
@@ -55,7 +56,7 @@ export function AgentsImportDialog({ cwd, fixedScope, onClose, onImported }: {
         setSources(data.sources);
         setSourceDir(data.sources[0]?.dir ?? null);
       })
-      .catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+      .catch((cause) => setError(errorMessage(cause)));
   }, [cwd]);
 
   useEffect(() => {
@@ -67,7 +68,7 @@ export function AgentsImportDialog({ cwd, fixedScope, onClose, onImported }: {
       `/api/subagents/profiles/import?cwd=${encodeURIComponent(cwd)}&sourceDir=${encodeURIComponent(sourceDir)}`,
     )
       .then((data) => { if (!stale) setItems(data.items); })
-      .catch((cause) => { if (!stale) setError(cause instanceof Error ? cause.message : String(cause)); });
+      .catch((cause) => { if (!stale) setError(errorMessage(cause)); });
     return () => { stale = true; };
   }, [cwd, sourceDir]);
 
@@ -91,7 +92,7 @@ export function AgentsImportDialog({ cwd, fixedScope, onClose, onImported }: {
       setResult({ imported: data.result.imported.length, skipped: data.result.skipped.length });
       onImported();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorMessage(cause));
     } finally {
       setImporting(false);
     }

@@ -1,10 +1,15 @@
 "use client";
 
+import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { useUpdateCheck } from "@/hooks/useUpdateCheck";
+import { requestJson } from "@/lib/fetch-json";
+import { useCachedResource } from "@/hooks/useCachedResource";
+import { errorMessage } from "@/lib/errors";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { isImeComposing } from "@/lib/ime";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
-import { getJson, peekJson, settingsUrls } from "@/lib/settings-cache";
+import { settingsUrls } from "@/lib/settings-cache";
 import type {
   SkillInfo as Skill,
   SkillInstallScope,
@@ -18,6 +23,8 @@ import { MarkdownBody } from "./MarkdownBody";
 import { bodyWithoutRepeatedTitle } from "@/lib/frontmatter";
 import { SettingsScopeRow } from "./SettingsScope";
 import {
+  shortenPath,
+  SettingsMessage,
   ConfigButton,
   ConfigPanelShell,
   ConfigSwitch,
@@ -29,13 +36,8 @@ import {
   SettingsLoading,
   SettingsRow,
   SettingsSearch,
-  SettingsSegmented,
+  InstallScopeRow,
 } from "./SettingsUi";
-
-function shortenPath(p: string): string {
-  // Match common home dir patterns: /Users/xxx, /home/xxx
-  return p.replace(/^\/(?:Users|home)\/[^/]+/, "~");
-}
 
 /** A package owns its SKILL.md: writing to it dirties a git checkout or is lost on update. */
 function isPackageSkill(skill: Skill): boolean {
@@ -77,6 +79,8 @@ export function orderSkillsByDormancy<
   ];
 }
 
+const skillUpdateKey = (update: SkillUpdateResult) => `${update.scope}\0${update.package}`;
+
 function updateKey(skill: Skill): string | null {
   return skill.install
     ? `${skill.install.scope}\0${skill.install.package}`
@@ -87,7 +91,7 @@ function shortVersion(version?: string): string {
   return version ? version.slice(0, 8) : "unknown";
 }
 
-function SkillDetail({
+export function SkillDetail({
   skill,
   cwd,
   onToggleEnabled,
@@ -145,7 +149,7 @@ function SkillDetail({
         setInstructions({ text: bodyWithoutRepeatedTitle(data.content, skill.name) });
       })
       .catch((error) => {
-        if (!controller.signal.aborted) setInstructions({ error: error instanceof Error ? error.message : String(error) });
+        if (!controller.signal.aborted) setInstructions({ error: errorMessage(error) });
       });
     return () => controller.abort();
     // An update rewrites SKILL.md at the same path.
@@ -197,7 +201,7 @@ function SkillDetail({
             onChange={() => onToggleAutoInvoke(skill)}
           />
         </SettingsRow>
-        {saveError && <p role="alert" className="settings-row-message is-error">{saveError}</p>}
+        {saveError && <SettingsMessage>{saveError}</SettingsMessage>}
         {skill.install && (
           <SettingsRow
             label={t("i18n.version")}
@@ -220,7 +224,7 @@ function SkillDetail({
             )}
           </SettingsRow>
         )}
-        {updateError && <p role="alert" className="settings-row-message is-error">{updateError}</p>}
+        {updateError && <SettingsMessage>{updateError}</SettingsMessage>}
         {skill.install?.skillsShUrl && (
           <SettingsRow label={t("skills.source")}>
             <a href={skill.install.skillsShUrl} target="_blank" rel="noreferrer" title={skill.install.skillsShUrl} className="settings-link">
@@ -234,7 +238,7 @@ function SkillDetail({
         {instructions === null ? (
           <SettingsLoading label={t("i18n.loading")} />
         ) : instructions.error ? (
-          <p role="alert" className="settings-row-message is-error">{instructions.error}</p>
+          <SettingsMessage>{instructions.error}</SettingsMessage>
         ) : instructions.text ? (
           <MarkdownBody className="markdown-file-preview settings-skill-instructions" cwd={skill.baseDir}>
             {instructions.text}
@@ -251,7 +255,7 @@ function SkillDetail({
             {t("i18n.delete")}
           </ConfigButton>
         </SettingsRow>
-        {deleteError && <p role="alert" className="settings-row-message is-error">{deleteError}</p>}
+        {deleteError && <SettingsMessage>{deleteError}</SettingsMessage>}
       </SettingsGroup>
     </SettingsDetailPage>
   );
@@ -372,24 +376,9 @@ function AddSkillPanel({
             {searching ? t("i18n.searching") : t("i18n.search")}
           </ConfigButton>
         </div>
-        <SettingsRow label={t("skills.installTo")}>
-          <SettingsSegmented
-            label={t("skills.installTo")}
-            value={scope}
-            onChange={setScope}
-            options={[
-              { value: "global", label: t("skills.scope.global") },
-              {
-                value: "project",
-                label: t("skills.scope.project"),
-                disabled: !projectResourcesLoaded,
-                title: projectResourcesLoaded ? undefined : t("trust.projectScopeUnavailable"),
-              },
-            ]}
-          />
-        </SettingsRow>
-        {searchError && <p role="alert" className="settings-row-message is-error">{searchError}</p>}
-        {installError && <p role="alert" className="settings-row-message is-error">{installError}</p>}
+        <InstallScopeRow value={scope} onChange={setScope} projectResourcesLoaded={projectResourcesLoaded} />
+        {searchError && <SettingsMessage>{searchError}</SettingsMessage>}
+        {installError && <SettingsMessage>{installError}</SettingsMessage>}
       </SettingsGroup>
 
       {results.length > 0 && (
@@ -434,34 +423,26 @@ function AddSkillPanel({
 export function SkillsConfig({
   cwd,
   sessionId = null,
-  onClose,
   onReloaded,
   onChanged,
-  embedded = false,
   openSkill = null,
   onOpenSkillHandled,
 }: {
   cwd: string;
   sessionId?: string | null;
-  onClose: () => void;
   onReloaded?: () => void;
   /** A global switch changed what the Plugins/Project pages show. */
   onChanged?: () => void;
-  embedded?: boolean;
   /** A skill file another page asked to show; cleared through onOpenSkillHandled. */
   openSkill?: string | null;
   onOpenSkillHandled?: () => void;
 }) {
   const { t } = useI18n();
   const confirm = useConfirm();
-  // The last reply paints at once; the mount load then revalidates it.
-  const [seed] = useState(() => {
-    const reply = peekJson<Partial<SkillsResponse> & { error?: string }>(settingsUrls.skills(cwd));
-    return reply?.ok && !reply.data.error ? reply.data : null;
-  });
-  const [skills, setSkills] = useState<Skill[]>(seed?.skills ?? []);
-  const [loading, setLoading] = useState(!seed);
-  const [error, setError] = useState<string | null>(null);
+  const { data, loading, error, reload } = useCachedResource<Partial<SkillsResponse>>(settingsUrls.skills(cwd), { formatError: String });
+  const skills = data?.skills ?? [];
+  const projectResourcesLoaded = data?.projectResourcesLoaded ?? true;
+  const loadSkills = () => reload().catch(() => undefined);
   const [selected, setSelected] = useState<string | null>(null);
   const [toggling, setToggling] = useState<Set<string>>(new Set());
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -473,129 +454,32 @@ export function SkillsConfig({
     setView("detail");
     onOpenSkillHandled?.();
   }, [openSkill, onOpenSkillHandled]);
-  const [updateStatuses, setUpdateStatuses] = useState<Record<string, SkillUpdateResult>>({});
-  const [checkingUpdates, setCheckingUpdates] = useState<Set<string>>(new Set());
-  const [checkingAll, setCheckingAll] = useState(false);
-  const [updatingSkill, setUpdatingSkill] = useState<string | null>(null);
-  const [updateError, setUpdateError] = useState<string | null>(null);
-  const [projectResourcesLoaded, setProjectResourcesLoaded] = useState(seed?.projectResourcesLoaded ?? true);
-  const [deletingSkill, setDeletingSkill] = useState<string | null>(null);
+  const { statuses: updateStatuses, setStatuses: setUpdateStatuses, checking: checkingUpdates, checkingAll, error: updateError, setError: setUpdateError, check } = useUpdateCheck<SkillUpdateResult>("/api/skills/check", cwd, skillUpdateKey);
+  const { busy: updatingSkill, run: runUpdate } = useAsyncAction<string>(setUpdateError);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const { busy: deletingSkill, run: runDelete } = useAsyncAction<string>(setDeleteError);
   const [reloadNeeded, setReloadNeeded] = useState(false);
 
-  const loadSkills = useCallback(async () => {
-    setError(null);
-    try {
-      const res = await getJson<Partial<SkillsResponse> & { error?: string }>(settingsUrls.skills(cwd));
-      const d = res.data;
-      if (!res.ok || d.error) throw new Error(d.error ?? `HTTP ${res.status}`);
-      const list = d.skills ?? [];
-      setSkills(list);
-      setProjectResourcesLoaded(d.projectResourcesLoaded ?? true);
-      return list;
-    } catch (e) {
-      setError(String(e));
-      return [];
-    } finally {
-      setLoading(false);
-    }
-  }, [cwd]);
+  const checkForUpdates = (skill?: Skill) => check(
+    (skill ? [skill] : skills).map(updateKey).filter((key): key is string => key !== null),
+    skill && { package: skill.install?.package, scope: skill.install?.scope },
+  );
 
-  useEffect(() => {
-    setUpdateStatuses({});
-    setUpdateError(null);
-    void loadSkills();
-  }, [cwd]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const checkForUpdates = useCallback(async (skill?: Skill) => {
-    const targets = skill
-      ? [skill]
-      : skills.filter((item) => Boolean(item.install));
-    const keys = targets
-      .map(updateKey)
-      .filter((key): key is string => Boolean(key));
-    if (keys.length === 0) return;
-
-    setUpdateError(null);
-    setCheckingUpdates((current) => new Set([...current, ...keys]));
-    if (!skill) setCheckingAll(true);
-    try {
-      const res = await fetch("/api/skills/check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          cwd,
-          package: skill?.install?.package,
-          scope: skill?.install?.scope,
-        }),
-      });
-      const data = (await res.json()) as {
-        updates?: SkillUpdateResult[];
-        error?: string;
-      };
-      if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setUpdateStatuses((current) => {
-        const next = { ...current };
-        for (const update of data.updates ?? []) {
-          next[`${update.scope}\0${update.package}`] = update;
-        }
-        return next;
-      });
-    } catch (e) {
-      setUpdateError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCheckingUpdates((current) => {
-        const next = new Set(current);
-        for (const key of keys) next.delete(key);
-        return next;
-      });
-      if (!skill) setCheckingAll(false);
-    }
-  }, [cwd, skills]);
-
-  const updateInstalledSkill = useCallback(async (skill: Skill) => {
-    if (!skill.install) return;
+  const updateInstalledSkill = async (skill: Skill) => {
+    const install = skill.install;
+    if (!install) return;
     const key = updateKey(skill)!;
-    setUpdatingSkill(key);
-    setUpdateError(null);
-    try {
-      const res = await fetch("/api/skills/update", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          cwd,
-          package: skill.install.package,
-          scope: skill.install.scope,
-        }),
-      });
-      const data = (await res.json()) as {
-        success?: boolean;
-        skill?: Skill;
-        error?: string;
-      };
-      if (!res.ok || data.error || !data.success) {
-        throw new Error(data.error ?? `HTTP ${res.status}`);
-      }
+    await runUpdate(key, async () => {
+      const data = await requestJson<{ success?: boolean; skill?: Skill }>("/api/skills/update", "POST", { cwd, package: install.package, scope: install.scope }, data => Boolean(data?.success));
       await loadSkills();
       const versionHash = data.skill?.install?.versionHash;
-      setUpdateStatuses((current) => ({
-        ...current,
-        [key]: {
-          package: skill.install!.package,
-          scope: skill.install!.scope,
-          state: "up-to-date",
-          currentVersion: versionHash,
-          latestVersion: versionHash,
-        },
-      }));
-    } catch (e) {
-      setUpdateError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setUpdatingSkill(null);
-    }
-  }, [cwd, loadSkills]);
+      setUpdateStatuses((current) => ({ ...current, [key]: {
+        package: install.package, scope: install.scope, state: "up-to-date", currentVersion: versionHash, latestVersion: versionHash,
+      } }));
+    });
+  };
 
-  const patchSkill = useCallback(async (skill: Skill, change: { enabled: boolean } | { disableModelInvocation: boolean }) => {
+  const patchSkill = async (skill: Skill, change: { enabled: boolean } | { disableModelInvocation: boolean }) => {
     setToggling((s) => new Set(s).add(skill.filePath));
     setSaveError(null);
     try {
@@ -622,40 +506,25 @@ export function SkillsConfig({
         return n;
       });
     }
-  }, [cwd, loadSkills, onChanged]);
+  };
 
-  const toggleEnabled = useCallback((skill: Skill) => patchSkill(skill, { enabled: !skill.globalEnabled }), [patchSkill]);
-  const toggleAutoInvoke = useCallback(
-    (skill: Skill) => patchSkill(skill, { disableModelInvocation: !skill.disableModelInvocation }),
-    [patchSkill],
-  );
+  const toggleEnabled = (skill: Skill) => patchSkill(skill, { enabled: !skill.globalEnabled });
+  const toggleAutoInvoke = (skill: Skill) => patchSkill(skill, { disableModelInvocation: !skill.disableModelInvocation });
 
-  const deleteSkill = useCallback(async (skill: Skill) => {
+  const deleteSkill = async (skill: Skill) => {
     const message = [
       t("skills.deleteConfirm", { path: shortenPath(skill.filePath) }),
       skill.install ? t("skills.deleteViaSkillsSh") : null,
     ].filter(Boolean).join("\n\n");
     if (!(await confirm(message, { danger: true, confirmLabel: t("i18n.delete") }))) return;
-    setDeletingSkill(skill.filePath);
-    setDeleteError(null);
-    try {
-      const res = await fetch("/api/skills", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd, filePath: skill.filePath }),
-      });
-      const d = (await res.json()) as { success?: boolean; error?: string };
-      if (!res.ok || !d.success) throw new Error(d.error ?? `HTTP ${res.status}`);
+    await runDelete(skill.filePath, async () => {
+      await requestJson<{ success?: boolean }>("/api/skills", "DELETE", { cwd, filePath: skill.filePath }, data => Boolean(data?.success));
       setSelected(null);
       setView("list");
       await loadSkills();
       setReloadNeeded(true);
-    } catch (e) {
-      setDeleteError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setDeletingSkill(null);
-    }
-  }, [confirm, cwd, loadSkills, t]);
+    });
+  };
 
   const selectedSkill = skills.find((s) => s.filePath === selected) ?? null;
   const openList = () => { setView("list"); setDeleteError(null); };
@@ -684,7 +553,7 @@ export function SkillsConfig({
     .filter((group) => group.skills.length > 0);
 
   return (
-    <ConfigPanelShell embedded={embedded} title={t("common.skills")} subtitle={shortenPath(cwd)} closeLabel={t("i18n.close")} onClose={onClose}>
+    <ConfigPanelShell title={t("common.skills")}>
       {reloadNeeded && <ReloadNotice sessionId={sessionId} onReloaded={onReloaded} onDone={() => setReloadNeeded(false)} />}
       <div className="settings-scroll">
         <div key={loading ? "loading" : view} className="settings-page">
@@ -736,11 +605,11 @@ export function SkillsConfig({
                 )}
                 <ConfigButton size="small" onClick={() => setView("add")}>{t("i18n.addSkill")}</ConfigButton>
               </div>
-              {(saveError || updateError) && <p role="alert" className="settings-row-message is-error">{saveError || updateError}</p>}
+              {(saveError || updateError) && <SettingsMessage>{saveError || updateError}</SettingsMessage>}
               {loading ? (
                 <SettingsLoading label={t("i18n.loading")} />
               ) : error ? (
-                <p role="alert" className="settings-row-message is-error">{error}</p>
+                <SettingsMessage>{error}</SettingsMessage>
               ) : groups.length === 0 ? (
                 <p className="settings-row-message">{needle ? t("skills.noResults") : t("i18n.noSkills")}</p>
               ) : groups.map((group) => (

@@ -1,5 +1,9 @@
 "use client";
 
+import { requestJson } from "@/lib/fetch-json";
+import { cachedData, unwrapResource, useCachedResource } from "@/hooks/useCachedResource";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { errorMessage } from "@/lib/errors";
 import type { MessageKey } from "@/lib/i18n/types";
 import { mcpBuiltinLabel } from "@/lib/mcp-view";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -13,12 +17,13 @@ import type {
   ProjectResourcesResponse,
   SubagentProfilesResponse,
 } from "@/lib/api-types";
-import type { SubagentProfile } from "@/lib/subagents";
 import { compareSubagentProfiles, subagentProfileSources } from "@/lib/subagent-profile-precedence";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
-import { getJson, peekJson, settingsUrls } from "@/lib/settings-cache";
+import { getJson, settingsUrls } from "@/lib/settings-cache";
 import {
+  shortenPath,
+  SettingsMessage,
   ConfigButton,
   ConfigPanelShell,
   CountedTitle,
@@ -41,10 +46,6 @@ const RESOURCE_TYPE_KEYS: Record<ProjectResourceItem["type"], MessageKey> = {
   themes: "project.type.themes",
 };
 
-function shortenPath(path: string): string {
-  return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
-}
-
 type Target = Pick<ProjectResourceItem, "type" | "path">;
 
 /** A Pi Web feature: a global default plus this project's state (lib/project-feature-switch.ts). */
@@ -65,6 +66,13 @@ const FEATURES = [
 ] as const;
 type FeatureId = (typeof FEATURES)[number]["id"];
 
+export async function resetProjectResources<T extends Pick<ProjectResourceItem, "overridden" | "globalEnabled">>(items: T[], post: (items: T[], enabled: boolean) => Promise<unknown>) {
+  for (const enabled of [true, false]) {
+    const group = items.filter((item) => item.overridden && (item.globalEnabled ?? true) === enabled);
+    if (group.length) await post(group, enabled);
+  }
+}
+
 /**
  * What the agent can use in this project: every global package and standalone
  * resource with one switch showing its effective state here. Flipping a switch
@@ -81,66 +89,29 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
 }) {
   const { t } = useI18n();
   const confirm = useConfirm();
-  const url = settingsUrls.projectResources(cwd);
-  const [data, setData] = useState<ProjectResourcesResponse | null>(() => {
-    const reply = peekJson<ProjectResourcesResponse & { error?: string }>(url);
-    return reply?.ok && !reply.data.error ? reply.data : null;
-  });
   const [error, setError] = useState<string | null>(null);
+  const { data, reload } = useCachedResource<ProjectResourcesResponse>(settingsUrls.projectResources(cwd), { onError: setError });
+  const { data: mcp, reload: loadMcp } = useCachedResource<McpSettingsResponse>(settingsUrls.mcp(cwd), { onError: setError });
+  const { data: profilesData, reload: reloadProfiles } = useCachedResource<SubagentProfilesResponse>(settingsUrls.subagentProfiles(cwd), { onError: setError });
+  const agentProfiles = profilesData?.profiles;
+  const loadAgentProfiles = useCallback(async () => (await reloadProfiles())?.profiles ?? [], [reloadProfiles]);
+  const { busy: running, run: runAction } = useAsyncAction(setError);
+  const busy = running !== null;
   const [reloadNeeded, setReloadNeeded] = useState(false);
   const [syncFailures, setSyncFailures] = useState<ProjectOverridesWriteResponse["failures"]>([]);
-  const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState("");
-  const [features, setFeatures] = useState<Partial<Record<FeatureId, FeatureState>>>(() => Object.fromEntries(
-    FEATURES.flatMap((feature) => {
-      const reply = peekJson<FeatureState & { error?: string }>(feature.url(cwd));
-      return reply?.ok && !reply.data.error ? [[feature.id, reply.data]] : [];
-    }),
-  ));
-  const mcpUrl = settingsUrls.mcp(cwd);
-  const [mcp, setMcp] = useState<McpSettingsResponse | null>(() => {
-    const reply = peekJson<McpSettingsResponse & { error?: string }>(mcpUrl);
-    return reply?.ok && !reply.data.error ? reply.data : null;
-  });
   const [agentPage, setAgentPage] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const [agentProfiles, setAgentProfiles] = useState<SubagentProfile[] | null>(() => {
-    const reply = peekJson<SubagentProfilesResponse & { error?: string }>(settingsUrls.subagentProfiles(cwd));
-    return reply?.ok && !reply.data.error ? reply.data.profiles ?? null : null;
-  });
-
-  const load = useCallback(async () => {
-    try {
-      const res = await getJson<ProjectResourcesResponse & { error?: string }>(url);
-      if (!res.ok || res.data.error) throw new Error(res.data.error ?? `HTTP ${res.status}`);
-      setData(res.data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, [url]);
-
-  const loadFeatures = useCallback(async () => {
-    const replies = await Promise.all(FEATURES.map(async (feature) => {
-      const res = await getJson<FeatureState & { error?: string }>(feature.url(cwd));
-      if (!res.ok || res.data.error) throw new Error(res.data.error ?? `HTTP ${res.status}`);
-      return [feature.id, res.data] as const;
-    }));
-    setFeatures(Object.fromEntries(replies));
-  }, [cwd]);
-
-  const loadMcp = useCallback(async () => {
-    const res = await getJson<McpSettingsResponse & { error?: string }>(mcpUrl);
-    if (!res.ok || res.data.error) throw new Error(res.data.error ?? `HTTP ${res.status}`);
-    setMcp(res.data);
-  }, [mcpUrl]);
-
-  const loadAgentProfiles = useCallback(async () => {
-    const res = await getJson<SubagentProfilesResponse & { error?: string }>(settingsUrls.subagentProfiles(cwd));
-    if (!res.ok || res.data.error) throw new Error(res.data.error ?? `HTTP ${res.status}`);
-    const next = res.data.profiles ?? [];
-    setAgentProfiles(next);
-    return next;
+  const [features, setFeatures] = useState<Partial<Record<FeatureId, FeatureState>>>(() => Object.fromEntries(
+    FEATURES.flatMap((feature) => {
+      const data = cachedData<FeatureState>(feature.url(cwd));
+      return data ? [[feature.id, data]] : [];
+    }),
+  ));
+  const loadFeatures = useCallback(async (signal?: AbortSignal) => {
+    const replies = await Promise.all(FEATURES.map(async (feature) => [feature.id, unwrapResource(await getJson<FeatureState & { error?: string }>(feature.url(cwd)))] as const));
+    if (!signal?.aborted) setFeatures(Object.fromEntries(replies));
   }, [cwd]);
 
   // The same editor as the Agents page, limited to this project's files.
@@ -153,70 +124,31 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
     onGone: () => setAgentPage(false),
   });
 
-  useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    loadFeatures().catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    const controller = new AbortController();
+    void loadFeatures(controller.signal).catch((cause) => { if (!controller.signal.aborted) setError(errorMessage(cause)); });
+    return () => controller.abort();
   }, [loadFeatures]);
-  useEffect(() => {
-    loadAgentProfiles().catch((err) => setError(err instanceof Error ? err.message : String(err)));
-  }, [loadAgentProfiles]);
-  useEffect(() => {
-    loadMcp().catch((err) => setError(err instanceof Error ? err.message : String(err)));
-  }, [loadMcp]);
 
-  // Every change is saved immediately; an open session picks it up only after a reload.
-  const run = useCallback(async (action: () => Promise<void>, needsReload: boolean) => {
-    setBusy(true);
-    setError(null);
+  // An open session picks up saved changes only after a reload.
+  const run = (action: () => Promise<void>, needsReload: boolean) => runAction(true, async () => {
     setSyncFailures([]);
-    try {
-      await action();
-      await Promise.all([load(), loadFeatures(), loadAgentProfiles(), loadMcp()]);
-      setReloadNeeded(needsReload);
-      onChanged?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [load, loadFeatures, loadAgentProfiles, loadMcp, onChanged]);
+    await action();
+    await Promise.all([reload().catch(() => {}), loadFeatures(), loadAgentProfiles(), loadMcp()]);
+    setReloadNeeded(needsReload);
+    onChanged?.();
+  });
 
-  const post = async (targets: Target[], enabled: boolean) => {
-    const res = await fetch("/api/project-overrides", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd, enabled, targets: targets.map(({ type, path }) => ({ type, path })) }),
-    });
-    const body = (await res.json()) as Partial<ProjectOverridesWriteResponse> & { error?: string };
-    if (!res.ok || body.error) throw new Error(body.error ?? `HTTP ${res.status}`);
-    if (body.failures?.length) setSyncFailures((current) => [...current, ...body.failures!]);
+  const write = async (url: string, method: string, body: object) => {
+    const { failures } = await requestJson<Partial<ProjectOverridesWriteResponse>>(url, method, { cwd, ...body });
+    if (failures?.length) setSyncFailures((current) => [...current, ...failures]);
   };
-
+  const post = (targets: Target[], enabled: boolean) =>
+    write("/api/project-overrides", "POST", { enabled, targets: targets.map(({ type, path }) => ({ type, path })) });
   const setEnabled = (targets: Target[], enabled: boolean) => run(() => post(targets, enabled), true);
-
-  const putFeatureEnabled = async (putUrl: string, projectEnabled: boolean) => {
-    const res = await fetch(putUrl, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd, projectEnabled }),
-    });
-    const body = (await res.json()) as Partial<ProjectOverridesWriteResponse> & { error?: string };
-    if (!res.ok || body.error) throw new Error(body.error ?? `HTTP ${res.status}`);
-    if (body.failures?.length) setSyncFailures((current) => [...current, ...body.failures!]);
-  };
+  const putFeatureEnabled = (url: string, projectEnabled: boolean) => write(url, "PUT", { projectEnabled });
   const featuresOverridden = FEATURES.filter((feature) => features[feature.id]?.project?.overridden);
-
-  // Same writes as the MCP detail page: global servers through a project override in .pi/mcp.json.
-  const mcpRequest = async (method: "PATCH" | "DELETE", body: Record<string, unknown>) => {
-    const res = await fetch("/api/mcp", {
-      method,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd, scope: "project", ...body }),
-    });
-    const reply = (await res.json()) as Partial<ProjectOverridesWriteResponse> & { error?: string };
-    if (!res.ok || reply.error) throw new Error(reply.error ?? `HTTP ${res.status}`);
-    if (reply.failures?.length) setSyncFailures((current) => [...current, ...reply.failures!]);
-  };
+  const mcpRequest = (method: "PATCH" | "DELETE", body: object) => write("/api/mcp", method, { scope: "project", ...body });
   const setMcpEnabled = (server: McpServerView, enabled: boolean) => run(() => mcpRequest("PATCH", server.scope === "project"
     ? { name: server.name, enabled }
     // Back to the global state drops the override's `enabled` (and the override when nothing else is left).
@@ -257,27 +189,12 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
   const agentDiffs = agentRows.filter((row) => row.stub || row.customized);
   const agentCustomized = agentRows.filter((row) => row.customized);
 
-  const patchAgentAvailability = async (name: string, enabled: boolean) => {
-    const res = await fetch("/api/subagents/profiles", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd, name, projectEnabled: enabled }),
-    });
-    const body = await res.json() as { error?: string };
-    if (!res.ok || body.error) throw new Error(body.error ?? `HTTP ${res.status}`);
-  };
+  const patchAgentAvailability = (name: string, enabled: boolean) => requestJson<void>("/api/subagents/profiles", "PATCH", { cwd, name, projectEnabled: enabled });
   const setAgentAvailability = (name: string, enabled: boolean) => run(() => patchAgentAvailability(name, enabled), true);
-  /** Back to following global: a stub comes off, a project copy of an inherited agent is deleted. */
-  const followGlobal = async (row: (typeof agentRows)[number]) => {
-    if (!row.customized) return patchAgentAvailability(row.name, true);
-    const res = await fetch("/api/subagents/profiles", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd, scope: "project", name: row.name }),
-    });
-    const body = await res.json() as { error?: string };
-    if (!res.ok || body.error) throw new Error(body.error ?? `HTTP ${res.status}`);
-  };
+  // A disable stub comes off; a customized copy of an inherited agent is deleted.
+  const followGlobal = ({ name, customized }: (typeof agentRows)[number]) => customized
+    ? requestJson<void>("/api/subagents/profiles", "DELETE", { cwd, scope: "project", name })
+    : patchAgentAvailability(name, true);
   const restoreAgent = (row: (typeof agentRows)[number]) => {
     void confirm(t("agents.restoreGlobalConfirm", { name: row.label }), { danger: true, confirmLabel: t("agents.restoreGlobal") }).then((ok) => {
       if (ok) void run(() => followGlobal(row), true);
@@ -295,14 +212,8 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
     if (agentCustomized.length > 0 && !(await confirm(t("project.resetAgentsConfirm", { count: agentCustomized.length }), { danger: true, confirmLabel: t("project.resetAll") }))) return;
     return resetAllNow();
   };
-  const resetResources = async (items: ProjectResourceItem[]) => {
-    const on = items.filter((item) => item.overridden && (item.globalEnabled ?? true));
-    const off = items.filter((item) => item.overridden && item.globalEnabled === false);
-    if (on.length) await post(on, true);
-    if (off.length) await post(off, false);
-  };
   const resetAllNow = () => run(async () => {
-    await resetResources(overridden);
+    await resetProjectResources(overridden, post);
     // Setting a project back to the global default drops its override.
     for (const feature of featuresOverridden) await putFeatureEnabled(feature.putUrl, features[feature.id]!.enabled);
     // Project-only agents have no global counterpart to follow, so they stay.
@@ -311,15 +222,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
   }, true);
 
   // Same endpoint as the trust dialog; it also drops runtimes built without project resources.
-  const trust = () => run(async () => {
-    const res = await fetch("/api/project-trust", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd }),
-    });
-    const body = (await res.json()) as { error?: string };
-    if (!res.ok || body.error) throw new Error(body.error ?? `HTTP ${res.status}`);
-  }, false);
+  const trust = () => run(() => requestJson<void>("/api/project-trust", "POST", { cwd }), false);
 
   const needle = filter.trim().toLowerCase();
   const filterTerms = needle ? needle.split(/\s+/) : [];
@@ -380,7 +283,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
           <SettingsScopeControl
             checked={item.enabled}
             overridden={item.globalEnabled === null ? undefined : item.overridden}
-            onReset={() => void run(() => resetResources([item]), true)}
+            onReset={() => void run(() => resetProjectResources([item], post), true)}
             disabled={locked || !item.editable}
             label={label}
             onChange={(enabled) => void setEnabled([item], enabled)}
@@ -392,7 +295,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
 
   if (agentPage) {
     return (
-      <ConfigPanelShell embedded title={t("project.title")} subtitle={shortenPath(cwd)} closeLabel={t("i18n.close")} onClose={() => {}}>
+      <ConfigPanelShell title={t("project.title")}>
         {reloadNeeded && <ReloadNotice sessionId={sessionId} onReloaded={onReloaded} onDone={() => setReloadNeeded(false)} />}
         <div className="settings-scroll">
           <div className="settings-page">
@@ -406,7 +309,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
   }
 
   return (
-    <ConfigPanelShell embedded title={t("project.title")} subtitle={shortenPath(cwd)} closeLabel={t("i18n.close")} onClose={() => {}}>
+    <ConfigPanelShell title={t("project.title")}>
       {reloadNeeded && <ReloadNotice sessionId={sessionId} onReloaded={onReloaded} onDone={() => setReloadNeeded(false)} />}
       <div className="settings-scroll">
         <div className="settings-page">
@@ -439,7 +342,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
                 {syncFailures.map((failure) => `\n${shortenPath(failure.path)}: ${failure.error}`).join("")}
               </p>
             )}
-            {error && <p role="alert" className="settings-row-message is-error is-pre">{error}</p>}
+            {error && <SettingsMessage multiline>{error}</SettingsMessage>}
           </div>
           {!data ? (
             error ? null : <SettingsLoading label={t("i18n.loading")} />
@@ -563,7 +466,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
                       >
                         <SettingsScopeControl
                           overridden={group.scope === "project" ? undefined : group.items.some((item) => item.overridden)}
-                          onReset={() => void run(() => resetResources(group.items), true)}
+                          onReset={() => void run(() => resetProjectResources(group.items, post), true)}
                           checked={loaded > 0}
                           disabled={locked || !editable}
                           label={group.label}

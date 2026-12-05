@@ -1,5 +1,9 @@
 "use client";
 
+import { useCachedResource } from "@/hooks/useCachedResource";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { requestJson } from "@/lib/fetch-json";
+import { errorMessage } from "@/lib/errors";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
@@ -19,7 +23,7 @@ import { sendAgentCommand } from "@/lib/agent-client";
 import { clearAllDrafts } from "@/lib/draft-store";
 import { SETTINGS_BUILTIN_TOOLS } from "@/lib/tool-presets";
 import type { ShellToolSettingsResponse } from "@/lib/api-types";
-import { getJson, peekJson, prefetchSettings, revalidateSettings, settingsUrls } from "@/lib/settings-cache";
+import { prefetchSettings, revalidateSettings, settingsUrls } from "@/lib/settings-cache";
 import {
   setLastSettingsSection,
   type SettingsSection,
@@ -41,6 +45,7 @@ import {
   isSidebarSingleProject,
   setSidebarSingleProject,
 } from "@/lib/sidebar-single-project-preference";
+import { SettingsResetButton } from "./SettingsScope";
 import { ModelsConfig } from "./ModelsConfig";
 import { SkillsConfig } from "./SkillsConfig";
 import { AgentsConfig } from "./AgentsConfig";
@@ -54,7 +59,7 @@ import { subscribeNotificationPermission } from "@/lib/browser-notifications";
 import { setupPushSubscription } from "@/lib/push-client";
 import { AppUpdateNotice } from "./AppUpdateNotice";
 import { AppIdentityRows } from "./AppIdentityRows";
-import { ConfigButton, ConfigSwitch, SettingsGroup, SettingsRow } from "./SettingsUi";
+import { SettingsMessage, ConfigButton, SettingsSegmented, SwitchRow, SettingsGroup, SettingsRow } from "./SettingsUi";
 import { SubagentIcon } from "./SubagentIcon";
 
 interface Props {
@@ -101,17 +106,14 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
   const { preference, setThemePreference } = useTheme();
   const { scheme: fontScheme, setFontScheme } = useFontScheme();
   const { width: chatContentWidth, setWidth: setChatContentWidth, fontSize, setFontSize } = useChatAppearance();
-  // The last replies paint at once; the mount loads then revalidate them.
-  const [shellSettings, setShellSettings] = useState<ShellToolSettingsResponse | null>(() => {
-    const reply = peekJson<ShellToolSettingsResponse & { error?: string }>(settingsUrls.toolSettings);
-    return reply?.ok && !reply.data.error ? reply.data : null;
-  });
-  const [shellSaving, setShellSaving] = useState(false);
-  // Server state: the global default for the agent's routines tools (projects may override it).
+  const { data: shellSettings, setData: setShellSettings, error: shellError, setError: setShellError } = useCachedResource<ShellToolSettingsResponse>(settingsUrls.toolSettings);
+  const { busy: shellSavingKey, run: saveShell } = useAsyncAction(setShellError);
+  const shellSaving = shellSavingKey !== null;
+  // Projects may override the global routines tools default.
   const [routinesEnabled, setRoutinesEnabled] = useState<boolean | null>(null);
-  const [routinesSaving, setRoutinesSaving] = useState(false);
   const [routinesError, setRoutinesError] = useState<string | null>(null);
-  const [shellError, setShellError] = useState<string | null>(null);
+  const { busy: routinesSavingKey, run: saveRoutines } = useAsyncAction(setRoutinesError);
+  const routinesSaving = routinesSavingKey !== null;
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [exportImageFooter, setExportImageFooter] = useState(false);
   const [autoSessionTitle, setAutoSessionTitle] = useState(true);
@@ -120,7 +122,8 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | null>(null);
   const [pushRegistering, setPushRegistering] = useState(false);
   const [pushStatus, setPushStatus] = useState<{ kind: "ok" | "error"; message: string } | null>(null);
-  const [webAuthEnabled, setWebAuthEnabled] = useState(() => peekJson<{ enabled?: boolean }>(settingsUrls.webAuth)?.data.enabled === true);
+  const { data: webAuth } = useCachedResource<{ enabled?: boolean }>(settingsUrls.webAuth);
+  const webAuthEnabled = webAuth?.enabled === true;
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
 
@@ -130,11 +133,6 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
     setAutoSessionTitle(isAutoSessionTitleEnabled());
     setSingleProject(isSidebarSingleProject());
     setShiftEnterToSendState(isShiftEnterToSend());
-  }, []);
-  useEffect(() => {
-    void getJson<{ enabled?: boolean }>(settingsUrls.webAuth)
-      .then((response) => setWebAuthEnabled(response.ok && response.data.enabled === true))
-      .catch(() => {});
   }, []);
   useEffect(() => subscribeNotificationPermission(setNotificationPermission), []);
   const themeOptions: { id: ThemePreference; label: string }[] = [
@@ -149,87 +147,31 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
   ];
 
   useEffect(() => {
-    let cancelled = false;
-    void getJson<ShellToolSettingsResponse & { error?: string }>(settingsUrls.toolSettings)
-      .then(async (response) => {
-        const data = response.data;
-        if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-        if (!cancelled) setShellSettings(data);
-      })
-      .catch((cause) => {
-        if (!cancelled) setShellError(cause instanceof Error ? cause.message : String(cause));
-      });
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
     void fetch("/api/routines/settings", { cache: "no-store" })
       .then((response) => response.json() as Promise<{ enabled?: unknown }>)
       .then((data) => { if (typeof data.enabled === "boolean") setRoutinesEnabled(data.enabled); })
       .catch(() => {});
   }, []);
 
-  const toggleRoutines = async (enabled: boolean) => {
-    setRoutinesSaving(true);
-    setRoutinesError(null);
-    try {
-      const response = await fetch("/api/routines/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled }),
-      });
-      const data = await response.json() as { enabled?: boolean; error?: string };
-      if (!response.ok || data.error || typeof data.enabled !== "boolean") throw new Error(data.error ?? `HTTP ${response.status}`);
-      setRoutinesEnabled(data.enabled);
-    } catch (cause) {
-      setRoutinesError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setRoutinesSaving(false);
-    }
-  };
+  const toggleRoutines = (enabled: boolean) => saveRoutines(true, async () => {
+    const data = await requestJson<{ enabled: boolean }>("/api/routines/settings", "PUT", { enabled }, data => typeof data?.enabled === "boolean");
+    setRoutinesEnabled(data.enabled);
+  });
 
-  const togglePowerShell = async (enabled: boolean) => {
-    setShellSaving(true);
-    setShellError(null);
-    try {
-      const response = await fetch("/api/tools/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled }),
-      });
-      const data = await response.json() as ShellToolSettingsResponse & { error?: string };
-      if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-      setShellSettings(data);
-      if (sessionId) {
-        await sendAgentCommand(sessionId, { type: "reload" });
-        onSessionReloaded();
-      }
-    } catch (cause) {
-      setShellError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setShellSaving(false);
+  const togglePowerShell = (enabled: boolean) => saveShell(true, async () => {
+    setShellSettings(await requestJson<ShellToolSettingsResponse>(settingsUrls.toolSettings, "PUT", { enabled }));
+    if (sessionId) {
+      await sendAgentCommand(sessionId, { type: "reload" });
+      onSessionReloaded();
     }
-  };
+  });
 
   const toggleBuiltinTool = async (name: string, enabled: boolean) => {
     if (!shellSettings || shellSaving) return;
-    setShellSaving(true);
-    setShellError(null);
-    try {
+    await saveShell(true, async () => {
       const builtinTools = enabled ? [...shellSettings.builtinTools, name] : shellSettings.builtinTools.filter((tool) => tool !== name);
-      const response = await fetch("/api/tools/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ builtinTools }),
-      });
-      const data = await response.json() as ShellToolSettingsResponse & { error?: string };
-      if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-      setShellSettings(data);
-    } catch (cause) {
-      setShellError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setShellSaving(false);
-    }
+      setShellSettings(await requestJson<ShellToolSettingsResponse>(settingsUrls.toolSettings, "PUT", { builtinTools }));
+    });
   };
 
   const registerPush = async () => {
@@ -248,7 +190,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
       if (!ok) throw new Error("unsupported or not permitted");
       setPushStatus({ kind: "ok", message: t("settings.pushRegistered") });
     } catch (cause) {
-      setPushStatus({ kind: "error", message: `${t("settings.pushRegisterFailed")} ${cause instanceof Error ? cause.message : String(cause)}` });
+      setPushStatus({ kind: "error", message: `${t("settings.pushRegisterFailed")} ${errorMessage(cause)}` });
     } finally {
       setPushRegistering(false);
     }
@@ -271,31 +213,11 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
     }
   };
 
-  const resetIcon = (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5" />
-    </svg>
-  );
-  const switchRow = (label: string, checked: boolean, onChange: (enabled: boolean) => void) => (
-    <SettingsRow label={label}>
-      <ConfigSwitch checked={checked} label={label} onChange={onChange} />
-    </SettingsRow>
-  );
   const rangeControl = (id: string, value: number, min: number, max: number, step: number, fallback: number, resetLabel: string, onChange: (value: number) => void) => (
     <div className="settings-range">
       <input id={id} type="range" min={min} max={max} step={step} value={value} onChange={(event) => onChange(Number(event.target.value))} />
       <output htmlFor={id}>{value}px</output>
-      <ConfigButton
-        variant="ghost"
-        size="small"
-        className="settings-chat-reset"
-        title={resetLabel}
-        aria-label={resetLabel}
-        disabled={value === fallback}
-        onClick={() => onChange(fallback)}
-      >
-        {resetIcon}
-      </ConfigButton>
+      <SettingsResetButton label={resetLabel} disabled={value === fallback} onClick={() => onChange(fallback)} />
     </div>
   );
 
@@ -303,53 +225,16 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
     <div className="settings-page">
       <SettingsGroup title={t("settings.appearance")}>
         <SettingsRow label={t("settings.theme")} stacked>
-          <div role="radiogroup" aria-label={t("settings.theme")} className="settings-segmented">
-            {themeOptions.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={preference === option.id}
-                onClick={() => setThemePreference(option.id)}
-                className="settings-segmented-option"
-              >
-                <ThemeIcon preference={option.id} />
-                <span className="settings-segmented-label">{option.label}</span>
-              </button>
-            ))}
-          </div>
+          <SettingsSegmented label={t("settings.theme")} value={preference} onChange={setThemePreference}
+            options={themeOptions.map(({ id, label }) => ({ value: id, label: <><ThemeIcon preference={id} /><span className="settings-segmented-label">{label}</span></> }))} />
         </SettingsRow>
         <SettingsRow label={t("settings.fontScheme")} stacked>
-          <div role="radiogroup" aria-label={t("settings.fontScheme")} className="settings-segmented">
-            {fontSchemeOptions.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={fontScheme === option.id}
-                onClick={() => setFontScheme(option.id)}
-                className="settings-segmented-option"
-              >
-                <span className="settings-segmented-label">{option.label}</span>
-              </button>
-            ))}
-          </div>
+          <SettingsSegmented label={t("settings.fontScheme")} value={fontScheme} onChange={setFontScheme}
+            options={fontSchemeOptions.map(({ id, label }) => ({ value: id, label: <span className="settings-segmented-label">{label}</span> }))} />
         </SettingsRow>
         <SettingsRow label={t("common.language")} stacked>
-          <div role="radiogroup" aria-label={t("common.language")} className="settings-segmented">
-            {supportedLocales.map((plugin) => (
-              <button
-                key={plugin.id}
-                type="button"
-                role="radio"
-                aria-checked={locale === plugin.id}
-                onClick={() => setLocale(plugin.id as typeof locale)}
-                className="settings-segmented-option"
-              >
-                <span className="settings-segmented-label">{plugin.label}</span>
-              </button>
-            ))}
-          </div>
+          <SettingsSegmented label={t("common.language")} value={locale} onChange={(id) => setLocale(id as typeof locale)}
+            options={supportedLocales.map(({ id, label }) => ({ value: id, label: <span className="settings-segmented-label">{label}</span> }))} />
         </SettingsRow>
         <SettingsRow label={t("settings.chatContentWidth")} htmlFor="settings-chat-content-width" stacked>
           {rangeControl("settings-chat-content-width", chatContentWidth, CHAT_CONTENT_WIDTH_MIN, CHAT_CONTENT_WIDTH_MAX, 10, CHAT_CONTENT_WIDTH_DEFAULT, t("settings.resetChatContentWidth"), setChatContentWidth)}
@@ -357,37 +242,35 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
         <SettingsRow label={t("settings.chatContentFontSize")} htmlFor="settings-chat-content-font-size" stacked>
           {rangeControl("settings-chat-content-font-size", fontSize, CHAT_CONTENT_FONT_SIZE_MIN, CHAT_CONTENT_FONT_SIZE_MAX, 1, CHAT_CONTENT_FONT_SIZE_DEFAULT, t("settings.resetChatContentFontSize"), setFontSize)}
         </SettingsRow>
-        {switchRow(t("settings.thinkingExpandedDefault"), thinkingExpanded, (enabled) => {
+        <SwitchRow label={t("settings.thinkingExpandedDefault")} checked={thinkingExpanded} onChange={(enabled) => {
           setThinkingExpandedByDefault(enabled);
           setThinkingExpanded(enabled);
-        })}
-        {switchRow(t("settings.exportImageFooter"), exportImageFooter, (enabled) => {
+        }} />
+        <SwitchRow label={t("settings.exportImageFooter")} checked={exportImageFooter} onChange={(enabled) => {
           setExportImageFooterEnabled(enabled);
           setExportImageFooter(enabled);
-        })}
+        }} />
         <AppIdentityRows />
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.chat")}>
-        {switchRow(t("settings.shiftEnterToSend"), shiftEnterToSend, (enabled) => {
+        <SwitchRow label={t("settings.shiftEnterToSend")} checked={shiftEnterToSend} onChange={(enabled) => {
           setShiftEnterToSend(enabled);
           setShiftEnterToSendState(enabled);
-        })}
-        {switchRow(t("settings.autoSessionTitle"), autoSessionTitle, (enabled) => {
+        }} />
+        <SwitchRow label={t("settings.autoSessionTitle")} checked={autoSessionTitle} onChange={(enabled) => {
           setAutoSessionTitleEnabled(enabled);
           setAutoSessionTitle(enabled);
-        })}
-        {switchRow(t("settings.quoteSelection"), quoteSelectionEnabled, onQuoteSelectionChange)}
-        {switchRow(t("settings.sidebarSingleProject"), singleProject, (enabled) => {
+        }} />
+        <SwitchRow label={t("settings.quoteSelection")} checked={quoteSelectionEnabled} onChange={onQuoteSelectionChange} />
+        <SwitchRow label={t("settings.sidebarSingleProject")} checked={singleProject} onChange={(enabled) => {
           setSidebarSingleProject(enabled);
           setSingleProject(enabled);
-        })}
+        }} />
         {routinesEnabled !== null && (
-          <SettingsRow label={t("settings.routines")}>
-            <ConfigSwitch checked={routinesEnabled} loading={routinesSaving} label={t("settings.routines")} onChange={(enabled) => void toggleRoutines(enabled)} />
-          </SettingsRow>
+          <SwitchRow checked={routinesEnabled} loading={routinesSaving} label={t("settings.routines")} onChange={(enabled) => void toggleRoutines(enabled)} />
         )}
-        {routinesError && <p role="alert" className="settings-row-message is-error">{routinesError}</p>}
+        {routinesError && <SettingsMessage>{routinesError}</SettingsMessage>}
         {shellSettings?.builtinTools && (
           <SettingsRow label={t("settings.builtinTools")} stacked>
             <div className="settings-checkbox-grid" role="group" aria-label={t("settings.builtinTools")}>
@@ -402,20 +285,14 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
           </SettingsRow>
         )}
         {shellSettings?.isWindows && (
-          <SettingsRow label={t("settings.usePowerShell")}>
-            <ConfigSwitch
-              checked={shellSettings.powerShellEnabled}
-              loading={shellSaving}
-              label={t("settings.usePowerShell")}
-              onChange={(enabled) => void togglePowerShell(enabled)}
-            />
-          </SettingsRow>
+          <SwitchRow checked={shellSettings.powerShellEnabled} loading={shellSaving} label={t("settings.usePowerShell")}
+            onChange={(enabled) => void togglePowerShell(enabled)} />
         )}
-        {shellError && <p role="alert" className="settings-row-message is-error">{shellError}</p>}
+        {shellError && <SettingsMessage>{shellError}</SettingsMessage>}
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.notifications")}>
-        {switchRow(t("settings.completionSound"), soundEnabled, onSoundToggle)}
+        <SwitchRow label={t("settings.completionSound")} checked={soundEnabled} onChange={onSoundToggle} />
         {notificationPermission && (
           <SettingsRow label={t("settings.browserNotifications")}>
             {notificationPermission === "granted" ? (
@@ -450,7 +327,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
             </ConfigButton>
           </SettingsRow>
         )}
-        {logoutError && <p role="alert" className="settings-row-message is-error">{logoutError}</p>}
+        {logoutError && <SettingsMessage>{logoutError}</SettingsMessage>}
       </SettingsGroup>
     </div>
   );
@@ -591,11 +468,11 @@ export function SettingsPanel({ cwd, sessionId, initialSection, onClose, onSessi
 
           <main ref={mainRef} className="settings-dialog-main">
             {sectionHost("general", <GeneralSettings sessionId={sessionId} onSessionReloaded={onSessionReloaded} quoteSelectionEnabled={quoteSelectionEnabled} onQuoteSelectionChange={onQuoteSelectionChange} soundEnabled={soundEnabled} onSoundToggle={onSoundToggle} />)}
-            {sectionHost("models", <ModelsConfig embedded onClose={requestClose} cwd={cwd} onModelsChanged={onModelsChanged} onDirtyChange={handleModelsDirty} />)}
-            {cwd && sectionHost("agents", <AgentsConfig embedded key={keyWithout("agents")} cwd={cwd} sessionId={sessionId} onClose={onClose} onReloaded={onSessionReloaded} onChanged={handleAgentsChanged} />)}
+            {sectionHost("models", <ModelsConfig cwd={cwd} onModelsChanged={onModelsChanged} onDirtyChange={handleModelsDirty} />)}
+            {cwd && sectionHost("agents", <AgentsConfig key={keyWithout("agents")} cwd={cwd} sessionId={sessionId} onReloaded={onSessionReloaded} onChanged={handleAgentsChanged} />)}
             {sectionHost("images", <ImagesConfig key={keyWithout("images")} cwd={cwd} sessionId={sessionId} onReloaded={onSessionReloaded} onChanged={handleImagesChanged} />)}
-            {cwd && sectionHost("skills", <SkillsConfig embedded key={keyWithout("skills")} cwd={cwd} sessionId={sessionId} onClose={onClose} onReloaded={onSessionReloaded} onChanged={handleSkillsChanged} openSkill={skillToOpen} onOpenSkillHandled={clearSkillToOpen} />)}
-            {cwd && sectionHost("plugins", <PluginsConfig embedded key={keyWithout("plugins")} cwd={cwd} sessionId={sessionId} onClose={onClose} onReloaded={onSessionReloaded} onChanged={handlePluginsChanged} />)}
+            {cwd && sectionHost("skills", <SkillsConfig key={keyWithout("skills")} cwd={cwd} sessionId={sessionId} onReloaded={onSessionReloaded} onChanged={handleSkillsChanged} openSkill={skillToOpen} onOpenSkillHandled={clearSkillToOpen} />)}
+            {cwd && sectionHost("plugins", <PluginsConfig key={keyWithout("plugins")} cwd={cwd} sessionId={sessionId} onReloaded={onSessionReloaded} onChanged={handlePluginsChanged} />)}
             {sectionHost("mcp", <McpConfig key={keyWithout("mcp")} cwd={cwd} sessionId={sessionId} onReloaded={onSessionReloaded} onChanged={handleMcpChanged} />)}
             {cwd && sectionHost("project", <ProjectConfig key={keyWithout("project")} cwd={cwd} sessionId={sessionId} onReloaded={onSessionReloaded} onChanged={handleProjectResourcesChanged} onOpenSkill={(path) => { setSkillToOpen(path); activateSection("skills"); }} />)}
             {sectionHost("usage", <UsageStats />)}

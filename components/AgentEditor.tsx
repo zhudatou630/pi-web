@@ -1,19 +1,25 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { requestJson } from "@/lib/fetch-json";
+import { useCachedResource } from "@/hooks/useCachedResource";
+import { useCallback, useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
-import { getJson, peekJson, settingsUrls } from "@/lib/settings-cache";
+import { settingsUrls } from "@/lib/settings-cache";
 import type { ModelsData } from "@/lib/models-cache";
 import { subagentProfileSources } from "@/lib/subagent-profile-precedence";
 import { THINKING_LEVELS as THINKING_LEVEL_VALUES, THINKING_LEVEL_LABELS } from "@/lib/thinking-levels";
 import type { SubagentProfile, SubagentScope, SubagentWritableScope } from "@/lib/subagents";
 import type { McpSettingsResponse } from "@/lib/api-types";
 import {
+  shortenPath,
+  SettingsMessage,
   ConfigButton,
   ConfigEmptyState,
   ConfigField,
   ConfigFooter,
+  SaveButton,
   SettingsDetailPage,
   SettingsGroup,
   SettingsRow,
@@ -23,6 +29,11 @@ import { ModelSelector } from "./ModelSelector";
 import { Select } from "./Select";
 
 const TOOL_OPTIONS = ["read", "bash", "edit", "write", "grep", "find", "ls", "codemode", "tool_search"];
+
+export function agentToolOptions(draft: readonly string[], saved?: readonly string[]) {
+  return draft.includes("powershell") || saved?.includes("powershell") ? [...TOOL_OPTIONS, "powershell"] : TOOL_OPTIONS;
+}
+
 const THINKING_OPTIONS = ["", ...THINKING_LEVEL_VALUES] as const;
 
 export type EditableProfile = Omit<SubagentProfile, "scope" | "filePath">;
@@ -61,7 +72,7 @@ function formSnapshot(profile: EditableProfile): string {
   return JSON.stringify({ ...profile, enabled: undefined });
 }
 
-const EMPTY_PROFILE: EditableProfile = {
+export const EMPTY_PROFILE: EditableProfile = {
   name: "custom-agent",
   displayName: "Custom agent",
   description: "",
@@ -106,10 +117,6 @@ function isWritableScope(scope: SubagentScope): scope is SubagentWritableScope {
   return scope !== "builtin";
 }
 
-export function shortenPath(path: string): string {
-  return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
-}
-
 function displayProfilePath(profile: SubagentProfile, cwd: string): string | null {
   if (!profile.filePath) return null;
   if ((profile.scope === "project" || profile.scope === "workspace") && profile.filePath.startsWith(cwd)) {
@@ -117,10 +124,6 @@ function displayProfilePath(profile: SubagentProfile, cwd: string): string | nul
     return `./${relative}`;
   }
   return shortenPath(profile.filePath);
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return <ConfigField label={label}>{children}</ConfigField>;
 }
 
 function Toggle({ checked, disabled, label, onChange }: { checked: boolean; disabled: boolean; label: string; onChange: (checked: boolean) => void }) {
@@ -158,10 +161,12 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
   const [mode, setMode] = useState<EditorMode>("view");
   const [targetScope, setTargetScope] = useState<SubagentWritableScope>(fixedScope ?? "global");
   const [baseline, setBaseline] = useState("");
-  const [saving, setSaving] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
-  const [toggling, setToggling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { busy: savingKey, run: runSave } = useAsyncAction(setError);
+  const { busy: togglingKey, run: runToggle } = useAsyncAction(setError);
+  const saving = savingKey !== null;
+  const toggling = togglingKey !== null;
 
   // One agent per name. The highest-precedence file wins whole, matching pi-subagents.
   const sources = useMemo(
@@ -272,10 +277,8 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
       setError(t("agents.nameExists", { name: draft.name.trim() }));
       return;
     }
-    setSaving(true);
-    setError(null);
     setSavedOk(false);
-    try {
+    await runSave(true, async () => {
       const response = await fetch("/api/subagents/profiles", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -286,11 +289,7 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
       await afterChange(data.profile.name);
       setSavedOk(true);
       setTimeout(() => setSavedOk(false), 2000);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const remove = async () => {
@@ -303,47 +302,21 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
         : t("agents.restoreGlobalConfirm", { name: shown.displayName });
     const confirmLabel = !fallback ? t("i18n.delete") : effective.scope !== "project" && fallback.scope === "builtin" ? t("agents.restoreDefault") : t("agents.restoreGlobal");
     if (!(await confirm(message, { danger: true, confirmLabel }))) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const response = await fetch("/api/subagents/profiles", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd, scope: effective.scope, name: effective.name }),
-      });
-      const data = await response.json() as { error?: string };
-      if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+    await runSave(true, async () => {
+      await requestJson("/api/subagents/profiles", "DELETE", { cwd, scope: effective.scope, name: effective.name });
       await afterChange(fallback ? effective.name : undefined);
       if (!fallback) onGone?.();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   /** The switch always means "can the model call this agent here"; the server picks which file to touch. */
-  const setEnabled = async (name: string, enabled: boolean) => {
-    setToggling(true);
-    setError(null);
-    try {
-      const response = await fetch("/api/subagents/profiles", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(fixedScope ? { cwd, name, projectEnabled: enabled } : { cwd, name, enabled }),
-      });
-      const data = await response.json() as { error?: string };
-      if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-      // Refresh the list but keep unsaved form edits.
-      await refresh();
-      if (name === selectedName) update("enabled", enabled);
-      onChanged();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setToggling(false);
-    }
-  };
+  const setEnabled = (name: string, enabled: boolean) => runToggle(true, async () => {
+    await requestJson("/api/subagents/profiles", "PATCH", fixedScope ? { cwd, name, projectEnabled: enabled } : { cwd, name, enabled });
+    // Refresh the list but keep unsaved form edits.
+    await refresh();
+    if (name === selectedName) update("enabled", enabled);
+    onChanged();
+  });
 
   const toggleEnabled = async (enabled: boolean) => {
     if (pendingFile) {
@@ -365,52 +338,16 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
 
 export type AgentEditor = ReturnType<typeof useAgentEditor>;
 
-/** Model choices for the runtime field; the last reply paints at once, then revalidates. */
+/** Model choices, including the default model and thinking level used by Routines. */
 export function useModelOptions(cwd: string) {
-  const seed = peekJson<Partial<ModelsData> & { error?: string }>(settingsUrls.chatModels(cwd));
-  const seeded = seed?.ok && !seed.data.error ? seed.data.modelList : undefined;
-  const [options, setOptions] = useState<ModelsData["modelList"]>(seeded ?? []);
-  /** The whole reply: Routines also shows the concrete default model and thinking level. */
-  const [data, setData] = useState<Partial<ModelsData> | null>(seeded ? seed!.data : null);
-  const [loading, setLoading] = useState(!seeded);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    setError(null);
-    void (async () => {
-      try {
-        const response = await getJson<Partial<ModelsData> & { error?: string }>(settingsUrls.chatModels(cwd));
-        if (controller.signal.aborted) return;
-        const data = response.data;
-        if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-        setOptions(data.modelList ?? []);
-        setData(data);
-        setError(data.modelError ?? null);
-      } catch (cause) {
-        if (controller.signal.aborted) return;
-        setError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    })();
-    return () => controller.abort();
-  }, [cwd]);
-  return { options, loading, error, data };
+  const { data, loading, error } = useCachedResource<Partial<ModelsData>>(settingsUrls.chatModels(cwd));
+  return { options: data?.modelList ?? [], loading, error: error ?? data?.modelError ?? null, data };
 }
 
-/** Server names for the MCP field: the parent's effective config here; failures leave the list empty. */
+/** Server names for the MCP field: the parent's effective config here. */
 function useMcpServerNames(cwd: string): string[] {
-  const url = settingsUrls.mcp(cwd);
-  const seed = peekJson<McpSettingsResponse>(url);
-  const [names, setNames] = useState<string[]>(() => (seed?.ok ? mcpNames(seed.data) : []));
-  useEffect(() => {
-    let cancelled = false;
-    getJson<McpSettingsResponse>(url)
-      .then((reply) => { if (!cancelled && reply.ok) setNames(mcpNames(reply.data)); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [url]);
-  return names;
+  const { data } = useCachedResource<McpSettingsResponse>(settingsUrls.mcp(cwd));
+  return useMemo(() => data ? mcpNames(data) : [], [data]);
 }
 
 const mcpNames = (data: McpSettingsResponse) => [...new Set((data.servers ?? []).filter((server) => !server.overridden).map((server) => server.name))];
@@ -420,20 +357,9 @@ export function AgentSaveFooter({ editor }: { editor: AgentEditor }) {
   const { t } = useI18n();
   if (!editor.editing) return null;
   return (
-    <ConfigFooter status={editor.error && <span role="alert" className="settings-row-message is-error">{editor.error}</span>}>
-      <ConfigButton
-        variant="primary"
-        onClick={() => void editor.save()}
-        disabled={editor.saving || editor.savedOk || editor.toggling || !editor.dirty || !editor.draft.name.trim()}
-        className={editor.savedOk ? "is-success" : undefined}
-      >
-        {editor.savedOk && (
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="config-button-success-icon">
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
-        )}
-        <span>{editor.savedOk ? t("i18n.saved") : editor.saving ? t("agents.saving") : t("agents.save")}</span>
-      </ConfigButton>
+    <ConfigFooter status={editor.error && <SettingsMessage inline>{editor.error}</SettingsMessage>}>
+      <SaveButton onClick={() => void editor.save()} saving={editor.saving} savedOk={editor.savedOk}
+        disabled={editor.toggling || !editor.dirty || !editor.draft.name.trim()} savingLabel={t("agents.saving")} saveLabel={t("agents.save")} />
     </ConfigFooter>
   );
 }
@@ -470,9 +396,7 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
   const projectScoped = Boolean(projectDefinition || fixedScope || projectStubbed);
   const restoresDefault = shadowed[0]?.scope === "builtin";
   const enabledChecked = pendingFile ? draft.enabled : Boolean(effective?.enabled);
-  const toolOptions = draft.tools.includes("powershell") || shown?.tools.includes("powershell")
-    ? [...TOOL_OPTIONS, "powershell"]
-    : TOOL_OPTIONS;
+  const toolOptions = agentToolOptions(draft.tools, shown?.tools);
   const selectedServers = draft.mcpServers ?? [];
   const allServers = selectedServers.includes("*");
   // Names the file lists but the config no longer has stay visible, so saving never drops them silently.
@@ -523,7 +447,7 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
       <SettingsGroup title={t("agents.profile")}>
         <div className="settings-form">
           {canPickScope && (
-            <Field label={t("agents.saveLocation")}>
+            <ConfigField label={t("agents.saveLocation")}>
               <Select
                 ariaLabel={t("agents.saveLocation")}
                 value={editor.targetScope}
@@ -534,59 +458,59 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
                   { value: "project", label: writing ? t("agents.saveLocation.project") : t("agents.saveLocation.override") },
                 ]}
               />
-            </Field>
+            </ConfigField>
           )}
           <div className="settings-form-pair">
-            <Field label={t("agents.name")}>
+            <ConfigField label={t("agents.name")}>
               {mode === "create" ? (
                 <input aria-label={t("agents.name")} value={draft.name} disabled={disabled} onChange={(event) => update("name", event.target.value)} />
               ) : (
                 <code className="settings-form-value">{draft.name}</code>
               )}
-            </Field>
-            <Field label={t("agents.displayName")}>
+            </ConfigField>
+            <ConfigField label={t("agents.displayName")}>
               <input aria-label={t("agents.displayName")} value={draft.displayName} disabled={disabled} onChange={(event) => update("displayName", event.target.value)} />
-            </Field>
+            </ConfigField>
           </div>
-          <Field label={t("agents.description")}>
+          <ConfigField label={t("agents.description")}>
             <input aria-label={t("agents.description")} value={draft.description} disabled={disabled} onChange={(event) => update("description", event.target.value)} />
-          </Field>
-          <Field label={t("agents.prompt")}>
+          </ConfigField>
+          <ConfigField label={t("agents.prompt")}>
             <textarea className="agents-system-prompt" aria-label={t("agents.prompt")} value={draft.systemPrompt} disabled={disabled} onChange={(event) => update("systemPrompt", event.target.value)} />
-          </Field>
+          </ConfigField>
         </div>
       </SettingsGroup>
 
       <SettingsGroup title={t("agents.capabilities")}>
         <div className="settings-form">
-          <Field label={t("agents.tools")}>
+          <ConfigField label={t("agents.tools")}>
             <div className="settings-checkbox-grid">
               {toolOptions.map((tool) => (
                 <Toggle key={tool} label={tool} disabled={disabled} checked={draft.tools.includes(tool)} onChange={(checked) => update("tools", checked ? [...draft.tools, tool] : draft.tools.filter((item) => item !== tool))} />
               ))}
             </div>
-          </Field>
-          <Field label={t("agents.resources")}>
+          </ConfigField>
+          <ConfigField label={t("agents.resources")}>
             <div className="settings-checkbox-grid">
               <Toggle label={t("agents.loadSkills")} disabled={disabled} checked={draft.loadSkills} onChange={(checked) => update("loadSkills", checked)} />
               <Toggle label={t("agents.loadExtensions")} disabled={disabled} checked={draft.loadExtensions} onChange={(checked) => update("loadExtensions", checked)} />
             </div>
-          </Field>
-          <Field label={t("agents.mcpServers")}>
+          </ConfigField>
+          <ConfigField label={t("agents.mcpServers")}>
             <div className="settings-checkbox-grid">
               <Toggle label={t("agents.mcpAll")} disabled={disabled} checked={allServers} onChange={(checked) => setServers(checked ? ["*"] : [])} />
               {serverOptions.map((name) => (
                 <Toggle key={name} label={name} disabled={disabled || allServers} checked={allServers || selectedServers.includes(name)} onChange={(checked) => setServers(checked ? [...selectedServers, name] : selectedServers.filter((item) => item !== name))} />
               ))}
             </div>
-          </Field>
+          </ConfigField>
         </div>
       </SettingsGroup>
 
       <SettingsGroup title={t("agents.runtime")}>
         <div className="settings-form">
           <div className="settings-form-triple">
-            <Field label={t("agents.model")}>
+            <ConfigField label={t("agents.model")}>
               <ModelSelector
                 options={modelSelectorOptions}
                 providerNames={models.data?.providerNames}
@@ -601,8 +525,8 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
                 placement="auto"
               />
               {models.error && <span className="settings-row-message is-error">{models.error}</span>}
-            </Field>
-            <Field label={t("agents.thinking")}>
+            </ConfigField>
+            <ConfigField label={t("agents.thinking")}>
               <Select
                 ariaLabel={t("agents.thinking")}
                 value={draft.thinking ?? ""}
@@ -610,10 +534,10 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
                 onChange={(value) => update("thinking", (value || undefined) as EditableProfile["thinking"])}
                 options={THINKING_OPTIONS.map((value) => ({ value, label: value ? THINKING_LEVEL_LABELS[value] : t("agents.inherit") }))}
               />
-            </Field>
-            <Field label={t("agents.maxTurns")}>
+            </ConfigField>
+            <ConfigField label={t("agents.maxTurns")}>
               <input aria-label={t("agents.maxTurns")} type="number" min={1} value={draft.maxTurns ?? ""} disabled={disabled} onChange={(event) => update("maxTurns", event.target.value ? Number(event.target.value) : undefined)} />
-            </Field>
+            </ConfigField>
           </div>
           <div className="settings-checkbox-grid">
             <Toggle label={t("agents.inheritContext")} disabled={disabled} checked={draft.inheritContext} onChange={(checked) => update("inheritContext", checked)} />

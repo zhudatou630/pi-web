@@ -1,5 +1,7 @@
 "use client";
 
+import type { Translate } from "@/lib/i18n/types";
+import { errorMessage } from "@/lib/errors";
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, type ReactNode } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -43,10 +45,12 @@ import {
   ConfigButton,
   ConfigEmptyState,
   ConfigFooter,
+  SaveButton,
   ConfigPanelShell,
   ConfigSwitch,
   CountedTitle,
   SettingsBackLink,
+  SettingsDetailPage,
   SettingsGroup,
   SettingsLinkRow,
   SettingsLoading,
@@ -103,11 +107,45 @@ interface ProviderRow {
   connected: boolean;
 }
 
+async function fetchScopeDocument(cwd: string | null): Promise<EnabledModelsPanelState | null> {
+  if (!cwd) return null;
+  const data = await readJsonOrThrow<EnabledModelsPanelState>(await fetch(settingsUrls.modelsPicker(cwd)));
+  return data?.source ? data : null;
+}
+
+/** Read fresh before replacing the list, and never accidentally turn an empty list into All. */
+export async function writeEnabledModels(cwd: string, update: (current: EnabledModelsPanelState) => string[], {
+  t, setError, onWrite,
+}: { t: Translate; setError: (message: string) => void; onWrite: () => void }) {
+  try {
+    const current = await fetchScopeDocument(cwd);
+    if (!current) { setError(t("models.scopeError")); return null; }
+    if (current.readOnly) return null;
+    const patterns = update(current);
+    if (!patterns.length && !allPatternsUnmatched(current.matches)) { setError(t("models.keepOneModel")); return null; }
+    onWrite();
+    const res = await fetch("/api/models-config/picker", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd, patterns }),
+    });
+    const data = await readJsonBody<ScopeReply & { code?: string }>(res);
+    if (!res.ok || data?.error || !data?.source) {
+      setError(data?.code === "untrusted" ? t("models.scopeReadOnly") : (data?.error || (!res.ok ? `HTTP ${res.status}` : t("models.scopeError"))));
+      return null;
+    }
+    return data;
+  } catch (error) {
+    setError(errorMessage(error));
+    return null;
+  }
+}
+
+export function removeModelFromScope(current: EnabledModelsPanelState, ref: string | readonly string[]) {
+  return removeVisibleModel({ ...current, ref, visible: current.visible.map(({ provider, id }) => modelPickerRef(provider, id)) });
+}
+
 // ── Main component ────────────────────────────────────────────────────────────
 
-export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsChanged, onDirtyChange }: {
-  onClose: () => void;
-  embedded?: boolean;
+export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
   cwd?: string | null;
   onModelsChanged?: () => void;
   /** Reports unsaved models.json edits so the host can confirm before closing. */
@@ -245,7 +283,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
       refreshAuthAndRuntime();
       onModelsChanged?.();
     } catch (error) {
-      setAgyError(error instanceof Error ? error.message : String(error));
+      setAgyError(errorMessage(error));
     } finally {
       setAgySaving(false);
     }
@@ -267,7 +305,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
     }
     const configRequest = getJson<ModelsJson>(settingsUrls.modelsConfig)
       .then((r) => applyConfig(r.data))
-      .catch((error) => setLoadError(error instanceof Error ? error.message : String(error)));
+      .catch((error) => setLoadError(errorMessage(error)));
     // No provider forms mount until all four inputs have settled. Otherwise
     // built-ins briefly look like disconnected custom endpoints.
     void Promise.all([configRequest, refreshAuthProviders(), refreshRuntime(), refreshScope()])
@@ -399,7 +437,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
         });
       } catch (error) {
         if (generation !== fillGenerationRef.current) return;
-        setBulkFill({ provider: providerName, phase: "error", message: error instanceof Error ? error.message : String(error) });
+        setBulkFill({ provider: providerName, phase: "error", message: errorMessage(error) });
       }
     };
     fillQueueRef.current = fillQueueRef.current.then(run);
@@ -461,14 +499,6 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
     setConfig((prev) => removeModelEntries(prev, providerName, indices));
   };
 
-  /** Server resolution without touching component state. */
-  const fetchScopeDocument = useCallback(async (): Promise<EnabledModelsPanelState | null> => {
-    if (!cwd) return null;
-    const res = await fetch(`/api/models-config/picker?cwd=${encodeURIComponent(cwd)}`);
-    const d = await readJsonOrThrow<EnabledModelsPanelState>(res);
-    return d?.source ? d : null;
-  }, [cwd]);
-
   /**
    * Fresh server resolution into state. `requestId` drops a response a later
    * refresh already superseded, so an out-of-order reply cannot roll the panel
@@ -477,10 +507,10 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
   const scopeRequestIdRef = useRef(0);
   const fetchScope = useCallback(async (): Promise<EnabledModelsPanelState | null> => {
     const requestId = ++scopeRequestIdRef.current;
-    const d = await fetchScopeDocument();
+    const d = await fetchScopeDocument(cwd);
     if (d && requestId === scopeRequestIdRef.current) setScopeDoc(d);
     return d;
-  }, [fetchScopeDocument]);
+  }, [cwd]);
 
   /**
    * The one writer of `enabledModels`, serialized through a promise chain. Two
@@ -497,35 +527,16 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
     if (!cwd) return Promise.resolve(false);
     const run = scopeWriteRef.current.then(async () => {
       try {
-        const current = await fetchScopeDocument();
-        if (!current) {
-          setScopeError(t("models.scopeError"));
-          return false;
-        }
-        if (current.readOnly) return false;
-        const patterns = update(current);
-        if (patterns.length === 0 && !allPatternsUnmatched(current.matches)) {
-          setScopeError(t("models.keepOneModel"));
-          return false;
-        }
-        setScopeSaving(true);
-        setScopeError(null);
-        setScopeNotice(null);
-        const res = await fetch("/api/models-config/picker", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cwd, patterns }),
+        const d = await writeEnabledModels(cwd, update, {
+          t, setError: setScopeError,
+          onWrite: () => { setScopeSaving(true); setScopeError(null); setScopeNotice(null); },
         });
-        const d = await readJsonBody<ScopeReply & { code?: string }>(res);
-        if (!res.ok || d?.error || !d?.source) {
-          setScopeError(d?.code === "untrusted" ? t("models.scopeReadOnly") : (d?.error || (!res.ok ? `HTTP ${res.status}` : t("models.scopeError"))));
-          return false;
-        }
+        if (!d) return false;
         setScopeDoc(d);
         onModelsChanged?.();
         return true;
       } catch (error) {
-        setScopeError(error instanceof Error ? error.message : String(error));
+        setScopeError(errorMessage(error));
         return false;
       } finally {
         setScopeSaving(false);
@@ -534,7 +545,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
     // Keep the chain alive when this write fails, so the next one still runs.
     scopeWriteRef.current = run.catch(() => false);
     return run;
-  }, [cwd, fetchScopeDocument, onModelsChanged, t]);
+  }, [cwd, onModelsChanged, t]);
 
   const openAdd = useCallback(() => {
     // Without a loaded document there is no basis for choosing a mode, and a
@@ -549,13 +560,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
    */
   const removeFromChat = useCallback(async (ref: string | readonly string[]) => {
     const materializes = Boolean(scopeDoc) && !isExactList(scopeDoc?.patterns ?? []);
-    const saved = await saveScope((current) => removeVisibleModel({
-      patterns: current.patterns,
-      visible: current.visible.map((model) => modelPickerRef(model.provider, model.id)),
-      pins: current.pins,
-      matches: current.matches,
-      ref,
-    }));
+    const saved = await saveScope((current) => removeModelFromScope(current, ref));
     if (saved && materializes) setScopeNotice(t("models.listWritten"));
   }, [saveScope, scopeDoc, t]);
 
@@ -593,7 +598,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
 
       const before = scopeDoc?.defined;
       const after = await fetchScope().catch((error) => {
-        setScopeError(error instanceof Error ? error.message : String(error));
+        setScopeError(errorMessage(error));
         return null;
       });
       // Only a definition that this save removed justifies dropping a list
@@ -611,7 +616,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
       if (e instanceof InvalidProviderEntryError) {
         setSaveError(t(e.reason === "empty" ? "models.providerEmpty" : "models.providerOAuthBaseUrl", { provider: e.provider }));
         openProvider(e.provider);
-      } else setSaveError(e instanceof Error ? e.message : String(e));
+      } else setSaveError(errorMessage(e));
     } finally {
       setSaving(false);
     }
@@ -871,17 +876,13 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
           : null;
 
     return (
-      <div className="models-form">
-        <header className="settings-detail-header">
-          <h2 className="settings-detail-title models-provider-label"><ProviderIcon id={row.id} size={16} />{row.label}</h2>
-          <div className="settings-detail-meta">
-            {activeAuthLabel && <span className="config-scope-tag">{activeAuthLabel}</span>}
+      <SettingsDetailPage className="models-form" title={<><ProviderIcon id={row.id} size={16} />{row.label}</>} titleClassName="models-provider-label"
+        meta={<> {activeAuthLabel && <span className="config-scope-tag">{activeAuthLabel}</span>}
             {row.oauth && !row.apiKey && !row.oauth.loggedIn && (
               <span className="config-scope-tag">{t("models.kindOAuth")}</span>
             )}
             {json && <span className="config-scope-tag">{builtIn ? t("models.kindOverridden") : t("models.kindCustom")}</span>}
-          </div>
-        </header>
+        </>}>
 
         {(row.oauth || showApiKey) && (
           <section className="models-section">
@@ -1100,7 +1101,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
             </SettingsRow>
           </SettingsGroup>
         )}
-      </div>
+      </SettingsDetailPage>
     );
   };
 
@@ -1228,7 +1229,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
 
   return (
     <>
-    <ConfigPanelShell embedded={embedded} title={t("common.models")} closeLabel={t("i18n.close")} onClose={onClose} onKeyDown={(event) => {
+    <ConfigPanelShell title={t("common.models")} onKeyDown={(event) => {
       if (!modelSelection || event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
       event.preventDefault();
       event.stopPropagation();
@@ -1248,25 +1249,11 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
         ) : savedOk ? (
           <span className="models-footer-status">{t("models.reselectToApply")}</span>
         ) : null}>
-          {!embedded && <ConfigButton onClick={onClose}>{t("i18n.cancel")}</ConfigButton>}
           {configDirty && !saving && (
             <ConfigButton onClick={discardChanges}>{t("models.discardChanges")}</ConfigButton>
           )}
           {(configDirty || saving || savedOk) && (
-            <ConfigButton
-              variant="primary"
-              onClick={handleSave}
-              disabled={!canSaveModelsConfig({ saving, savedOk, loadError })}
-              className={savedOk ? "is-success" : undefined}
-            >
-              {savedOk && (
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-                  className="config-button-success-icon">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              )}
-              <span>{savedOk ? t("i18n.saved") : saving ? t("i18n.saving") : t("i18n.save")}</span>
-            </ConfigButton>
+            <SaveButton onClick={handleSave} saving={saving} savedOk={savedOk} disabled={!canSaveModelsConfig({ saving, savedOk, loadError })} />
           )}
         </ConfigFooter>
       )}

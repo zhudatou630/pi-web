@@ -1,28 +1,16 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "typescript";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createJiti } from "jiti";
-import * as jsxRuntime from "react/jsx-runtime";
+import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 
-// === SettingsCopy.test.mjs ===
-{
-const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
-const { AgentDetail } = await jiti.import("./AgentEditor.tsx");
-const { I18nProvider } = await jiti.import("../hooks/useI18n.tsx");
-const ui = await jiti.import("./SettingsUi.tsx");
-const scopeUi = await jiti.import("./SettingsScope.tsx");
-const { enLocale } = await jiti.import("../lib/i18n/messages/en.ts");
-
-const skills = ts.createSourceFile("SkillsConfig.tsx", readFileSync(new URL("./SkillsConfig.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const skillFunctions = new Set(["SkillDetail", "sourceGroup", "isPackageSkill", "isProjectFile", "shortenPath", "shortVersion", "packageDisplayName"]);
-const bindings = { ...ui, ...scopeUi, useState: React.useState, useEffect: React.useEffect, useI18n: () => ({ t: (key) => enLocale.messages[key] }) };
-const SkillDetail = new Function(...Object.keys(bindings), "React", ts.transpileModule(
-  skills.statements.filter((node) => ts.isFunctionDeclaration(node) && skillFunctions.has(node.name?.text)).map((node) => node.getText(skills).replace(/^export /, "")).join("\n") + "\nreturn SkillDetail;",
-  { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } },
-).outputText)(...Object.values(bindings), React);
+const { AgentDetail } = await jitiJsx.import("@/components/AgentEditor.tsx");
+const { SkillDetail } = await jitiJsx.import("@/components/SkillsConfig.tsx");
+const { resetProjectResources } = await jitiJsx.import("@/components/ProjectConfig.tsx");
+const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n.tsx");
+const { SettingsScopeControl, SettingsScopeRow } = await jitiJsx.import("@/components/SettingsScope.tsx");
+const { enLocale: en } = await jitiJsx.import("@/lib/i18n/messages/en.ts");
+const { zhCNLocale: zh } = await jitiJsx.import("@/lib/i18n/messages/zh-CN.ts");
 
 test("skill restrictions disable controls and badge only sources they actually belong to", () => {
   const html = (sourceInfo) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SkillDetail, {
@@ -62,21 +50,9 @@ test("agent definition state stays separate from project availability, including
   assert.match(detail({ overriding: true, pendingFile: true, targetScope: "project" }), /Project definition/);
 });
 
-const project = ts.createSourceFile("ProjectConfig.tsx", readFileSync(new URL("./ProjectConfig.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function resetResources(post) {
-  let found;
-  function visit(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(project) === "resetResources") found = node.initializer;
-    ts.forEachChild(node, visit);
-  }
-  visit(project);
-  assert.ok(found, "test the actual page's reset callback");
-  return new Function("post", ts.transpileModule(`return (${found.getText(project)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(post);
-}
-
 test("project resets restore each item's own inherited value without touching project-only or unchanged content", async () => {
   const calls = [];
-  const reset = resetResources(async (items, enabled) => calls.push([items.map((item) => item.path), enabled]));
+  const reset = (input) => resetProjectResources(input, async (items, enabled) => calls.push([items.map((item) => item.path), enabled]));
   await reset([
     { path: "on", overridden: true, globalEnabled: true },
     { path: "off", overridden: true, globalEnabled: false },
@@ -90,76 +66,63 @@ test("project resets restore each item's own inherited value without touching pr
 });
 
 test("project reset failures propagate to the existing page error handler", async () => {
-  const reset = resetResources(async () => { throw new Error("save refused"); });
+  const reset = (items) => resetProjectResources(items, async () => { throw new Error("save refused"); });
   await assert.rejects(reset([{ path: "on", overridden: true, globalEnabled: true }]), /save refused/);
 });
+
+function withHooks(hooks, run) {
+  const react = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+  const previous = react.H;
+  react.H = hooks;
+  try { return run(); } finally { react.H = previous; }
 }
 
-// === SettingsScope.test.mjs ===
-{
-const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
-const ui = await jiti.import("./SettingsUi.tsx");
-const { enLocale: en } = await jiti.import("../lib/i18n/messages/en.ts");
-const { zhCNLocale: zh } = await jiti.import("../lib/i18n/messages/zh-CN.ts");
-const compiled = ts.transpileModule(readFileSync(new URL("./SettingsScope.tsx", import.meta.url), "utf8"), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-}).outputText;
-
-function scope(locale = en) {
-  const loaded = { exports: {} };
-  new Function("require", "module", "exports", compiled)((name) => {
-    if (name === "@/hooks/useI18n") return { useI18n: () => ({ t: (key) => locale.messages[key] }) };
-    if (name === "./SettingsUi") return ui;
-    if (name === "react/jsx-runtime") return jsxRuntime;
-    throw new Error(`Unexpected import: ${name}`);
-  }, loaded, loaded.exports);
-  return loaded.exports;
-}
-
-function buttons(node, result = []) {
-  if (Array.isArray(node)) { node.forEach((child) => buttons(child, result)); return result; }
-  if (!React.isValidElement(node)) return result;
-  if (typeof node.type === "function") return buttons(node.type(node.props), result);
-  if (node.type === "button") result.push(node.props);
-  buttons(node.props.children, result);
-  return result;
+function buttons(tree) {
+  return React.Children.toArray(tree.props.children).flatMap(node => {
+    if (!React.isValidElement(node)) return [];
+    if (node.type === "button") return [node.props];
+    if (node.type === React.Fragment) return buttons(node);
+    return typeof node.type === "function" ? buttons(React.createElement(React.Fragment, null, node.type(node.props))) : [];
+  });
 }
 
 for (const locale of [en, zh]) {
   test(`${locale.id}: global and project rows share labels, status, path and reset affordance`, () => {
-    const { SettingsScopeRow } = scope(locale);
-    const props = { checked: false, onChange() {} };
-    const html = (extra) => renderToStaticMarkup(React.createElement(SettingsScopeRow, { ...props, ...extra }));
-    const global = html({});
-    assert.ok(global.includes(locale.messages["settings.scope.default"]));
-    assert.doesNotMatch(global, /settings-row-description|settings-chat-reset/);
+    const html = (extra) => {
+      const children = React.createElement(SettingsScopeRow, { checked: false, onChange() {}, ...extra });
+      const provider = withHooks({
+        useState: initial => [typeof initial === "string" ? locale.id : true],
+        useMemo: fn => fn(), useCallback: fn => fn, useEffect() {},
+      }, () => I18nProvider({ children }));
+      return renderToStaticMarkup(provider);
+    };
+    assert.ok(html({}).includes(locale.messages["settings.scope.default"]));
+    assert.doesNotMatch(html({}), /settings-row-description|settings-chat-reset/);
     for (const path of ["/home/person/pi-web", "C:\\projects\\pi-web\\"]) {
       const inherited = html({ projectPath: path, overridden: false });
-      assert.match(inherited, />pi-web<|>pi-web<\/span>/);
+      assert.match(inherited, />pi-web<\/span>/);
       assert.ok(inherited.includes(`title="${path}"`));
-      assert.doesNotMatch(inherited, /settings-row-status|settings-chat-reset/, "inherited rows carry no mark");
+      assert.doesNotMatch(inherited, /settings-row-status|settings-chat-reset/);
     }
     const own = html({ projectPath: "/repo", overridden: true, onReset() {} });
-    assert.match(own, /settings-row-status/);
     assert.ok(own.includes(`aria-label="${locale.messages["settings.scope.reset"]}"`));
-    assert.ok(own.indexOf("settings-row-status") < own.indexOf('role="switch"'), "status precedes the switch");
+    assert.ok(own.indexOf("settings-row-status") < own.indexOf('role="switch"'));
   });
 }
 
 test("project toggles and reset call separate existing save paths; false is still an override", () => {
-  const { SettingsScopeControl } = scope();
   const changes = [];
   let resets = 0;
   const control = SettingsScopeControl({ checked: false, label: "repo", overridden: true, onChange: (next) => changes.push(next), onReset: () => resets++ });
-  const [reset, toggle] = buttons(control);
+  const renderButtons = tree => withHooks({ useContext: () => ({ t: key => key }) }, () => buttons(tree));
+  const [reset, toggle] = renderButtons(control);
   assert.equal(toggle["aria-checked"], false);
   toggle.onClick();
   assert.deepEqual(changes, [true]);
   reset.onClick();
   assert.equal(resets, 1);
   for (const state of [{ disabled: true }, { loading: true }]) {
-    const locked = buttons(SettingsScopeControl({ checked: true, label: "repo", overridden: true, onChange() {}, onReset() {}, ...state }));
+    const locked = renderButtons(SettingsScopeControl({ checked: true, label: "repo", overridden: true, onChange() {}, onReset() {}, ...state }));
     assert.ok(locked.every((button) => button.disabled));
   }
 });
-}

@@ -1,113 +1,91 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "typescript";
 import React from "react";
-import * as jsxRuntime from "react/jsx-runtime";
-import { createJiti } from "jiti";
+import { jitiJsx } from "../../lib/__fixtures__/test-helpers.mjs";
 
-const providerListing = await createJiti(import.meta.url).import("../../lib/provider-listing.ts");
-const ime = await createJiti(import.meta.url).import("../../lib/ime.ts");
-const fetchJson = await createJiti(import.meta.url).import("../../lib/fetch-json.ts");
-const compiled = ts.transpileModule(readFileSync(new URL("./AuthDetail.tsx", import.meta.url), "utf8"), {
-  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
-}).outputText;
+const { ApiKeyDetail } = await jitiJsx.import("@/components/models/AuthDetail.tsx");
+const { DEFAULT_LLAMA_ROUTER_URL } = await jitiJsx.import("@/lib/provider-listing.ts");
 
-function authDetail(fetch) {
+// Exercise the imported form's handlers and effects, including the refresh rerender.
+function authForm() {
+  const react = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
   const slots = [];
-  let cursor = 0;
-  let effects = [];
-  let dirty = false;
-  let tree;
-  let props;
-  const slot = init => {
-    const index = cursor++;
-    if (!(index in slots)) slots[index] = init();
-    return index;
-  };
+  let cursor, tree, provider, dirty, effects;
   const hooks = {
-    ...React,
-    useState(initial) {
-      const index = slot(() => typeof initial === "function" ? initial() : initial);
-      return [slots[index], update => {
-        const next = typeof update === "function" ? update(slots[index]) : update;
-        if (!Object.is(next, slots[index])) { slots[index] = next; dirty = true; }
-      }];
-    },
+    useContext: () => ({ t: key => key }),
     useCallback: fn => fn,
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = typeof initial === "function" ? initial() : initial;
+      return [slots[index], value => { if (!Object.is(value, slots[index])) { slots[index] = value; dirty = true; } }];
+    },
     useEffect(run, deps) {
-      const state = slots[slot(() => ({}))];
-      if (!state.deps || deps.some((value, index) => value !== state.deps[index])) effects.push(() => {
-        state.cleanup?.();
-        state.deps = deps;
-        state.cleanup = run();
-      });
+      const previous = slots[cursor];
+      slots[cursor++] = deps;
+      if (!previous || deps.some((value, i) => value !== previous[i])) effects.push(run);
     },
   };
-  const loaded = { exports: {} };
-  new Function("require", "module", "exports", "fetch", "setTimeout", compiled)(name => {
-    if (name === "react") return hooks;
-    if (name === "react/jsx-runtime") return jsxRuntime;
-    if (name === "@/lib/provider-listing") return providerListing;
-    if (name === "@/hooks/useI18n") return { useI18n: () => ({ t: key => key }) };
-    if (name === "@/lib/ime") return ime;
-    if (name === "@/lib/fetch-json") return fetchJson;
-    if (name === "@/hooks/useConfirm") return { useConfirm: () => async () => true };
-    if (name === "../SettingsUi") return { ConfigButton: p => React.createElement("button", p), ConfigField: p => React.createElement("label", p) };
-    if (name === "./fields") return {
-      Notice: p => React.createElement("p", { role: "alert" }, p.children),
-      TextInput: p => React.createElement("input", { ...p, type: "url" }),
-      SecretTextInput: p => React.createElement("input", { ...p, type: "password" }),
-    };
-    throw new Error(`Unexpected import: ${name}`);
-  }, loaded, loaded.exports, fetch, () => 0);
-  const render = () => {
+  function update(next = provider) {
+    provider = next;
     do {
-      dirty = false;
-      cursor = 0;
-      effects = [];
-      tree = loaded.exports.ApiKeyDetail(props);
+      cursor = 0; effects = []; dirty = false;
+      const previous = react.H;
+      react.H = hooks;
+      try { tree = ApiKeyDetail({ provider, onRefresh: () => update({ ...provider, configured: true }), cwd: null }); }
+      finally { react.H = previous; }
       effects.forEach(run => run());
     } while (dirty);
-  };
-  function nodes(node, output = []) {
-    if (Array.isArray(node)) { node.forEach(child => nodes(child, output)); return output; }
-    if (!React.isValidElement(node)) return output;
-    if (typeof node.type === "function") return nodes(node.type(node.props), output);
-    output.push(node);
-    nodes(node.props.children, output);
-    return output;
   }
-  const setProvider = provider => { props = { provider, cwd: null, onRefresh() { setProvider({ ...provider, configured: true }); } }; render(); };
+  function find(predicate, node = tree) {
+    if (!React.isValidElement(node)) return;
+    if (predicate(node.props)) return node.props;
+    for (const child of React.Children.toArray(node.props.children)) {
+      const found = find(predicate, child);
+      if (found) return found;
+    }
+  }
   return {
-    setProvider,
-    save: async () => { await nodes(tree).find(node => node.type === "button" && node.props.variant === "primary").props.onClick(); render(); },
-    disconnect: () => nodes(tree).find(node => node.type === "button" && node.props.children === "i18n.disconnect")?.props.onClick(),
-    status: () => nodes(tree).find(node => node.props.className === "models-status is-danger")?.props.children.at(-1),
-    alerts: () => nodes(tree).filter(node => node.props.role === "alert").map(node => node.props.children),
-    routerUrl: () => nodes(tree).find(node => node.type === "input" && node.props.type === "url")?.props.value,
+    update, save: () => find(props => props.variant === "primary").onClick(),
+    disconnect: () => find(props => props.children === "i18n.disconnect").onClick(),
+    warning: () => find(props => props.tone === "danger" && typeof props.children === "string" && props.children !== "models.keyUnresolved")?.children,
+    unresolved: () => find(props => props.children === "models.keyUnresolved")?.tone,
+    routerUrl: () => find(props => props.placeholder === DEFAULT_LLAMA_ROUTER_URL)?.value,
   };
 }
 
-test("an unresolved key shows an error and disconnects through the API-key route", async () => {
-  const requests = [];
-  const form = authDetail(async (url, init) => { requests.push([url, init.method]); return Response.json({ success: true }); });
-  form.setProvider({ id: "anthropic", displayName: "Anthropic", configured: false, unresolved: true });
-  assert.equal(form.status(), "models.keyUnresolved");
+test("an unresolved key shows an error and disconnects through the API-key route", async (t) => {
+  const previous = globalThis.document;
+  globalThis.document = {
+    body: { append() {} },
+    createElement() {
+      return Object.assign(new EventTarget(), {
+        setAttribute() {}, append() {}, remove() {}, focus() {},
+        showModal() { this.returnValue = "ok"; this.dispatchEvent(new Event("close")); },
+      });
+    },
+  };
+  t.after(() => { globalThis.document = previous; });
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ success: true }));
+  const form = authForm();
+  form.update({ id: "anthropic", displayName: "Anthropic", configured: false, unresolved: true });
+  assert.equal(form.unresolved(), "danger");
   await form.disconnect();
-  assert.deepEqual(requests, [["/api/auth/api-key/anthropic", "DELETE"]]);
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [url, init] }) => [url, init.method, JSON.parse(init.body)]), [["/api/auth/api-key/anthropic", "DELETE", { cwd: null }]]);
 });
 
-test("the first llama connection keeps its refresh warning when configured changes, resetting only for a different provider", async () => {
-  const form = authDetail(async () => Response.json({ success: true, catalog: { completed: false } }));
-  form.setProvider({ id: "llama.cpp", displayName: "llama.cpp", configured: false, modelCount: 0 });
-  assert.equal(form.routerUrl(), providerListing.DEFAULT_LLAMA_ROUTER_URL);
-  assert.deepEqual(form.alerts(), []);
-  await form.save(); // onRefresh synchronously rerenders configured: false -> true.
-  assert.equal(form.routerUrl(), "", "configured input synchronization still runs");
-  assert.deepEqual(form.alerts(), ["models.llamaCatalogUnavailable"]);
-  form.setProvider({ id: "llama.cpp", displayName: "llama.cpp", configured: true, modelCount: 0 });
-  assert.deepEqual(form.alerts(), ["models.llamaCatalogUnavailable"]);
-  form.setProvider({ id: "other", displayName: "Other", configured: false, modelCount: 0 });
-  assert.deepEqual(form.alerts(), [], "changing provider identity fully resets the form");
+test("the first llama connection keeps its warning on refresh, but not when changing providers", async (t) => {
+  t.mock.method(globalThis, "setTimeout", () => 0);
+  t.mock.method(globalThis, "fetch", async () => Response.json({ success: true, catalog: { completed: false } }));
+  const form = authForm();
+  const provider = { id: "llama.cpp", displayName: "llama.cpp", configured: false };
+  form.update(provider);
+  assert.equal(form.routerUrl(), DEFAULT_LLAMA_ROUTER_URL);
+  assert.equal(form.warning(), undefined);
+  await form.save();
+  assert.equal(form.routerUrl(), "");
+  assert.equal(form.warning(), "models.llamaCatalogUnavailable");
+  form.update({ ...provider, configured: true });
+  assert.equal(form.warning(), "models.llamaCatalogUnavailable");
+  form.update({ id: "other", displayName: "Other", configured: false });
+  assert.equal(form.warning(), undefined);
 });
