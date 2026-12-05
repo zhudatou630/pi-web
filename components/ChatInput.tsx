@@ -32,6 +32,7 @@ import {
 import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
 import { buildQuotedPrompt, joinQuotedDraft, splitQuotedPrompt, trimQuoteText, type Quote } from "@/lib/quoted-selection";
 import { buildSkillPrompt, joinSkillDraft, splitSkillPrefix } from "@/lib/slash-display";
+import { SvgFrame } from "./Icons";
 import { MenuCheck } from "./MenuCheck";
 import { ConfigButton } from "./SettingsUi";
 import { QuoteCard } from "./QuoteCard";
@@ -271,10 +272,6 @@ function subscribeUpwardMenuMaxHeight(
 }
 
 
-function formatTokenCount(tokens: number): string {
-  return formatTokensK(tokens);
-}
-
 type BuiltinSlashCommand = {
   name: string;
   description: MessageKey;
@@ -389,14 +386,142 @@ function getSlashDescription(command: SlashCommandPaletteItem, t: Translate): st
   return command.source === "builtin" ? t(command.description) : command.description ?? "";
 }
 
-function focusTextareaAt(textareaRef: React.RefObject<HTMLTextAreaElement | null>, position: number): void {
+export function focusTextareaEnd(textarea: HTMLTextAreaElement | null): void {
+  if (!textarea) return;
+  textarea.focus({ preventScroll: true });
+  textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+  scrollTextareaCaretIntoView(textarea);
+}
+
+function focusTextareaAt(ref: React.RefObject<HTMLTextAreaElement | null>, position?: number | "end", expected?: HTMLTextAreaElement | null): void {
   requestAnimationFrame(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
+    const textarea = ref.current;
+    if (!textarea || (expected !== undefined && textarea !== expected)) return;
     textarea.focus();
-    textarea.setSelectionRange(position, position);
+    const caret = position === "end" ? textarea.value.length : position;
+    if (caret !== undefined) textarea.setSelectionRange(caret, caret);
     scrollTextareaCaretIntoView(textarea);
   });
+}
+
+export function measureComposerTextarea(ta: HTMLTextAreaElement, resolvedMaxHeight: number): void {
+  const maxHeight = Number.isFinite(resolvedMaxHeight) ? resolvedMaxHeight : 200;
+  // Already at max and still overflowing: the height cannot change. Collapsing anyway forces
+  // a layout at full content height, where the browser's pending scroll-to-caret finds the
+  // caret visible, so a new last line stayed hidden below.
+  if (ta.style.overflowY === "auto" && Number.parseFloat(ta.style.height) === maxHeight && ta.scrollHeight > maxHeight) return;
+  // Measure without a scrollbar: the fine-pointer ::-webkit-scrollbar takes
+  // 5px of layout width, which would wrap a nearly-full last line during
+  // measurement and leave a phantom blank line afterwards.
+  // Collapsing to `auto` must not shrink the composer even transiently: the
+  // forced layout would clamp the message list's scrollTop while it is taller.
+  const row = ta.parentElement;
+  if (row) row.style.minHeight = `${row.offsetHeight}px`;
+  ta.style.overflowY = "hidden";
+  ta.style.height = "auto";
+  // Measure even when empty: scrollHeight is an integer, so leaving an empty draft at its
+  // fractional natural height (15px × 1.5) made the first keystroke grow the composer.
+  const height = ta.scrollHeight;
+  ta.style.height = `${Math.min(height, maxHeight)}px`;
+  if (height > maxHeight) ta.style.overflowY = "auto";
+  if (row) row.style.minHeight = "";
+}
+
+export function canRecoverNativePaste(textarea: HTMLTextAreaElement, current: HTMLTextAreaElement | null, before: string, prevented: boolean): boolean {
+  return !prevented && textarea.isConnected && textarea === current && textarea.value === before;
+}
+
+export function selectPromptImageFiles(files: File[], occupied: number): File[] {
+  return files.filter((file) => file.type.startsWith("image/") && file.size <= MAX_ATTACHED_IMAGE_BYTES)
+    .slice(0, Math.max(0, MAX_ATTACHED_IMAGES - occupied));
+}
+
+export function composerKeyIntent(event: Pick<KeyboardEvent<HTMLTextAreaElement>, "key" | "shiftKey" | "ctrlKey" | "metaKey" | "nativeEvent">,
+  mobile: boolean, shiftEnterToSend: boolean, composing: boolean, sinceCompositionMs: number) {
+  const send = event.key === "Enter" && event.shiftKey === (!mobile && shiftEnterToSend) && (!mobile || Boolean(event.ctrlKey || event.metaKey));
+  return {
+    send,
+    composing: composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229,
+    recentlyComposed: sinceCompositionMs < COMPOSITION_END_ENTER_GRACE_MS,
+  };
+}
+
+export function moveListboxIndex(index: number, step: -1 | 1, count: number, wrap: boolean): number {
+  if (!count) return 0;
+  const next = Math.min(index, count - 1) + step;
+  return wrap ? (next + count) % count : Math.max(0, Math.min(next, count - 1));
+}
+
+function useListboxNavigation(count: number, open: boolean, wrap = true) {
+  const [index, setIndex] = useState(0);
+  const items = useRef<Array<HTMLButtonElement | null>>([]);
+  useEffect(() => {
+    setIndex((current) => Math.min(current, Math.max(0, count - 1)));
+    items.current.length = count;
+  }, [count]);
+  useEffect(() => {
+    if (open) items.current[index]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [index, open]);
+  const navigate = useCallback((event: KeyboardEvent<HTMLTextAreaElement>) => {
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if (!step) return false;
+    event.preventDefault();
+    setIndex((current) => moveListboxIndex(current, step, count, wrap));
+    return true;
+  }, [count, wrap]);
+  return { index, setIndex, items, navigate };
+}
+
+function ComposerMenuGlyph({ direction, className }: { direction: "next" | "back" | "close"; className?: string }) {
+  const path = direction === "next" ? "M4 2.5 6.5 5 4 7.5" : direction === "back" ? "M6 2.5 3.5 5 6 7.5" : "M2 2l6 6M8 2l-6 6";
+  return <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"
+    strokeLinejoin={direction === "close" ? undefined : "round"} aria-hidden="true" className={className}><path d={path} /></svg>;
+}
+
+function ComposerOption({ listboxId, index, active, itemRefs, select, accept, style, children }: {
+  listboxId: string; index: number; active: boolean; itemRefs: React.RefObject<(HTMLButtonElement | null)[]>;
+  select: (index: number) => void; accept: () => void; style?: React.CSSProperties; children: React.ReactNode;
+}) {
+  return <button type="button" id={`${listboxId}-${index}`} role="option" aria-selected={active} tabIndex={-1}
+    ref={(node) => { itemRefs.current[index] = node; }}
+    onMouseDown={(event) => { event.preventDefault(); accept(); }} onMouseEnter={() => select(index)}
+    style={{ width: "100%", height: "var(--ui-row-height)", display: "flex", alignItems: "center", gap: 8,
+      padding: "0 8px", border: "none", borderRadius: "var(--ui-radius-md)", background: active ? "var(--bg-hover)" : "none",
+      color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 12, transition: "background var(--motion-fast)", ...style }}>
+    {children}
+  </button>;
+}
+
+function ComposerPopupShell({ id, historyTitle, maxHeight, padding = 4, title, hint, children, menuRef }: {
+  menuRef: React.RefObject<HTMLDivElement | null>;
+  id: string; historyTitle?: string; maxHeight: string; padding?: number;
+  title?: React.ReactNode; hint?: string; children: React.ReactNode;
+}) {
+  const [available, setAvailable] = useState<number | null>(null);
+  const history = historyTitle !== undefined;
+  useLayoutEffect(() => {
+    if (!history && menuRef.current) return subscribeUpwardMenuMaxHeight(menuRef.current, setAvailable);
+  }, [history, menuRef]);
+  return (
+    <div ref={menuRef} className="popover-surface" style={{
+      position: "absolute", left: 0, right: 0, bottom: "calc(100% + 8px)", zIndex: 120, overflow: "hidden",
+      ...(!history && { boxSizing: "border-box", display: "flex", flexDirection: "column" }),
+      maxHeight: available === null ? `min(${maxHeight})` : `min(${maxHeight}, ${available}px)`,
+    }}>
+      <div title={historyTitle} style={{
+        borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", color: "var(--text-dim)",
+        ...(history ? { height: "var(--ui-row-height)", padding: "0 10px" }
+          : { padding: "8px 10px", justifyContent: "space-between", gap: 8, fontSize: 11, flexShrink: 0 }),
+      }}>
+        {history ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2" /></svg>
+          : <><span>{title}</span><span>{hint}</span></>}
+      </div>
+      <div id={id} role="listbox" style={{ overflowY: "auto", padding, ...(history
+        ? { maxHeight: "calc(min(44vh, 360px) - 31px)" } : { flex: "1 1 auto", minHeight: 0 }) }}>
+        {children}
+      </div>
+    </div>
+  );
 }
 
 function renderSlashCommandName(name: string, query: string | null): React.ReactNode {
@@ -846,17 +971,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const [textareaFocused, setTextareaFocused] = useState(false);
   const [composing, setComposing] = useState(false);
   const [argumentResult, setArgumentResult] = useState<{ snapshot: ArgumentSnapshot; items: AutocompleteItem[] } | null>(null);
-  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
-  const [slashMenuMaxHeight, setSlashMenuMaxHeight] = useState<number | null>(null);
   const [atQuery, setAtQuery] = useState<AtQueryMatch | null>(null);
   const [atMenuOpen, setAtMenuOpen] = useState(false);
-  const [atMenuMaxHeight, setAtMenuMaxHeight] = useState<number | null>(null);
-  const [atActiveIndex, setAtActiveIndex] = useState(0);
   const [builtinCommandPending, setBuiltinCommandPending] = useState(false);
   const [imageWarningDismissed, setImageWarningDismissed] = useState(false);
   const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
   const showHistoryMenu = !extensionUiOpen && historyMenuOpen;
-  const [historyActiveIndex, setHistoryActiveIndex] = useState(0);
+  const { index: historyActiveIndex, setIndex: setHistoryActiveIndex, items: historyItemRefs, navigate: navigateHistory } = useListboxNavigation(inputHistory.length, showHistoryMenu, false);
   const historyStashRef = useRef<{ text: string } | null>(null);
   const [draftPersistenceFailed, setDraftPersistenceFailed] = useState(false);
   const [fileIndex, setFileIndex] = useState<{
@@ -895,6 +1016,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const sendMenuRef = useRef<HTMLDivElement>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const historyMenuRef = useRef<HTMLDivElement>(null);
+  const slashMenuRef = useRef<HTMLDivElement>(null);
+  const atMenuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
@@ -907,13 +1030,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     argumentRequestRef.current = null;
     setArgumentResult(null);
   }, []);
-  const slashMenuRef = useRef<HTMLDivElement>(null);
-  const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const atMenuRef = useRef<HTMLDivElement>(null);
-  const atItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const builtinCommandPendingRef = useRef(false);
   const builtinCommandFocusRef = useRef<{ textarea: HTMLTextAreaElement; value: string; start: number; end: number; direction: "forward" | "backward" | "none" } | null>(null);
-  const historyItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const fileIndexMetaRef = useRef<{ cwd: string; fetchedAt: number } | null>(null);
   const fileIndexFetchingRef = useRef<string | null>(null);
   const imageProcessEpochRef = useRef(0);
@@ -924,26 +1042,37 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   valueRef.current = value;
   attachedImagesRef.current = attachedImages;
 
+  const syncText = useCallback((text: string, caret?: number) => {
+    valueRef.current = text;
+    setValue(text);
+    if (caret !== undefined) setCursorPosition(caret);
+  }, []);
+  const syncFromTextarea = useCallback((textarea: HTMLTextAreaElement) => {
+    syncText(textarea.value, textarea.selectionStart);
+  }, [syncText]);
+  const applyComposerDraft = useCallback(({ message, skills, quotes }: ReturnType<typeof splitComposerDraft>, images?: AttachedImage[], caret?: number) => {
+    syncText(message, caret);
+    attachedSkillsRef.current = skills;
+    quotesRef.current = quotes;
+    setAttachedSkills(skills);
+    setQuotes(quotes);
+    if (images) {
+      attachedImagesRef.current = images;
+      setAttachedImages((current) => { current.forEach(revokeImagePreview); return images; });
+    }
+    setAtQuery(null);
+    setHistoryMenuOpen(false);
+  }, [syncText]);
+
   useImperativeHandle(ref, () => ({
-    focus() {
-      const ta = textareaRef.current;
-      if (!ta) return;
-      ta.focus({ preventScroll: true });
-      ta.setSelectionRange(ta.value.length, ta.value.length);
-      scrollTextareaCaretIntoView(ta);
-    },
+    focus() { focusTextareaEnd(textareaRef.current); },
     insertIfEmpty(text: string) {
       const ta = textareaRef.current;
       const current = ta ? ta.value : value;
       if (current.trim()) return;
-      valueRef.current = text;
-      setValue(text);
+      syncText(text);
       setAtQuery(null);
-      requestAnimationFrame(() => {
-        if (!ta) return;
-        ta.focus();
-        scrollTextareaCaretIntoView(ta);
-      });
+      focusTextareaAt(textareaRef, undefined, ta);
     },
     async replaceMessage(message: UserMessage, accept: () => boolean) {
       const ta = textareaRef.current;
@@ -967,16 +1096,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       setQuotes(restored.quotes);
       setAtQuery(null);
       setHistoryMenuOpen(false);
-      setAttachedImages((prev) => {
-        prev.forEach(revokeImagePreview);
-        return restoredImages;
-      });
+      setAttachedImages((previous) => { previous.forEach(revokeImagePreview); return restoredImages; });
       if (restoreKey) setDraft(restoreKey, { value: joinComposerDraft(restored.skills, restored.quotes, restored.message), images: draftImages });
-      requestAnimationFrame(() => {
-        if (!ta) return;
-        ta.focus();
-        scrollTextareaCaretIntoView(ta);
-      });
+      if (ta) focusTextareaAt(textareaRef, undefined, ta);
       return true;
     },
     prependText(text: string) {
@@ -986,15 +1108,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       // Mirrors the TUI's queue restore: queued text first, then whatever
       // the user already typed, separated by a blank line.
       const combined = [text, current].filter((t) => t.trim()).join("\n\n");
-      valueRef.current = combined;
-      setValue(combined);
+      syncText(combined);
       setAtQuery(null);
-      requestAnimationFrame(() => {
-        if (!ta) return;
-        ta.focus();
-        ta.setSelectionRange(combined.length, combined.length);
-        scrollTextareaCaretIntoView(ta);
-      });
+      focusTextareaAt(textareaRef, combined.length, ta);
     },
     clearDraftInput() { clearInput(); },
     rekeyDraft(previousKey: string, nextKey: string) {
@@ -1020,19 +1136,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
       const movedImages = draftImagesToAttachedImages(moved.images);
       const movedText = splitComposerDraft(moved.value);
-      valueRef.current = movedText.message;
-      attachedSkillsRef.current = movedText.skills;
-      quotesRef.current = movedText.quotes;
-      attachedImagesRef.current = movedImages;
-      setValue(movedText.message);
-      setAttachedSkills(movedText.skills);
-      setQuotes(movedText.quotes);
-      setAttachedImages((current) => {
-        current.forEach(revokeImagePreview);
-        return movedImages;
-      });
-      setAtQuery(null);
-      setHistoryMenuOpen(false);
+      applyComposerDraft(movedText, movedImages);
     },
     restoreSubmission(text: string, images?: ChatDraftImage[], targetDraftKey?: string) {
       if (!text.trim() && !images?.length) return;
@@ -1090,13 +1194,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         attachedImagesRef.current = restoredImages;
         return restoredImages;
       });
-      requestAnimationFrame(() => {
-        const ta = textareaRef.current;
-        if (!ta) return;
-        ta.focus();
-        ta.setSelectionRange(ta.value.length, ta.value.length);
-        scrollTextareaCaretIntoView(ta);
-      });
+      focusTextareaAt(textareaRef, "end");
     },
     addQuote(added: Quote) {
       const quote = { ...added, text: trimQuoteText(added.text) };
@@ -1111,9 +1209,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     setText(text: string) {
       const ta = textareaRef.current;
       if (ta) replaceTextareaRange(ta, 0, ta.value.length, text);
-      valueRef.current = text;
-      setValue(text);
-      setCursorPosition(text.length);
+      syncText(text, text.length);
       setAtQuery(null);
     },
     pasteText(text: string) {
@@ -1121,9 +1217,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       const ta = textareaRef.current;
       if (ta) replaceTextareaRange(ta, ta.selectionStart, ta.selectionEnd, text);
       const next = ta ? ta.value : valueRef.current + text;
-      valueRef.current = next;
-      setValue(next);
-      setCursorPosition(ta ? ta.selectionStart : next.length);
+      syncText(next, ta ? ta.selectionStart : next.length);
       setAtQuery(null);
     },
     insertText(text: string) {
@@ -1137,9 +1231,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       const before = ta.value.slice(0, start);
       const sep = before.length > 0 && !before.endsWith(" ") ? " " : "";
       replaceTextareaRange(ta, start, end, sep + text);
-      valueRef.current = ta.value;
-      setValue(ta.value);
-      setCursorPosition(ta.selectionStart);
+      syncFromTextarea(ta);
       setAtQuery(null);
     },
     addImages(files: File[]) {
@@ -1157,13 +1249,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   const processImageFiles = useCallback(async (files: File[]) => {
     if (compact) return;
-    const remaining = Math.max(
-      0,
-      MAX_ATTACHED_IMAGES - attachedImagesRef.current.length - pendingImageCountRef.current,
-    );
-    const imageFiles = files
-      .filter((f) => f.type.startsWith("image/") && f.size <= MAX_ATTACHED_IMAGE_BYTES)
-      .slice(0, remaining);
+    const imageFiles = selectPromptImageFiles(files, attachedImagesRef.current.length + pendingImageCountRef.current);
     if (!imageFiles.length) return;
     const processEpoch = imageProcessEpochRef.current;
     pendingImageCountRef.current += imageFiles.length;
@@ -1221,20 +1307,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const clearInput = useCallback(() => {
     imageProcessEpochRef.current += 1;
     historyStashRef.current = null;
-    valueRef.current = "";
-    setValue("");
-    attachedSkillsRef.current = [];
-    setAttachedSkills([]);
-    quotesRef.current = [];
-    setQuotes([]);
-    setAtQuery(null);
-    setHistoryMenuOpen(false);
+    applyComposerDraft({ message: "", skills: [], quotes: [] });
     if (draftKey) clearDraft(draftKey);
     if (draftKeyRef.current && draftKeyRef.current !== draftKey) clearDraft(draftKeyRef.current);
     clearImages();
     mentionedImagesRef.current = [];
     setMentionedImages([]);
-  }, [clearImages, draftKey]);
+  }, [applyComposerDraft, clearImages, draftKey]);
 
   useEffect(() => {
     if (!draftKey || draftKeyRef.current !== draftKey) return;
@@ -1265,46 +1344,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     const nextText = splitComposerDraft(nextValue);
     const nextImages = draftImagesToAttachedImages(draft?.images);
     imageProcessEpochRef.current += 1;
-    valueRef.current = nextText.message;
-    attachedSkillsRef.current = nextText.skills;
-    quotesRef.current = nextText.quotes;
-    attachedImagesRef.current = nextImages;
-    setValue(nextText.message);
-    setAttachedSkills(nextText.skills);
-    setQuotes(nextText.quotes);
-    setAtQuery(null);
-    setHistoryMenuOpen(false);
-    setAttachedImages((prev) => {
-      prev.forEach(revokeImagePreview);
-      return nextImages;
-    });
+    applyComposerDraft(nextText, nextImages);
     if (draftKey) onDraftChange?.(draftKey, nextValue, nextImages.length);
-  }, [draftKey, onDraftChange]);
+  }, [applyComposerDraft, draftKey, onDraftChange]);
 
   const resizeTextarea = useCallback(() => {
     const ta = textareaRef.current;
-    if (!ta) return;
-    const resolvedMaxHeight = typeof getComputedStyle === "function" ? Number.parseFloat(getComputedStyle(ta).maxHeight) : NaN;
-    const maxHeight = Number.isFinite(resolvedMaxHeight) ? resolvedMaxHeight : 200;
-    // Already at max and still overflowing: the height cannot change. Collapsing anyway forces
-    // a layout at full content height, where the browser's pending scroll-to-caret finds the
-    // caret visible, so a new last line stayed hidden below.
-    if (ta.style.overflowY === "auto" && Number.parseFloat(ta.style.height) === maxHeight && ta.scrollHeight > maxHeight) return;
-    // Measure without a scrollbar: the fine-pointer ::-webkit-scrollbar takes
-    // 5px of layout width, which would wrap a nearly-full last line during
-    // measurement and leave a phantom blank line afterwards.
-    // Collapsing to `auto` must not shrink the composer even transiently: the
-    // forced layout would clamp the message list's scrollTop while it is taller.
-    const row = ta.parentElement;
-    if (row) row.style.minHeight = `${row.offsetHeight}px`;
-    ta.style.overflowY = "hidden";
-    ta.style.height = "auto";
-    // Measure even when empty: scrollHeight is an integer, so leaving an empty draft at its
-    // fractional natural height (15px × 1.5) made the first keystroke grow the composer.
-    const height = ta.scrollHeight;
-    ta.style.height = `${Math.min(height, maxHeight)}px`;
-    if (height > maxHeight) ta.style.overflowY = "auto";
-    if (row) row.style.minHeight = "";
+    if (ta) measureComposerTextarea(ta, typeof getComputedStyle === "function" ? Number.parseFloat(getComputedStyle(ta).maxHeight) : NaN);
   }, []);
 
   useLayoutEffect(resizeTextarea, [value, fontSize, resizeTextarea]);
@@ -1347,13 +1393,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       if (!edit) return;
       event.preventDefault();
       replaceTextareaRange(ta, edit.start, edit.end, edit.text);
-      valueRef.current = ta.value;
-      setValue(ta.value);
-      setCursorPosition(ta.selectionStart);
+      syncFromTextarea(ta);
     };
     ta.addEventListener("beforeinput", continueList);
     return () => ta.removeEventListener("beforeinput", continueList);
-  }, []);
+  }, [syncFromTextarea]);
 
   useEffect(() => {
     return () => {
@@ -1469,6 +1513,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const showSlashMenu = !extensionUiOpen && (Boolean(argumentItems) || (slashMenuOpen && slashQuery !== null));
   const showAtMenu = !extensionUiOpen && atMenuOpen && !argumentItems;
   const slashItemCount = argumentItems?.length ?? displayedSlashCommands.length;
+  const { index: slashActiveIndex, setIndex: setSlashActiveIndex, items: slashItemRefs, navigate: navigateSlash } = useListboxNavigation(slashItemCount, showSlashMenu);
   const slashGroups = argumentItems
     ? [{ source: null, items: argumentItems.map((completion, index) => ({ completion, index })) }]
     : groupedSlashCommands;
@@ -1501,7 +1546,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       controller.abort();
       if (argumentRequestRef.current === controller) argumentRequestRef.current = null;
     };
-  }, [argumentCommand, argumentCaret, value, draftKey, cwd, onLoadArgumentCompletions]);
+  }, [argumentCommand, argumentCaret, value, draftKey, cwd, onLoadArgumentCompletions, setSlashActiveIndex]);
 
   const slashUsage = (() => {
     if (compact) return null;
@@ -1584,19 +1629,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     && atServerResult.cwd === cwd
     && atServerResult.query === atQueryText;
   const atMatches: FileIndexEntry[] = serverResultInUse ? atServerResult.matches : atLocalMatches;
+  const { index: atActiveIndex, setIndex: setAtActiveIndex, items: atItemRefs, navigate: navigateAt } = useListboxNavigation(atMatches.length, showAtMenu && atQuery !== null);
 
   // Open/reset the menu whenever the @token appears or changes (mirrors the
   // slash menu: Escape closes it, the next keystroke re-opens it).
   const atTokenKey = atQuery === null ? null : `${atQuery.start}:${atQuery.quoted ? 1 : 0}:${atQuery.query}`;
   useEffect(() => {
-    if (atTokenKey === null) {
-      setAtMenuOpen(false);
-      setAtActiveIndex(0);
-      return;
-    }
-    setAtMenuOpen(true);
+    setAtMenuOpen(atTokenKey !== null);
     setAtActiveIndex(0);
-  }, [atTokenKey]);
+  }, [atTokenKey, setAtActiveIndex]);
 
   // Fetch the file index when the menu opens. The server caches per cwd for
   // ~10s, so re-opening refreshes cheaply; while typing nothing refetches.
@@ -1646,68 +1687,25 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     const insert = buildAtInsertText(entry.path, entry.isDir, atQuery.quoted);
     const newPos = atQuery.start + insert.cursorOffset;
     replaceTextareaRange(ta, atQuery.start, replaceEnd, insert.text, insert.cursorOffset);
-    valueRef.current = ta.value;
-    setValue(ta.value);
-    setCursorPosition(newPos);
+    syncText(ta.value, newPos);
     // Quoted directories put the caret before their closing quote for drill-down.
     setAtQuery(extractAtQuery(ta.value.slice(0, newPos)));
-  }, [atQuery]);
-
-  useEffect(() => {
-    if (atActiveIndex >= atMatches.length) {
-      setAtActiveIndex(Math.max(0, atMatches.length - 1));
-    }
-  }, [atMatches.length, atActiveIndex]);
-
-  useEffect(() => {
-    atItemRefs.current.length = atMatches.length;
-  }, [atMatches.length]);
-
-  useEffect(() => {
-    if (!atMenuOpen) return;
-    atItemRefs.current[atActiveIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [atActiveIndex, atMenuOpen]);
-
-  useEffect(() => {
-    if (historyActiveIndex >= inputHistory.length) {
-      setHistoryActiveIndex(Math.max(0, inputHistory.length - 1));
-    }
-  }, [inputHistory.length, historyActiveIndex]);
-
-  useEffect(() => {
-    historyItemRefs.current.length = inputHistory.length;
-  }, [inputHistory.length]);
-
-  useEffect(() => {
-    if (!showHistoryMenu) return;
-    historyItemRefs.current[historyActiveIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [historyActiveIndex, showHistoryMenu]);
+  }, [atQuery, syncText]);
 
   const dismissHistoryMenu = useCallback(() => {
     const stash = historyStashRef.current;
     historyStashRef.current = null;
-    if (stash) {
-      valueRef.current = stash.text;
-      setValue(stash.text);
-    }
+    if (stash) syncText(stash.text);
     setHistoryMenuOpen(false);
-  }, []);
+  }, [syncText]);
 
   const applyHistoryInput = useCallback((historyText: string) => {
-    const { skills: recalledSkills, quotes: recalledQuotes, message: text } = splitComposerDraft(historyText, { allowBareFinal: true });
+    const draft = splitComposerDraft(historyText, { allowBareFinal: true });
     historyStashRef.current = null;
-    valueRef.current = text;
-    setValue(text);
-    attachedSkillsRef.current = recalledSkills;
-    setAttachedSkills(recalledSkills);
-    quotesRef.current = recalledQuotes;
-    setQuotes(recalledQuotes);
-    setCursorPosition(text.length);
-    setHistoryMenuOpen(false);
+    applyComposerDraft(draft, undefined, draft.message.length);
     setHistoryActiveIndex(0);
-    setAtQuery(null);
-    focusTextareaAt(textareaRef, text.length);
-  }, []);
+    focusTextareaAt(textareaRef, draft.message.length);
+  }, [applyComposerDraft, setHistoryActiveIndex]);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
     if (command.source === "skill" && command.name.startsWith("skill:")) {
@@ -1718,9 +1716,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
           : [...attachedSkillsRef.current, skillName];
         attachedSkillsRef.current = nextSkills;
         setAttachedSkills(nextSkills);
-        valueRef.current = "";
-        setValue("");
-        setCursorPosition(0);
+        syncText("", 0);
         setSlashMenuOpen(false);
         setSlashActiveIndex(0);
         focusTextareaAt(textareaRef, 0);
@@ -1728,13 +1724,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       }
     }
     const nextValue = `/${command.name} `;
-    valueRef.current = nextValue;
-    setValue(nextValue);
-    setCursorPosition(nextValue.length);
+    syncText(nextValue, nextValue.length);
     setSlashMenuOpen(false);
     setSlashActiveIndex(0);
     focusTextareaAt(textareaRef, nextValue.length);
-  }, []);
+  }, [setSlashActiveIndex, syncText]);
 
   const applySlashSuggestion = useCallback((index: number) => {
     const item = argumentItems?.[index];
@@ -1752,11 +1746,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     argumentDismissedRef.current = true;
     closeArgumentMenu();
     setAtMenuOpen(false);
-    valueRef.current = ta.value;
-    setValue(ta.value);
-    setCursorPosition(ta.selectionStart);
+    syncFromTextarea(ta);
     setSelectionCollapsed(true);
-  }, [argumentItems, argumentResult, displayedSlashCommands, applySlashCommand, closeArgumentMenu]);
+  }, [argumentItems, argumentResult, displayedSlashCommands, applySlashCommand, closeArgumentMenu, syncFromTextarea]);
 
   const sendQueued = useCallback((mode: "steer" | "followup") => {
     if (isEditing) return;
@@ -1791,14 +1783,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      const nativeEvent = e.nativeEvent;
-      const sendWithShift = !isMobile && isShiftEnterToSend();
-      const sendShortcut = e.key === "Enter" && e.shiftKey === sendWithShift && (!isMobile || e.ctrlKey || e.metaKey);
-      const recentlyComposed = Date.now() - lastCompositionEndAtRef.current < COMPOSITION_END_ENTER_GRACE_MS;
-      const isComposing =
-        isComposingRef.current ||
-        nativeEvent.isComposing ||
-        nativeEvent.keyCode === 229;
+      const { send: sendShortcut, composing: isComposing, recentlyComposed } = composerKeyIntent(
+        e, isMobile, isShiftEnterToSend(), isComposingRef.current, Date.now() - lastCompositionEndAtRef.current,
+      );
 
       if (sendShortcut && (isComposing || recentlyComposed)) {
         if (recentlyComposed) e.preventDefault();
@@ -1807,16 +1794,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
       // Hidden menus (an extension dialog is open) leave their keys to the composer.
       if (showHistoryMenu && !isComposing) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setHistoryActiveIndex((i) => Math.min(Math.max(0, inputHistory.length - 1), i + 1));
-          return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setHistoryActiveIndex((i) => Math.max(0, i - 1));
-          return;
-        }
+        if (navigateHistory(e)) return;
         if (e.key === "Escape") {
           e.preventDefault();
           dismissHistoryMenu();
@@ -1837,16 +1815,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         return;
       }
       if (showSlashMenu && !isComposing) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setSlashActiveIndex((index) => slashItemCount === 0 ? 0 : (index + 1) % slashItemCount);
-          return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setSlashActiveIndex((index) => slashItemCount === 0 ? 0 : (index - 1 + slashItemCount) % slashItemCount);
-          return;
-        }
+        if (navigateSlash(e)) return;
         const selectedCommand = displayedSlashCommands[slashActiveIndex];
         const acceptArgument = !!argumentItems && e.key === "Enter" && (!e.shiftKey || sendShortcut) && !recentlyComposed;
         if ((e.key === "Tab" || acceptArgument) && slashActiveIndex < slashItemCount) {
@@ -1871,16 +1840,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       // @ file menu — skip while composing so IME candidate navigation
       // (arrows/Enter/Tab) is never intercepted.
       if (showAtMenu && atQuery !== null && !isComposing) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setAtActiveIndex((i) => atMatches.length === 0 ? 0 : (i + 1) % atMatches.length);
-          return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setAtActiveIndex((i) => atMatches.length === 0 ? 0 : (i - 1 + atMatches.length) % atMatches.length);
-          return;
-        }
+        if (navigateAt(e)) return;
         if (e.key === "Escape") {
           e.preventDefault();
           setAtMenuOpen(false);
@@ -1940,7 +1900,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         }
       }
     },
-    [isMobile, isStreaming, canQueueStreamingMessage, onSteer, onFollowUp, onAbort, extensionUiWaiting, imageMenuOpen, controlsMenuOpen, sendMenuOpen, showSlashMenu, slashItemCount, argumentItems, displayedSlashCommands, slashActiveIndex, applySlashCommand, applySlashSuggestion, closeArgumentMenu, sendQueued, handleSend, showAtMenu, atQuery, atMatches, atActiveIndex, applyAtCompletion, showHistoryMenu, inputHistory, historyActiveIndex, applyHistoryInput, dismissHistoryMenu, value]
+    [isMobile, navigateHistory, navigateSlash, navigateAt, setHistoryActiveIndex, isStreaming, canQueueStreamingMessage, onSteer, onFollowUp, onAbort, extensionUiWaiting, imageMenuOpen, controlsMenuOpen, sendMenuOpen, showSlashMenu, slashItemCount, argumentItems, displayedSlashCommands, slashActiveIndex, applySlashCommand, applySlashSuggestion, closeArgumentMenu, sendQueued, handleSend, showAtMenu, atQuery, atMatches, atActiveIndex, applyAtCompletion, showHistoryMenu, inputHistory, historyActiveIndex, applyHistoryInput, dismissHistoryMenu, value]
   );
 
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1968,11 +1928,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       setTimeout(() => {
         if (pendingPasteRef.current !== paste) return;
         pendingPasteRef.current = null;
-        if (native.defaultPrevented || !ta.isConnected || textareaRef.current !== ta || ta.value !== before) return;
+        if (!canRecoverNativePaste(ta, textareaRef.current, before, native.defaultPrevented)) return;
         replaceTextareaRange(ta, start, end, text);
-        valueRef.current = ta.value;
-        setValue(ta.value);
-        setCursorPosition(ta.selectionStart);
+        syncFromTextarea(ta);
         setHistoryMenuOpen(false);
         updateAtQuery(ta.value, ta.selectionStart);
       }, 0);
@@ -1997,16 +1955,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     const start = ta.selectionStart;
     const nextValue = ta.value.slice(0, start) + markdown + ta.value.slice(ta.selectionEnd);
     e.preventDefault();
-    valueRef.current = nextValue;
-    setValue(nextValue);
+    syncText(nextValue);
     setHistoryMenuOpen(false);
     updateAtQuery(nextValue, start + markdown.length);
-    requestAnimationFrame(() => {
-      ta.focus();
-      ta.setSelectionRange(start + markdown.length, start + markdown.length);
-      scrollTextareaCaretIntoView(ta);
-    });
-  }, [compact, processImageFiles, updateAtQuery]);
+    focusTextareaAt(textareaRef, start + markdown.length, ta);
+  }, [compact, processImageFiles, syncFromTextarea, syncText, updateAtQuery]);
 
   useEffect(() => {
     setSlashMenuOpen(slashQuery !== null);
@@ -2023,7 +1976,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         if (slashCommandsRequestedRef.current === request) slashCommandsRequestedRef.current = null;
       });
     }
-  }, [slashQuery, hasSlashContext, draftKey, cwd, onLoadSlashCommands]);
+  }, [slashQuery, hasSlashContext, draftKey, cwd, onLoadSlashCommands, setSlashActiveIndex]);
 
   // Lazy-load skill dormancy (disable-model-invocation) each time the slash
   // palette opens, so toggles made in the skills panel are reflected on the
@@ -2052,45 +2005,6 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     };
   }, [slashMenuOpen, cwd]);
 
-  useEffect(() => {
-    if (slashActiveIndex >= slashItemCount) {
-      setSlashActiveIndex(Math.max(0, slashItemCount - 1));
-    }
-  }, [slashItemCount, slashActiveIndex]);
-
-  useEffect(() => {
-    slashItemRefs.current.length = slashItemCount;
-  }, [slashItemCount]);
-
-  useEffect(() => {
-    if (!showSlashMenu) return;
-    slashItemRefs.current[slashActiveIndex]?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [slashActiveIndex, showSlashMenu]);
-
-  useLayoutEffect(() => {
-    if (!showSlashMenu) {
-      setSlashMenuMaxHeight(null);
-      return;
-    }
-    const menu = slashMenuRef.current;
-    if (!menu) return;
-    return subscribeUpwardMenuMaxHeight(menu, (nextHeight) => {
-      setSlashMenuMaxHeight((current) => current === nextHeight ? current : nextHeight);
-    });
-  }, [showSlashMenu]);
-
-  useLayoutEffect(() => {
-    if (!showAtMenu || atQuery === null) {
-      setAtMenuMaxHeight(null);
-      return;
-    }
-    const menu = atMenuRef.current;
-    if (!menu) return;
-    return subscribeUpwardMenuMaxHeight(menu, (nextHeight) => {
-      setAtMenuMaxHeight((current) => current === nextHeight ? current : nextHeight);
-    });
-  }, [showAtMenu, atQuery]);
-
   // Build model options: prefer modelList (has provider info), fallback to modelNames
   const modelOptions = useMemo<ModelSelectorOption[]>(() => {
     const next: ModelSelectorOption[] = modelList && modelList.length > 0
@@ -2114,7 +2028,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     ? Math.max(0, compactResult.tokensBefore - compactResult.estimatedTokensAfter)
     : 0;
   const compactResultText = compactResult
-    ? `${compactResult.reason && compactResult.reason !== "manual" ? `${compactResult.reason[0].toUpperCase()}${compactResult.reason.slice(1)} ` : t("chat.compacted")} ${formatTokenCount(compactResult.tokensBefore)} -> ${formatTokenCount(compactResult.estimatedTokensAfter)} tokens (${t("chat.tokensSaved", { saved: formatTokenCount(compactSavedTokens) })})`
+    ? `${compactResult.reason && compactResult.reason !== "manual" ? `${compactResult.reason[0].toUpperCase()}${compactResult.reason.slice(1)} ` : t("chat.compacted")} ${formatTokensK(compactResult.tokensBefore)} -> ${formatTokensK(compactResult.estimatedTokensAfter)} tokens (${t("chat.tokensSaved", { saved: formatTokensK(compactSavedTokens) })})`
     : null;
   const rawToolPresetLabel = (Object.entries(TOOL_PRESET_MAP).find(([, v]) => v === (toolPreset ?? CONFIGURED_TOOL_PRESET))?.[0] ?? "configured") as ToolPresetLabel;
   const toolPresetLabel = t(TOOL_PRESET_NAME_KEYS[rawToolPresetLabel]);
@@ -2211,12 +2125,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     );
   };
 
-  const menuChevron = (
-    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="chat-input-menu-chevron">
-      <path d="M4 2.5 6.5 5 4 7.5" />
-    </svg>
-  );
-
+  const menuChevron = <ComposerMenuGlyph direction="next" className="chat-input-menu-chevron" />;
 
   useEffect(() => {
     if (!imageMenuOpen) {
@@ -2260,9 +2169,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               if (!ta) return;
               // At the caret, replacing a selection, as a paste does.
               replaceTextareaRange(ta, ta.selectionStart, ta.selectionEnd, note.text);
-              valueRef.current = ta.value;
-              setValue(ta.value);
-              setCursorPosition(ta.selectionStart);
+              syncFromTextarea(ta);
               ta.focus();
             }}>
               <span className="chat-input-menu-label">{noteTitle(note.text) || t("notes.untitled")}</span>
@@ -2474,7 +2381,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             <span className="run-error-reason">{t("chat.contextHighWarning")}</span>
             <ConfigButton variant="ghost" size="small" disabled={isStreaming} onClick={onCompact}>{t("chat.compactNow")}</ConfigButton>
             <button type="button" className="ghost-icon-button" onClick={() => setContextTrayDismissed(true)} title={t("i18n.close")} aria-label={t("i18n.close")}>
-              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" /></svg>
+              <ComposerMenuGlyph direction="close" />
             </button>
           </div>
         )}
@@ -2504,18 +2411,18 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         {/* Retry banner */}
         {retryInfo && (
           <div className="chat-input-feedback chat-input-feedback-warning">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+            <SvgFrame size={12} style={{ flexShrink: 0 }}>
               <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
               <path d="M3 3v5h5" />
-            </svg>
+            </SvgFrame>
              {t("chat.retrying", { attempt: retryInfo.attempt, max: retryInfo.maxAttempts })}{retryInfo.errorMessage && <span style={{ opacity: 0.7, marginLeft: 4 }}>— {retryInfo.errorMessage}</span>}
           </div>
         )}
         {compactResultText && (
           <div className="chat-input-feedback chat-input-feedback-success">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+            <SvgFrame size={12} style={{ flexShrink: 0 }}>
               <polyline points="20 6 9 17 4 12" />
-            </svg>
+            </SvgFrame>
             {compactResultText}
           </div>
         )}
@@ -2584,131 +2491,27 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             </div>
           )}
           {showHistoryMenu && inputHistory.length > 0 && (
-            <div
-              ref={historyMenuRef}
-              className="popover-surface"
-              style={{
-                position: "absolute",
-                left: 0,
-                right: 0,
-                bottom: "calc(100% + 8px)",
-                zIndex: 120,
-                overflow: "hidden",
-                maxHeight: "min(44vh, 360px)",
-              }}
-            >
-              <div
-                title={t("chat.inputHistory")}
-                style={{
-                  height: "var(--ui-row-height)",
-                  padding: "0 10px",
-                  borderBottom: "1px solid var(--border)",
-                  display: "flex",
-                  alignItems: "center",
-                  color: "var(--text-dim)",
-                }}
-              >
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M3 12a9 9 0 1 0 3-6.7" />
-                  <path d="M3 4v5h5" />
-                  <path d="M12 7v5l3 2" />
-                </svg>
-              </div>
-              <div id={historyListboxId} role="listbox" style={{ maxHeight: "calc(min(44vh, 360px) - 31px)", overflowY: "auto", padding: 4 }}>
+            <ComposerPopupShell menuRef={historyMenuRef} id={historyListboxId} historyTitle={t("chat.inputHistory")} maxHeight="44vh, 360px">
                 {inputHistory.map((item, index) => {
                   const active = index === historyActiveIndex;
                   return (
-                    <button
-                      key={`${index}:${item}`}
-                      ref={(node) => {
-                        historyItemRefs.current[index] = node;
-                      }}
-                      type="button"
-                      id={`${historyListboxId}-${index}`}
-                      role="option"
-                      aria-selected={active}
-                      tabIndex={-1}
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        applyHistoryInput(item);
-                      }}
-                      onMouseEnter={() => setHistoryActiveIndex(index)}
-                      style={{
-                        width: "100%",
-                        display: "flex",
-                        alignItems: "flex-start",
-                        gap: 8,
-                        padding: "7px 8px",
-                        border: "none",
-                        borderRadius: "var(--ui-radius-md)",
-                        background: active ? "var(--bg-hover)" : "none",
-                        color: "var(--text)",
-                        cursor: "pointer",
-                        textAlign: "left",
-                        fontSize: 12,
-                        lineHeight: 1.45,
-                      }}
-                    >
+                    <ComposerOption key={`${index}:${item}`} listboxId={historyListboxId} index={index} active={active}
+                      itemRefs={historyItemRefs} select={setHistoryActiveIndex} accept={() => applyHistoryInput(item)} style={{ height: undefined, alignItems: "flex-start", padding: "7px 8px", lineHeight: 1.45, transition: undefined }}>
                       <span style={{ flexShrink: 0, fontVariantNumeric: "tabular-nums", fontSize: 11, color: "var(--text-dim)", paddingTop: 1 }}>
                         {index + 1}
                       </span>
                       <span style={{ minWidth: 0, display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden", overflowWrap: "anywhere" }}>
                         {item}
                       </span>
-                    </button>
+                    </ComposerOption>
                   );
                 })}
-              </div>
-            </div>
+            </ComposerPopupShell>
           )}
           {showSlashMenu && (
-            <div
-              ref={slashMenuRef}
-              className="popover-surface"
-              style={{
-                position: "absolute",
-                left: 0,
-                right: 0,
-                bottom: "calc(100% + 8px)",
-                zIndex: 120,
-                overflow: "hidden",
-                boxSizing: "border-box",
-                display: "flex",
-                flexDirection: "column",
-                maxHeight: slashMenuMaxHeight === null
-                  ? "min(72.8vh, 598px)"
-                  : `min(72.8vh, 598px, ${slashMenuMaxHeight}px)`,
-              }}
-            >
-              <div
-                style={{
-                  padding: "8px 10px",
-                  borderBottom: "1px solid var(--border)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  fontSize: 11,
-                  color: "var(--text-dim)",
-                  flexShrink: 0,
-                }}
-              >
-                 <span>{argumentItems
-                   ? (slashItemCount === 1 ? t("chat.match") : t("chat.matches", { count: slashItemCount }))
-                   : slashCommandsLoading ? t("chat.loadingCommands") : t("chat.slashCommands", { label: slashCommandCountLabel })}</span>
-                 <span>{t("chat.tabEnter")}</span>
-              </div>
-              <div id={slashListboxId} role="listbox" style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: 6 }}>
+            <ComposerPopupShell menuRef={slashMenuRef} id={slashListboxId} maxHeight="72.8vh, 598px" padding={6} hint={t("chat.tabEnter")} title={argumentItems
+              ? (slashItemCount === 1 ? t("chat.match") : t("chat.matches", { count: slashItemCount }))
+              : slashCommandsLoading ? t("chat.loadingCommands") : t("chat.slashCommands", { label: slashCommandCountLabel })}>
                 {!argumentItems && !slashCommandsLoading && slashItemCount === 0 ? (
                   <div style={{ padding: "4px 8px", fontSize: 12, color: "var(--text-dim)" }}>
                      {t("chat.noCommands")}
@@ -2744,38 +2547,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                           const active = index === slashActiveIndex;
                           const dormant = command && isDormantSkillCommand(command, skillDormancy);
                           return (
-                            <button
-                              key={command ? `${command.source}:${command.name}` : index}
-                              ref={(node) => {
-                                slashItemRefs.current[index] = node;
-                              }}
-                              type="button"
-                              id={`${slashListboxId}-${index}`}
-                              role="option"
-                              aria-selected={active}
-                              tabIndex={-1}
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                applySlashSuggestion(index);
-                              }}
-                              onMouseEnter={() => setSlashActiveIndex(index)}
-                              style={{
-                                width: "100%",
-                                minWidth: 0,
-                                height: "var(--ui-row-height)",
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 12,
-                                padding: "0 8px",
-                                border: "none",
-                                borderRadius: "var(--ui-radius-md)",
-                                background: active ? "var(--bg-hover)" : "none",
-                                color: dormant ? "var(--text-dim)" : "var(--text)",
-                                cursor: "pointer",
-                                textAlign: "left",
-                                transition: "background var(--motion-fast)",
-                              }}
-                            >
+                            <ComposerOption key={command ? `${command.source}:${command.name}` : index} listboxId={slashListboxId} index={index} active={active}
+                              itemRefs={slashItemRefs} select={setSlashActiveIndex} accept={() => applySlashSuggestion(index)} style={{ minWidth: 0, gap: 12, color: dormant ? "var(--text-dim)" : "var(--text)", fontSize: undefined }}>
                               <span style={{
                                 flexShrink: completion ? 1 : 0,
                                 ...(completion && { overflow: "hidden", textOverflow: "ellipsis", lineHeight: 1.3 }),
@@ -2814,15 +2587,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                               }}>
                                 {command ? getSlashDescription(command, t) : completion?.description}
                               </span>
-                            </button>
+                            </ComposerOption>
                           );
                         })}
                       </div>
                     </section>
                   ))
                 )}
-              </div>
-            </div>
+            </ComposerPopupShell>
           )}
           {showAtMenu && atQuery !== null && (() => {
             const indexLoading = fileIndexLoading && (!fileIndex || fileIndex.cwd !== cwd);
@@ -2835,45 +2607,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                  ? (atQuery.query ? t("chat.searchingAll") : t("chat.indexTruncated"))
                 : "";
             return (
-              <div
-                ref={atMenuRef}
-                className="popover-surface"
-                style={{
-                  position: "absolute",
-                  left: 0,
-                  right: 0,
-                  bottom: "calc(100% + 8px)",
-                  zIndex: 120,
-                  overflow: "hidden",
-                  boxSizing: "border-box",
-                  display: "flex",
-                  flexDirection: "column",
-                  maxHeight: atMenuMaxHeight === null
-                    ? "min(48vh, 400px)"
-                    : `min(48vh, 400px, ${atMenuMaxHeight}px)`,
-                }}
-              >
-                <div
-                  style={{
-                    padding: "8px 10px",
-                    borderBottom: "1px solid var(--border)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    fontSize: 11,
-                    color: "var(--text-dim)",
-                    flexShrink: 0,
-                  }}
-                >
-                  <span>
-                    {indexLoading
-                       ? t("chat.loadingFiles")
-                       : t("chat.files", { label: matchCountLabel, hint: truncatedHint })}
-                  </span>
-                   <span>{t("chat.tabEnter")}</span>
-                </div>
-                <div id={fileListboxId} role="listbox" style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", padding: 4 }}>
+              <ComposerPopupShell menuRef={atMenuRef} id={fileListboxId} maxHeight="48vh, 400px" hint={t("chat.tabEnter")} title={indexLoading
+                ? t("chat.loadingFiles") : t("chat.files", { label: matchCountLabel, hint: truncatedHint })}>
                   {!indexLoading && atMatches.length === 0 ? (
                     <div style={{ padding: "6px 8px", fontSize: 12, color: "var(--text-dim)" }}>
                        {needsServerSearch && !serverResultInUse ? t("chat.searching") : t("chat.noMatchingFiles")}
@@ -2884,38 +2619,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       const name = entry.path.split("/").pop() ?? entry.path;
                       const dirPrefix = entry.path.slice(0, entry.path.length - name.length);
                       return (
-                        <button
-                          key={`${entry.isDir ? "d" : "f"}:${entry.path}`}
-                          ref={(node) => {
-                            atItemRefs.current[index] = node;
-                          }}
-                          type="button"
-                          id={`${fileListboxId}-${index}`}
-                          role="option"
-                          aria-selected={active}
-                          tabIndex={-1}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            applyAtCompletion(entry);
-                          }}
-                          onMouseEnter={() => setAtActiveIndex(index)}
-                          style={{
-                            width: "100%",
-                            height: "var(--ui-row-height)",
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 8,
-                            padding: "0 8px",
-                            border: "none",
-                            borderRadius: "var(--ui-radius-md)",
-                            background: active ? "var(--bg-hover)" : "none",
-                            color: "var(--text)",
-                            cursor: "pointer",
-                            textAlign: "left",
-                            fontSize: 12,
-                            transition: "background var(--motion-fast)",
-                          }}
-                        >
+                        <ComposerOption key={`${entry.isDir ? "d" : "f"}:${entry.path}`} listboxId={fileListboxId} index={index} active={active}
+                          itemRefs={atItemRefs} select={setAtActiveIndex} accept={() => applyAtCompletion(entry)}>
                           <span style={{ flexShrink: 0, display: "inline-flex", alignItems: "center" }}>
                             {entry.isDir ? <FolderIcon size={13} /> : getFileIcon(name, 13)}
                           </span>
@@ -2928,12 +2633,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                               {dirPrefix}
                             </span>
                           )}
-                        </button>
+                        </ComposerOption>
                       );
                     })
                   )}
-                </div>
-              </div>
+              </ComposerPopupShell>
             );
           })()}
           <div
@@ -3066,9 +2770,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             onChange={(e) => {
               argumentDismissedRef.current = false;
               closeArgumentMenu();
-              valueRef.current = e.target.value;
-              setValue(e.target.value);
-              setCursorPosition(e.target.selectionStart);
+              syncFromTextarea(e.target);
               setSelectionCollapsed(e.target.selectionStart === e.target.selectionEnd);
               historyStashRef.current = null;
               setHistoryMenuOpen(false);
@@ -3172,9 +2874,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                         {attachView === "snippets" ? (
                           <>
                             <button type="button" role="menuitem" className="chat-input-menu-back" onClick={() => setAttachView("root")}>
-                              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                <path d="M6 2.5 3.5 5 6 7.5" />
-                              </svg>
+                              <ComposerMenuGlyph direction="back" />
                               <span>{t("notes.phrases")}</span>
                             </button>
                             <div role="separator" className="menu-surface-divider" />
@@ -3303,9 +3003,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                           {controlsView !== "root" ? (
                             <>
                               <button type="button" role="menuitem" className="chat-input-menu-back" onClick={() => setControlsView("root")}>
-                                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="M6 2.5 3.5 5 6 7.5" />
-                                </svg>
+                                <ComposerMenuGlyph direction="back" />
                                 <span>{t(controlsView === "tools" ? "chat.tools" : "chat.compact")}</span>
                               </button>
                               <div role="separator" className="menu-surface-divider" />

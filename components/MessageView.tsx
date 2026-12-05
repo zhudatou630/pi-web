@@ -290,10 +290,12 @@ function haveSameRelevantToolEntries<T>(
   message: AgentMessage,
   previous: ReadonlyMap<string, T> | undefined,
   next: ReadonlyMap<string, T> | undefined,
+  toolName?: string,
 ): boolean {
   if (previous === next || message.role !== "assistant") return true;
   for (const block of (message as AssistantMessage).content ?? []) {
-    if (block.type === "toolCall" && previous?.get(block.toolCallId) !== next?.get(block.toolCallId)) {
+    if (block.type === "toolCall" && (!toolName || block.toolName === toolName)
+      && previous?.get(block.toolCallId) !== next?.get(block.toolCallId)) {
       return false;
     }
   }
@@ -306,12 +308,17 @@ const messageShallowKeys = [
   "toolsNotRun", "isStreaming", "cwd", "onOpenFile", "onOpenSession", "entryId",
   "forkEntryId", "searchBlock", "searchTarget", "onFork", "forking", "prevAssistantEntryId",
   "onEditContent", "onCancelEdit", "isEditing", "isTurnEnd", "expandOutput", "modelName",
-  "writtenFiles", "latestTurn", "createdRoutines", "activeQuestionId", "onAnswer", "turnDurationSeconds",
+  "latestTurn", "activeQuestionId", "onAnswer", "turnDurationSeconds",
   "turnTiming", "sessionId", "isProcess", "steered", "continuePrompt", "onContinue",
   "onCompact", "isCompacting", "compactError",
 ] as const satisfies readonly (keyof Props)[];
 
-export const MessageView = memo(function MessageView({ message, modelName, isStreaming, toolResults, cwd, onOpenFile, onOpenSession, entryId, forkEntryId, searchBlock, searchTarget, onFork, forking, prevAssistantEntryId, onEditContent, onCancelEdit, isEditing, isTurnEnd, expandOutput, sessionId, writtenFiles, latestTurn, createdRoutines, questionAnswers, activeQuestionId, onAnswer, turnDurationSeconds, turnTiming, isProcess, steered, toolsNotRun, toolClocks, continuePrompt, onContinue, onCompact, isCompacting, compactError }: Props) {
+function sameArrayEntries<T>(previous?: readonly T[], next?: readonly T[]): boolean {
+  return previous === next || Boolean(previous && next && previous.length === next.length && previous.every((item, index) => item === next[index]));
+}
+
+export const MessageView = memo(function MessageView(props: Props) {
+  const { message, isStreaming, cwd, onOpenFile, entryId, forkEntryId, searchTarget, onFork, forking, prevAssistantEntryId, onEditContent, onCancelEdit, isEditing, expandOutput, sessionId, isProcess } = props;
   if (message.role === "user" && message.routineRun) {
     return <RoutineRunView message={message} routineRun={message.routineRun} searchTarget={searchTarget} cwd={cwd} onOpenFile={onOpenFile} />;
   }
@@ -319,7 +326,7 @@ export const MessageView = memo(function MessageView({ message, modelName, isStr
     return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} forkEntryId={entryId ?? forkEntryId} onFork={onFork} forking={forking} prevAssistantEntryId={prevAssistantEntryId} onEditContent={onEditContent} onCancelEdit={onCancelEdit} isEditing={isEditing} />;
   }
   if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} modelName={modelName} isStreaming={isStreaming} toolResults={toolResults} cwd={cwd} onOpenFile={onOpenFile} onOpenSession={onOpenSession} isTurnEnd={isTurnEnd} sessionId={sessionId} entryId={entryId} searchBlock={searchBlock} writtenFiles={writtenFiles} latestTurn={latestTurn} createdRoutines={createdRoutines} questionAnswers={questionAnswers} activeQuestionId={activeQuestionId} onAnswer={onAnswer} turnDurationSeconds={turnDurationSeconds} turnTiming={turnTiming} isProcess={isProcess} steered={steered} toolsNotRun={toolsNotRun} toolClocks={toolClocks} continuePrompt={continuePrompt} onContinue={onContinue} onCompact={onCompact} isCompacting={isCompacting} compactError={compactError} />;
+    return <AssistantMessageView {...props} message={message} />;
   }
   if (message.role === "toolResult") {
     // Rendered inline under its toolCall — skip standalone rendering if paired
@@ -345,12 +352,11 @@ export const MessageView = memo(function MessageView({ message, modelName, isStr
 }, (prev, next) => {
   return prev.message === next.message
     && messageShallowKeys.every((key) => prev[key] === next[key])
+    && sameArrayEntries(prev.writtenFiles, next.writtenFiles)
+    && sameArrayEntries(prev.createdRoutines, next.createdRoutines)
     && haveSameRelevantToolEntries(prev.message, prev.toolResults, next.toolResults)
     && haveSameRelevantToolEntries(prev.message, prev.toolClocks, next.toolClocks)
-    && (prev.questionAnswers === next.questionAnswers || prev.message.role !== "assistant" || prev.message.content.every((block) => (
-      block.type !== "toolCall" || block.toolName !== "ask_user"
-      || prev.questionAnswers?.get(block.toolCallId) === next.questionAnswers?.get(block.toolCallId)
-    )));
+    && haveSameRelevantToolEntries(prev.message, prev.questionAnswers, next.questionAnswers, "ask_user");
 });
 
 function UserTextWithMentions({ text: fullText, cwd, onOpenFile }: { text: string; cwd?: string; onOpenFile?: (filePath: string) => void }) {
@@ -1081,6 +1087,22 @@ function TurnContinueAction({ prompt, onContinue }: { prompt: string; onContinue
   );
 }
 
+function StepCard({ expanded, setExpanded, plain, chevron, title, className, turnError, header, actions, children, ...aria }: {
+  expanded: boolean; setExpanded: React.Dispatch<React.SetStateAction<boolean>>; plain?: boolean; chevron?: boolean;
+  title?: string; className?: string; turnError?: boolean; header: ReactNode; actions?: ReactNode; children?: ReactNode;
+  "aria-label"?: string; "aria-controls"?: string;
+}) {
+  const trigger = <button type="button" aria-expanded={expanded} data-step-trigger="" title={title}
+    onClick={() => setExpanded((value) => !value)} {...aria}>
+    {header}
+    {chevron && <svg data-step-chevron="" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="2 3.5 5 6.5 8 3.5" /></svg>}
+  </button>;
+  return <div data-step-card="" className={className} data-turn-error={turnError ? "" : undefined}>
+    {plain ? trigger : <div className="step-head">{trigger}{actions}</div>}
+    {children}
+  </div>;
+}
+
 function ProcessErrorCard({ error }: { error: string }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -1091,30 +1113,19 @@ function ProcessErrorCard({ error }: { error: string }) {
   }, [error]);
 
   return (
-    <div data-step-card="" className="is-error" data-turn-error="">
-      <div className="step-head">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          data-step-trigger=""
-          aria-controls={detailId}
-          title={expanded ? t("chat.collapseProcess") : t("chat.expandProcess")}
-          onClick={() => setExpanded((v) => !v)}
-        >
-          <div className="step-icon">
-            <Icon size={12} stroke="var(--danger)">
-              <circle cx="12" cy="12" r="10" />
-              <line x1="12" y1="8" x2="12" y2="12" />
-              <line x1="12" y1="16" x2="12.01" y2="16" />
-            </Icon>
-          </div>
-          <span className="step-label">{t("chat.modelError")}</span>
-          <span className="step-preview">{preview}</span>
-          <svg data-step-chevron="" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <polyline points="2 3.5 5 6.5 8 3.5" />
-          </svg>
-        </button>
-      </div>
+    <StepCard expanded={expanded} setExpanded={setExpanded} className="is-error" turnError chevron aria-controls={detailId} title={expanded ? t("chat.collapseProcess") : t("chat.expandProcess")}
+      header={<>
+        <div className="step-icon">
+          <Icon size={12} stroke="var(--danger)">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="8" x2="12" y2="12" />
+            <line x1="12" y1="16" x2="12.01" y2="16" />
+          </Icon>
+        </div>
+        <span className="step-label">{t("chat.modelError")}</span>
+        <span className="step-preview">{preview}</span>
+      </>}
+    >
       {expanded && (
         <div
           id={detailId}
@@ -1130,7 +1141,7 @@ function ProcessErrorCard({ error }: { error: string }) {
           Error: {error}
         </div>
       )}
-    </div>
+    </StepCard>
   );
 }
 
@@ -1204,6 +1215,13 @@ function ThinkingText({ text }: { text: string }) {
   ));
 }
 
+type ThinkingSource = { sessionId?: string; entryId?: string; blockIndex: number };
+
+export function shouldResetThinkingSource(previous: ThinkingSource, next: ThinkingSource): boolean {
+  return previous.sessionId !== next.sessionId || previous.blockIndex !== next.blockIndex
+    || (previous.entryId !== undefined && previous.entryId !== next.entryId);
+}
+
 // Memoized: once a reply moves on to its answer, a finished thinking block keeps
 // the same block object and primitive props, so streaming chunks skip it (it
 // re-rendered and re-parsed its preview on every chunk before).
@@ -1224,11 +1242,10 @@ export const ThinkingBlock = memo(function ThinkingBlock({ block, duration, star
   const receivedThinking = useRef<string | null>(null);
   const [loadedSource, setLoadedSource] = useState({ sessionId, entryId, blockIndex });
   if (loadedSource.sessionId !== sessionId || loadedSource.entryId !== entryId || loadedSource.blockIndex !== blockIndex) {
-    const isPersisting = loadedSource.sessionId === sessionId && loadedSource.blockIndex === blockIndex
-      && loadedSource.entryId === undefined && entryId !== undefined;
-    setLoadedSource({ sessionId, entryId, blockIndex });
+    const source = { sessionId, entryId, blockIndex };
+    setLoadedSource(source);
     // An inherited key acquiring its first id is still the same message, not a new entry.
-    if (!isPersisting) {
+    if (shouldResetThinkingSource(loadedSource, source)) {
       receivedThinking.current = null;
       setContent(null);
       setLoading(false);
@@ -1279,43 +1296,21 @@ export const ThinkingBlock = memo(function ThinkingBlock({ block, duration, star
   }, [expanded, block.deferred, block.sourceIndex, content, sessionId, entryId, blockIndex]);
 
   return (
-    <div data-step-card="">
-      <div className="step-head">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          data-step-trigger=""
-          aria-label={`${t("i18n.thinking")}${preview ? `: ${preview}` : ""}`}
-          title={t("i18n.thinking")}
-          onClick={() => setExpanded((v) => !v)}
-        >
-          <div className="step-icon">
-            <ThinkingIcon size={12} />
-          </div>
-          <span className="step-label">{t("i18n.thinking")}</span>
-          {!expanded && (
-            <span className="step-preview" style={{ color: "var(--text-dim)" }}>
-              {preview ? <ReactMarkdown allowedElements={[]} unwrapDisallowed skipHtml>{preview}</ReactMarkdown> : "..."}
-            </span>
-          )}
-          {expanded && <div style={{ flex: 1 }} />}
-          <StepDuration seconds={duration} startTime={startTime} live={live} />
-          <svg
-            data-step-chevron=""
-            width="10"
-            height="10"
-            viewBox="0 0 10 10"
-            fill="none"
-            stroke="var(--text-dim)"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <polyline points="2 3.5 5 6.5 8 3.5" />
-          </svg>
-        </button>
-      </div>
+    <StepCard expanded={expanded} setExpanded={setExpanded} chevron aria-label={`${t("i18n.thinking")}${preview ? `: ${preview}` : ""}`} title={t("i18n.thinking")}
+      header={<>
+        <div className="step-icon">
+          <ThinkingIcon size={12} />
+        </div>
+        <span className="step-label">{t("i18n.thinking")}</span>
+        {!expanded && (
+          <span className="step-preview" style={{ color: "var(--text-dim)" }}>
+            {preview ? <ReactMarkdown allowedElements={[]} unwrapDisallowed skipHtml>{preview}</ReactMarkdown> : "..."}
+          </span>
+        )}
+        {expanded && <div style={{ flex: 1 }} />}
+        <StepDuration seconds={duration} startTime={startTime} live={live} />
+      </>}
+    >
       {expanded && (
         <div
           className="step-body"
@@ -1331,7 +1326,7 @@ export const ThinkingBlock = memo(function ThinkingBlock({ block, duration, star
         </div>
       )}
       {expanded && <StepCollapseRail onCollapse={() => setExpanded(false)} />}
-    </div>
+    </StepCard>
   );
 });
 
@@ -1475,32 +1470,26 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
   }, [block.toolName, delegatedModel, fieldInput, task, t]);
 
   return (
-    <div data-step-card="" className={isError ? "is-error" : undefined}>
-      {/* ── Tool call header ── */}
-      <div className="step-head">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          data-step-trigger=""
-          onClick={() => setExpanded((v) => !v)}
-        >
-          <div className="step-icon" style={isError ? { color: "var(--danger)" } : undefined}>
-            <ToolIcon toolName={subagent || delegationLabel ? "Agent" : presentation.as} isError={isError} size={12} />
-          </div>
-          <span className="step-label" title={labelTitle ?? (presentation.label === block.toolName ? undefined : block.toolName)}>
-            {plan && label == null ? t("chat.plan") : toolLabel}
-          </span>
-          {presentation.source && presentation.source !== "agy" && <span className="step-tag">{presentation.source}</span>}
-          {delegatedModel && <span className="step-tag">{delegatedModel}</span>}
-          {isStreamingInput ? (
-            <span className="step-preview">{t("chat.generatingToolInput")}</span>
-          ) : previewPath && preview.text ? (
-            <ToolPathPreview path={previewPath} cwd={cwd} />
-          ) : (
-            <span className="step-preview">{task?.slice(0, 120) ?? preview.text}</span>
-          )}
-          {headerExtra}
-        </button>
+    <StepCard expanded={expanded} setExpanded={setExpanded} className={isError ? "is-error" : undefined}
+      header={<>
+        <div className="step-icon" style={isError ? { color: "var(--danger)" } : undefined}>
+          <ToolIcon toolName={subagent || delegationLabel ? "Agent" : presentation.as} isError={isError} size={12} />
+        </div>
+        <span className="step-label" title={labelTitle ?? (presentation.label === block.toolName ? undefined : block.toolName)}>
+          {plan && label == null ? t("chat.plan") : toolLabel}
+        </span>
+        {presentation.source && presentation.source !== "agy" && <span className="step-tag">{presentation.source}</span>}
+        {delegatedModel && <span className="step-tag">{delegatedModel}</span>}
+        {isStreamingInput ? (
+          <span className="step-preview">{t("chat.generatingToolInput")}</span>
+        ) : previewPath && preview.text ? (
+          <ToolPathPreview path={previewPath} cwd={cwd} />
+        ) : (
+          <span className="step-preview">{task?.slice(0, 120) ?? preview.text}</span>
+        )}
+        {headerExtra}
+      </>}
+      actions={<>
         {commandText && (
           <StepActionButton
             data-copied={commandCopied ? "true" : undefined}
@@ -1538,7 +1527,8 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
             <polyline points="2 3.5 5 6.5 8 3.5" />
           </svg>
         </div>
-      </div>
+      </>}
+    >
 
       {/* ── Expanded: input args ── */}
       {expanded && plan && <div className="step-body"><AgyTodoChecklist plan={plan} /></div>}
@@ -1590,36 +1580,14 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
         <NestedCallList nested={result.nestedCalls} cwd={cwd} />
       )}
       {expanded && result && !plan && !(isApplyPatchTool && applyPatchText !== undefined) && (
-        resultDiff ? (
-          <PairedDiffResult
-            diff={resultDiff}
-            fallbackPath={previewPath}
-          />
-        ) : completedFallbackDiff ? (
-          <>
-            <PairedDiffResult
-              diff={{ files: completedFallbackDiff }}
-              fallbackPath={previewPath}
-            />
-            {(!resultIsEmpty || resultImages.length > 0) && (
-              <PairedResult
-                text={resultText ?? ""}
-                images={resultImages}
-                isEmpty={resultIsEmpty}
-                isError={isError}
-                onImageError={usesPathPreview ? setFailedPreviewSrc : undefined}
-              />
-            )}
-          </>
-        ) : (
-          <PairedResult
-            text={resultText ?? ""}
-            images={resultImages}
-            isEmpty={resultIsEmpty}
-            isError={isError}
-            onImageError={usesPathPreview ? setFailedPreviewSrc : undefined}
-          />
-        )
+        <>
+          {resultDiff ? <PairedDiffResult diff={resultDiff} fallbackPath={previewPath} />
+            : completedFallbackDiff && <PairedDiffResult diff={{ files: completedFallbackDiff }} fallbackPath={previewPath} />}
+          {!resultDiff && (!completedFallbackDiff || !resultIsEmpty || resultImages.length > 0) && (
+            <PairedResult text={resultText ?? ""} images={resultImages} isEmpty={resultIsEmpty} isError={isError}
+              onImageError={usesPathPreview ? setFailedPreviewSrc : undefined} />
+          )}
+        </>
       )}
 
       {/* ── Tool-result images stay visible while the card is collapsed ──
@@ -1639,7 +1607,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
       )}
       {expanded && footer}
       {expanded && <StepCollapseRail onCollapse={() => setExpanded(false)} />}
-    </div>
+    </StepCard>
   );
 });
 
@@ -2045,87 +2013,41 @@ function SplitDiffHeader({ title, side }: { title: string; side: "left" | "right
   );
 }
 
-function SplitDiffCellView({
-  cell,
-  side,
-  showLineNumbers,
-  dualLineNumbers,
-  oldLineNo,
-  newLineNo,
-  language,
-  highlight,
-  isDark,
-}: {
-  cell: SplitDiffCell;
-  side: "left" | "right";
-  showLineNumbers: boolean;
-  dualLineNumbers?: boolean;
-  oldLineNo?: number | null;
-  newLineNo?: number | null;
-  language: string;
-  highlight: boolean;
-  isDark: boolean;
-}) {
-  const added = cell.type === "added";
-  const removed = cell.type === "removed";
-  const bg = added
-    ? "color-mix(in srgb, var(--success) 12%, transparent)"
-    : removed
-    ? "color-mix(in srgb, var(--danger) 14%, transparent)"
-    : cell.type === "empty"
-    ? "var(--bg-subtle)"
-    : "transparent";
-  const marker = added ? "+" : removed ? "-" : " ";
-  const markerColor = added ? "var(--success)" : removed ? "var(--danger)" : "var(--text-dim)";
-  const accentBar = added || removed ? `inset 3px 0 0 ${markerColor}` : undefined;
+const DIFF_ADDED_BG = "color-mix(in srgb, var(--success) 12%, transparent)";
+const DIFF_REMOVED_BG = "color-mix(in srgb, var(--danger) 14%, transparent)";
 
+function DiffLine({ kind, text, lineNumbers, side, language, highlight, isDark }: {
+  kind: SplitDiffCell["type"] | "hunk"; text: string; lineNumbers: (number | null | undefined)[];
+  side?: "left" | "right"; language: string; highlight: boolean; isDark: boolean;
+}) {
+  const added = kind === "added", removed = kind === "removed", hunk = kind === "hunk";
+  const marker = added ? "+" : removed ? "-" : side ? " " : null;
+  const accent = added ? "var(--success)" : removed ? "var(--danger)" : hunk ? "var(--accent)" : undefined;
+  const bar = accent && `inset 3px 0 0 ${accent}`;
   return (
-    <div
-      style={{
-        display: "flex",
-        minWidth: 0,
-        background: bg,
-        borderRight: side === "left" ? "1px solid var(--border)" : "none",
-        ...(!showLineNumbers && accentBar ? { boxShadow: accentBar } : {}),
-      }}
-    >
-      {showLineNumbers && (
-        <span style={accentBar ? { ...CHAT_DIFF_LINE_NUMBER_STYLE, boxShadow: accentBar } : CHAT_DIFF_LINE_NUMBER_STYLE}>
-          {dualLineNumbers ? (oldLineNo ?? "") : (cell.lineNo ?? "")}
-        </span>
-      )}
-      {showLineNumbers && dualLineNumbers && (
-        <span style={CHAT_DIFF_LINE_NUMBER_STYLE}>
-          {newLineNo ?? ""}
-        </span>
-      )}
-      <span
-        style={{
-          minWidth: 16,
-          padding: "0 6px",
-          color: markerColor,
-          userSelect: "none",
-          flexShrink: 0,
-        }}
-      >
-        {marker}
-      </span>
-      <span
-        style={{
-          flex: 1,
-          minWidth: 0,
-          padding: "0 8px 0 0",
-          color: cell.type === "empty" ? "var(--text-dim)" : "var(--text)",
-          whiteSpace: "pre-wrap",
-          overflowWrap: "anywhere",
-        }}
-      >
-        {highlight && cell.type !== "empty"
-          ? <ChatDiffLineCode text={cell.text} language={language} isDark={isDark} />
-          : (cell.text || "\u00a0")}
+    <div style={{ display: "flex", minWidth: side ? 0 : undefined,
+      background: added ? DIFF_ADDED_BG : removed ? DIFF_REMOVED_BG : hunk ? "var(--bg-panel)" : kind === "empty" ? "var(--bg-subtle)" : "transparent",
+      borderBlock: hunk ? "1px solid var(--border)" : undefined,
+      borderRight: side ? (side === "left" ? "1px solid var(--border)" : "none") : undefined,
+      boxShadow: !lineNumbers.length ? bar : undefined,
+    }}>
+      {lineNumbers.map((number, index) => <span key={index} style={!index && bar
+        ? { ...CHAT_DIFF_LINE_NUMBER_STYLE, boxShadow: bar } : CHAT_DIFF_LINE_NUMBER_STYLE}>{number ?? ""}</span>)}
+      {marker !== null && <span style={{ minWidth: 16, padding: "0 6px", color: accent ?? "var(--text-dim)", userSelect: "none", flexShrink: 0 }}>{marker}</span>}
+      <span style={{ flex: 1, minWidth: 0, padding: marker === null ? "0 8px" : "0 8px 0 0", whiteSpace: "pre-wrap", overflowWrap: "anywhere",
+        color: hunk ? "var(--accent)" : kind === "empty" ? "var(--text-dim)" : "var(--text)" }}>
+        {highlight && !hunk && kind !== "empty" ? <ChatDiffLineCode text={text} language={language} isDark={isDark} /> : (text || "\u00a0")}
       </span>
     </div>
   );
+}
+
+function SplitDiffCellView({ cell, showLineNumbers, dualLineNumbers, oldLineNo, newLineNo, ...props }: {
+  cell: SplitDiffCell; side: "left" | "right"; showLineNumbers: boolean; dualLineNumbers?: boolean;
+  oldLineNo?: number | null; newLineNo?: number | null; language: string; highlight: boolean; isDark: boolean;
+}) {
+  return <DiffLine kind={cell.type} text={cell.text}
+    lineNumbers={!showLineNumbers ? [] : dualLineNumbers ? [oldLineNo, newLineNo] : [cell.lineNo]} {...props} />;
 }
 
 function PatchTextView({ text, fallbackPath }: { text: string; fallbackPath?: string }) {
@@ -2145,59 +2067,11 @@ function PatchTextView({ text, fallbackPath }: { text: string; fallbackPath?: st
   return (
     <div style={{ maxHeight: 520, overflowY: "auto", overflowX: "hidden", background: "var(--bg)", fontFamily: "var(--font-mono)", fontSize: "calc(12px + var(--chat-font-size-offset, 0px))", lineHeight: 1.55, minWidth: 0 }}>
       {lines.slice(0, shown).map((line, i) => {
-        const kind =
-          line.startsWith("@@") ? "hunk" :
-          line.startsWith("+") && !line.startsWith("+++") ? "added" :
-          line.startsWith("-") && !line.startsWith("---") ? "removed" :
-          "context";
-        const bg =
-          kind === "added" ? "color-mix(in srgb, var(--success) 12%, transparent)" :
-          kind === "removed" ? "color-mix(in srgb, var(--danger) 14%, transparent)" :
-          kind === "hunk" ? "var(--bg-panel)" :
-          "transparent";
-        const accentColor =
-          kind === "added" ? "var(--success)" :
-          kind === "removed" ? "var(--danger)" :
-          kind === "hunk" ? "var(--accent)" :
-          undefined;
-        const color = kind === "hunk" ? "var(--accent)" : "var(--text)";
-
-        return (
-          <div
-            key={i}
-            style={{
-              display: "flex",
-              background: bg,
-              ...(kind === "hunk" ? { borderBlock: "1px solid var(--border)" } : {}),
-            }}
-          >
-            <span
-              style={accentColor
-                ? { ...CHAT_DIFF_LINE_NUMBER_STYLE, boxShadow: `inset 3px 0 0 ${accentColor}` }
-                : CHAT_DIFF_LINE_NUMBER_STYLE}
-            >
-              {i + 1}
-            </span>
-            {kind === "added" || kind === "removed" ? (
-              <>
-                <span style={{ minWidth: 16, padding: "0 6px", color: accentColor, userSelect: "none", flexShrink: 0 }}>
-                  {line[0]}
-                </span>
-                <span style={{ flex: 1, minWidth: 0, padding: "0 8px 0 0", whiteSpace: "pre-wrap", overflowWrap: "anywhere", color }}>
-                  {highlight
-                    ? <ChatDiffLineCode text={line.slice(1)} language={language} isDark={isDark} />
-                    : (line.slice(1) || "\u00a0")}
-                </span>
-              </>
-            ) : (
-              <span style={{ flex: 1, minWidth: 0, padding: "0 8px", whiteSpace: "pre-wrap", overflowWrap: "anywhere", color }}>
-                {highlight && kind === "context"
-                  ? <ChatDiffLineCode text={line} language={language} isDark={isDark} />
-                  : (line || "\u00a0")}
-              </span>
-            )}
-          </div>
-        );
+        const kind = line.startsWith("@@") ? "hunk"
+          : line.startsWith("+") && !line.startsWith("+++") ? "added"
+          : line.startsWith("-") && !line.startsWith("---") ? "removed" : "context";
+        return <DiffLine key={i} kind={kind} text={kind === "added" || kind === "removed" ? line.slice(1) : line}
+          lineNumbers={[i + 1]} language={language} highlight={highlight} isDark={isDark} />;
       })}
       {controls}
     </div>
@@ -2359,28 +2233,20 @@ function SubagentNotificationView({ message, cwd, onOpenFile }: {
   const text = getMessageText(message.content);
 
   return (
-    <div data-step-card="" className="is-plain">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        data-step-trigger=""
-        title={label}
-        onClick={() => setExpanded((value) => !value)}
-      >
+    <StepCard expanded={expanded} setExpanded={setExpanded} className="is-plain" plain chevron title={label}
+      header={<>
         <span className="step-icon">
           <SubagentIcon size={12} />
         </span>
         <span className="step-preview" style={{ color: "var(--text-muted)" }}>{label}</span>
-        <svg data-step-chevron="" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <polyline points="2 3.5 5 6.5 8 3.5" />
-        </svg>
-      </button>
+      </>}
+    >
       {expanded && text && (
         <div className="step-body" style={{ padding: "7px 10px 8px 28px", color: "var(--text-muted)", lineHeight: 1.48 }}>
           <SafeMarkdownBody className="markdown-subagent-notification" cwd={cwd} onOpenFile={onOpenFile}>{text}</SafeMarkdownBody>
         </div>
       )}
-    </div>
+    </StepCard>
   );
 }
 
@@ -2410,25 +2276,17 @@ function CustomMessageView({ message, cwd, onOpenFile, isProcess }: { message: C
   };
 
   const card = (
-    <div data-step-card="">
-      <div className="step-head">
-        <button
-          type="button"
-          data-step-trigger=""
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          <span className="step-icon">
-            <Icon size={12}>
-              <path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z" />
-            </Icon>
-          </span>
-          <span className="step-label">{title}</span>
-          <span className="step-preview">{expanded || !text ? "" : previewText(text)}</span>
-          <svg data-step-chevron="" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <polyline points="2 3.5 5 6.5 8 3.5" />
-          </svg>
-        </button>
+    <StepCard expanded={expanded} setExpanded={setExpanded} chevron
+      header={<>
+        <span className="step-icon">
+          <Icon size={12}>
+            <path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z" />
+          </Icon>
+        </span>
+        <span className="step-label">{title}</span>
+        <span className="step-preview">{expanded || !text ? "" : previewText(text)}</span>
+      </>}
+      actions={<>
         {copyValue && (
           <StepActionButton
             data-copied={copied ? "true" : undefined}
@@ -2441,7 +2299,8 @@ function CustomMessageView({ message, cwd, onOpenFile, isProcess }: { message: C
             </Icon>
           </StepActionButton>
         )}
-      </div>
+      </>}
+    >
       {expanded && (
         <div className="step-body" style={{ padding: "6px 10px 8px" }}>
           <ImageThumbs images={thumbs} style={{ marginBottom: text ? 8 : 0 }} />
@@ -2484,7 +2343,7 @@ function CustomMessageView({ message, cwd, onOpenFile, isProcess }: { message: C
           <ImageThumbs images={thumbs} />
         </div>
       )}
-    </div>
+    </StepCard>
   );
 
   return isProcess ? card : <div className="step-flat" style={{ margin: "4px 0 8px" }}>{card}</div>;
@@ -2574,11 +2433,25 @@ function ToolPathPreview({ path, cwd }: { path: string; cwd?: string }) {
   );
 }
 
+type BashFullOutputError = "chat.bashFullTooLarge" | "chat.bashFullUnavailable";
+
+export async function fetchBashFullOutput(url: string, request = fetch): Promise<{ output: string } | { error: BashFullOutputError }> {
+  try {
+    const response = await request(url);
+    if (response.status === 413) return { error: "chat.bashFullTooLarge" };
+    if (response.ok) {
+      const data = await response.json() as { success?: boolean; data?: { output?: string } } | null;
+      if (data?.success && typeof data.data?.output === "string") return { output: data.data.output };
+    }
+  } catch { /* Treat corrupt, missing and unreachable output alike. */ }
+  return { error: "chat.bashFullUnavailable" };
+}
+
 function BashExecutionView({ message, sessionId, expanded, live = false }: { message: BashExecutionMessage; sessionId?: string; expanded?: boolean; live?: boolean }) {
   const { t } = useI18n();
   const [fullOutput, setFullOutput] = useState<string | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
-  const [fullError, setFullError] = useState<"chat.bashFullTooLarge" | "chat.bashFullUnavailable" | null>(null);
+  const [fullError, setFullError] = useState<BashFullOutputError | null>(null);
 
   const isPending = live;
   const failed = !message.cancelled && message.exitCode !== undefined && message.exitCode !== 0;
@@ -2593,15 +2466,9 @@ function BashExecutionView({ message, sessionId, expanded, live = false }: { mes
     setLoadingFull(true);
     setFullError(null);
     try {
-      const res = await fetch(fullOutputUrl);
-      const d = await res.json().catch(() => null) as { success?: boolean; data?: { output?: string } } | null;
-      if (res.ok && d?.success && typeof d.data?.output === "string") {
-        setFullOutput(d.data.output);
-      } else {
-        setFullError(res.status === 413 ? "chat.bashFullTooLarge" : "chat.bashFullUnavailable");
-      }
-    } catch {
-      setFullError("chat.bashFullUnavailable");
+      const loaded = await fetchBashFullOutput(fullOutputUrl);
+      if ("output" in loaded) setFullOutput(loaded.output);
+      else setFullError(loaded.error);
     } finally {
       setLoadingFull(false);
     }
