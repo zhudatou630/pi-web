@@ -128,7 +128,7 @@ function agentTypeDescription(profiles: readonly SubagentProfile[]): string {
 export function subagentDelegationSection(profiles: readonly SubagentProfile[]): string {
   const names = profiles.filter((profile) => profile.enabled).map((profile) => profile.name);
   const rules = [
-    "Agent runs a task in a fresh session that does not see this conversation (unless its profile says `Parent context: chat text`): put the goal, known paths and constraints in the prompt.",
+    "Agent runs a task in a fresh session that does not see this conversation (unless its profile says `Parent context: chat text`): put the goal, known paths, and constraints (such as stage, audience, or intentional trade-offs) in the prompt.",
     "Delegate work that needs many reads, long independent effort, or can run in parallel. Do single lookups (one grep or read) yourself.",
   ];
   if (names.includes("explore")) rules.push("`explore`: broad questions about existing code, such as how a flow works or which files touch a feature.");
