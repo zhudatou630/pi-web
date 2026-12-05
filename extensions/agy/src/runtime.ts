@@ -52,7 +52,6 @@ export function isAuthError(err: unknown): boolean {
   return err instanceof AcpError && (err.code === -32000 || (err.code === -32603 && /^No browser is available/.test(err.message)));
 }
 
-// ---------------------------------------------------------------------------
 
 /** What the runtime needs from the pi side of a session (one extension instance). */
 export interface SessionOwner {
@@ -223,7 +222,6 @@ export class AcpSession {
   }
 }
 
-// ---------------------------------------------------------------------------
 
 export class Runtime {
   readonly home: string;

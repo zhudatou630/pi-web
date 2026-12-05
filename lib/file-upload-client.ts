@@ -39,14 +39,6 @@ export interface UploadResponse {
   error?: string;
 }
 
-/**
- * Uploads files into one directory through the file API.
- * @param targetDirectory The directory the files are written to
- * @param files The files and their destination-relative paths
- * @param strategy What the server does with a name that already exists
- * @param onProgress Upload progress in percent, when the browser reports it
- * @returns The HTTP status and the parsed response body
- */
 export function uploadFiles(
   targetDirectory: string,
   files: UploadFile[],

@@ -1,6 +1,5 @@
 import { normalize, parse, posix, sep, win32 } from "path";
 
-// ============================================================================
 // Path primitives.
 //
 // Two canonical forms coexist deliberately — pick by where the path is going:
@@ -19,7 +18,6 @@ import { normalize, parse, posix, sep, win32 } from "path";
 // Comparison always goes through samePath()/isPathWithinRoots(), never `===`:
 // git emits POSIX-style paths even on Windows, and Windows itself is
 // case-insensitive, so raw string equality silently fails on both counts.
-// ============================================================================
 
 const WINDOWS_ABSOLUTE_RE = /^[a-zA-Z]:[\\/]/;
 

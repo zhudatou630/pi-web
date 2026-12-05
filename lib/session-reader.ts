@@ -159,9 +159,7 @@ export async function listAllSessions(options: { force?: boolean; agentDir?: str
   return trackedPromise;
 }
 
-// ============================================================================
 // Session path caches, stored in globalThis for hot-reload safety.
-// ============================================================================
 declare global {
   var __piSessionListPromise: Promise<SessionInfo[]> | undefined;
   var __piSessionListPromiseGeneration: number | undefined;

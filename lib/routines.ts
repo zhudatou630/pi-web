@@ -112,7 +112,6 @@ export function getRoutinesPath(agentDir = getAgentDir()): string {
   return join(agentDir, "pi-web", "routines.json");
 }
 
-// ---------- validation ----------
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -227,7 +226,6 @@ export function parseRoutineMemory(value: unknown): string {
   return memory;
 }
 
-// ---------- scheduling (pure) ----------
 
 export function nextRunAt(routine: Pick<Routine, "enabled" | "schedule">, now: Date): Date | null {
   if (!routine.enabled) return null;
@@ -284,7 +282,6 @@ function pushRun(routine: Routine, run: RoutineRun): void {
   }
 }
 
-// ---------- store ----------
 
 function loadFile(path: string): RoutinesFile {
   let text: string;

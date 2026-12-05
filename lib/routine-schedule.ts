@@ -75,7 +75,6 @@ export const sortedTimes = (times: readonly ClockTime[]): ClockTime[] =>
   sortedNumbers(times.map((time) => time.hour * 60 + time.minute)).map((value) => ({ hour: Math.floor(value / 60), minute: value % 60 }));
 export const normalizeExpr = (expr: string) => expr.trim().replace(/\s+/g, " ");
 
-// ---------- form <-> cron ----------
 
 type FormShape = Pick<ScheduleDraft, "preset" | "unit" | "every"> & Partial<Pick<ScheduleDraft, "times" | "minute" | "weekdays" | "monthDays">>;
 
@@ -235,7 +234,6 @@ export function scheduleFromDraft(draft: ScheduleDraft, timeZone?: string, now =
   }
 }
 
-// ---------- occurrences ----------
 
 const zonedFormatters = new Map<string, Intl.DateTimeFormat>();
 

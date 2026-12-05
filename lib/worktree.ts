@@ -8,7 +8,6 @@ import { samePath, toNativePath } from "./paths";
 
 const execFileAsync = promisify(execFile);
 
-// ============================================================================
 // Project resolution: cwd → { projectRoot, branch }
 //
 // A worktree's `git rev-parse --git-common-dir` points at the *main* repo's
@@ -16,7 +15,6 @@ const execFileAsync = promisify(execFile);
 // (a bare clone is its own root). Non-git directories resolve to themselves.
 // Results are cached on globalThis (hot-reload safe) with a short TTL;
 // add/remove worktree invalidates eagerly.
-// ============================================================================
 
 export interface ProjectInfo {
   projectRoot: string;
@@ -192,13 +190,11 @@ async function resolveUncachedProject(cwd: string, cache: ReturnType<typeof getP
   return info;
 }
 
-// ============================================================================
 // Worktree operations
 //
 // These take any directory inside the repo (a worktree, the main checkout, or
 // a subdirectory) and resolve the main repo root themselves via the git
 // common dir, so callers can pass session cwds directly.
-// ============================================================================
 
 /** Main repo root (parent of the shared .git dir, or a bare clone), or throws for non-git dirs */
 async function getRepoRoot(cwd: string): Promise<string> {

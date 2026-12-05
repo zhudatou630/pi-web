@@ -292,7 +292,6 @@ export async function startManualRoutineRun(id: string, store = new RoutineStore
   return run;
 }
 
-// ---------- scheduler ----------
 
 const SCHEDULER_KEY = Symbol.for("@calmabacus/pi-web/routine-scheduler/v1");
 

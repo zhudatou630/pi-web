@@ -93,9 +93,7 @@ import {
   validateSessionToolSelection,
 } from "./session-tool-selection";
 
-// ============================================================================
 // Types
-// ============================================================================
 
 export interface AgentEvent {
   type: string;
@@ -173,7 +171,6 @@ const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
  * `0` disables idle shutdown, and positive values up to Node's timer limit
  * (2147483647 ms) are used as-is. Invalid or out-of-range values fall back to
  * the default with a console warning.
- * @param rawValue Value to parse; defaults to the environment variable.
  */
 export function resolveSessionIdleTimeoutMs(
   rawValue: string | undefined = process.env.PI_WEB_IDLE_TIMEOUT_MS,
@@ -337,10 +334,8 @@ export function withConfiguredBuiltInTools(
   return activeToolNames.filter((name) => !codingToolNames.has(name) || allowed.has(name));
 }
 
-// ============================================================================
 // AgentSessionWrapper
 // Wraps AgentSession with the same interface the rest of the app expects
-// ============================================================================
 
 type CompactionQueuedPrompt = {
   command: Record<string, unknown>;
@@ -2311,9 +2306,7 @@ export class AgentSessionWrapper {
   }
 }
 
-// ============================================================================
 // Session registry
-// ============================================================================
 
 type SessionStartLock = Promise<{ session: AgentSessionWrapper; realSessionId: string }> & {
   registered?: Promise<void>;

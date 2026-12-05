@@ -698,9 +698,7 @@ export function resetSessionScanIndexForTests(): void {
 	globalThis.__piSessionMembershipCheck = undefined;
 }
 
-// ============================================================================
 // Filename membership: sessions another process creates or deletes.
-// ============================================================================
 
 declare global {
 	/** The session files the last scan listed (or the last change a check reported). */
