@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createJiti } from "jiti";
+import { jiti } from "../lib/__fixtures__/test-helpers.mjs";
 
-const jiti = createJiti(import.meta.url);
-const { shouldUseVisualViewportHeight } = await jiti.import("./useViewportHeight.ts");
+const { shouldUseVisualViewportHeight } = await jiti.import("@/hooks/useViewportHeight.ts");
 
 test("uses the visual viewport for a focused editor when the keyboard shrinks it", () => {
   assert.equal(shouldUseVisualViewportHeight({

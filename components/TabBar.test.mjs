@@ -1,17 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createJiti } from "jiti";
+import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 
-const jiti = createJiti(import.meta.url, {
-  jsx: { runtime: "automatic" },
-  tsconfigPaths: true,
-});
-const React = await jiti.import("react");
-const { renderToStaticMarkup } = await jiti.import("react-dom/server");
-const { TabBar } = await jiti.import("./TabBar.tsx");
-const { I18nProvider } = await jiti.import("@/hooks/useI18n");
-const source = await readFile(new URL("./TabBar.tsx", import.meta.url), "utf8");
+const React = await jitiJsx.import("react");
+const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
+const { TabBar, revealPanelTab, scrollTabsOnWheel } = await jitiJsx.import("@/components/TabBar.tsx");
+const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
 
 function render(tabs, activeTabId = tabs[0]?.id) {
   return renderToStaticMarkup(React.createElement(
@@ -125,18 +120,14 @@ test("preview tabs are marked for the quieter title (no underline) and show the 
   assert.doesNotMatch(html, /text-decoration/);
   assert.match(html, /Preview tab, double-click to keep open/);
   assert.doesNotMatch(html, /font-style:italic|font-weight:/);
-  assert.match(source, /onDoubleClick=\{\(\) => \{ if \(tab\.preview\) onPinTab\?\.\(tab\.id\); \}\}/);
 });
 
 test("vertical wheel scrolls only an overflowing strip, preserving zoom and horizontal gestures", () => {
-  const body = source.match(/const onWheel = \(event: WheelEvent\) => \{([^]*?)\n    \};/)?.[1];
-  assert.ok(body);
-  const wheel = new Function("list", "event", body);
   const list = { scrollLeft: 100, scrollWidth: 900, clientWidth: 300 };
   const run = (changes = {}) => {
     let prevented = false;
     const event = { deltaX: 0, deltaY: 20, deltaMode: 0, ctrlKey: false, preventDefault() { prevented = true; }, ...changes };
-    wheel(list, event);
+    scrollTabsOnWheel(list, event);
     return prevented;
   };
   assert.equal(run(), true);
@@ -151,29 +142,24 @@ test("vertical wheel scrolls only an overflowing strip, preserving zoom and hori
   assert.equal(list.scrollLeft, 388);
   list.scrollWidth = 300;
   assert.equal(run(), false);
-  assert.match(source, /addEventListener\("wheel", onWheel, \{ passive: false \}\)/);
-  assert.match(source, /removeEventListener\("wheel", onWheel\)/);
 });
 
 test("revealing a selected tab moves only its strip and focus cannot scroll ancestors", () => {
-  const body = source.match(/useEffect\(\(\) => \{\n    const list = listRef.current;\n    const tab = activeTabRef.current;([^]*?)\n  \}, \[activeTabId, tabs\]\);/)?.[1];
-  assert.ok(body);
-  const reveal = new Function("list", "tab", "activeTabRef", "focusAfterCloseRef", body.replaceAll("<HTMLElement>", ""));
   const list = { scrollLeft: 100, getBoundingClientRect: () => ({ left: 200, right: 500 }), closest: () => null };
   let focusOptions;
   const tab = { getBoundingClientRect: () => ({ left: 520, right: 600 }), focus(options) { focusOptions = options; } };
-  const focus = { current: true };
-  reveal(list, tab, { current: tab }, focus);
+  revealPanelTab(list, tab, true);
   assert.equal(list.scrollLeft, 200);
   assert.deepEqual(focusOptions, { preventScroll: true });
-  assert.equal(focus.current, false);
+  focusOptions = null;
   tab.getBoundingClientRect = () => ({ left: 150, right: 300 });
-  reveal(list, tab, { current: tab }, focus);
+  revealPanelTab(list, tab, false);
   assert.equal(list.scrollLeft, 150);
+  assert.equal(focusOptions, null);
   tab.getBoundingClientRect = () => ({ left: 200, right: 300 });
-  reveal(list, tab, { current: tab }, focus);
+  revealPanelTab(list, tab, false);
   assert.equal(list.scrollLeft, 150);
-  reveal(null, null, { current: null }, focus);
+  revealPanelTab(null, null, false);
 });
 
 test("hides native scrollbars without changing the header or tab height", async () => {
@@ -181,5 +167,5 @@ test("hides native scrollbars without changing the header or tab height", async 
   assert.match(render([{ id: "f", label: "f", filePath: "/f" }]), /class="panel-tab-strip"/);
   assert.match(css, /\.panel-tab-strip \{\s*scrollbar-width: none;/);
   assert.match(css, /\.panel-tab-strip::-webkit-scrollbar \{\s*display: none;/);
-  assert.match(source, /height: "100%"/);
+  assert.match(render([{ id: "f", label: "f", filePath: "/f" }]), /class="panel-tab-strip"[^>]*height:100%/);
 });

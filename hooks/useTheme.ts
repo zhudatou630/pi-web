@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback } from "react";
+import { createExternalStore, readStorage, writeStorage } from "@/lib/client-storage";
 
 export type ThemePreference = "light" | "dark" | "auto";
 export type ResolvedTheme = "light" | "dark";
@@ -16,37 +17,21 @@ const STORAGE_KEY = "pi-theme";
 const PREFERENCE_CYCLE: ThemePreference[] = ["light", "dark", "auto"];
 const SERVER_SNAPSHOT: ThemeState = { preference: "auto", theme: "light" };
 
-const listeners = new Set<() => void>();
 let state: ThemeState | null = null;
 let systemListening = false;
-
-function emit(): void {
-  listeners.forEach((cb) => cb());
-}
+const store = createExternalStore(ensureState, SERVER_SNAPSHOT, () => {
+  ensureState();
+  ensureSystemListener();
+  syncAutoThemeFromSystem();
+});
 
 function getSystemTheme(): ResolvedTheme {
   if (typeof window === "undefined") return "light";
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
-function readStored(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null; // private mode, quota, etc.
-  }
-}
-
-function writeStored(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // ignore storage errors (private mode, quota, etc.)
-  }
-}
-
 function readStoredPreference(): ThemePreference {
-  const value = readStored(STORAGE_KEY);
+  const value = readStorage(STORAGE_KEY);
   return value === "light" || value === "dark" ? value : "auto";
 }
 
@@ -93,9 +78,9 @@ function ensureState(): ThemeState {
 
 function setThemeState(next: ThemeState, persist: boolean): void {
   applyDomTheme(next.theme);
-  if (persist) writeStored(STORAGE_KEY, next.preference);
+  if (persist) writeStorage(STORAGE_KEY, next.preference);
   state = next;
-  emit();
+  store.emit();
 }
 
 function syncAutoThemeFromSystem(): void {
@@ -119,31 +104,13 @@ function ensureSystemListener(): void {
   systemListening = true;
 }
 
-function subscribe(cb: () => void): () => void {
-  listeners.add(cb);
-  ensureState();
-  ensureSystemListener();
-  syncAutoThemeFromSystem();
-  return () => {
-    listeners.delete(cb);
-  };
-}
-
-function getSnapshot(): ThemeState {
-  return ensureState();
-}
-
-function getServerSnapshot(): ThemeState {
-  return SERVER_SNAPSHOT;
-}
-
 function nextPreference(preference: ThemePreference): ThemePreference {
   const index = PREFERENCE_CYCLE.indexOf(preference);
   return PREFERENCE_CYCLE[(index + 1) % PREFERENCE_CYCLE.length];
 }
 
 export function useTheme() {
-  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const snapshot = store.useSnapshot();
 
   const setThemePreference = useCallback((nextPreference: ThemePreference, origin?: ToggleOrigin) => {
     const current = ensureState();

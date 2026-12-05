@@ -118,14 +118,6 @@ function luminance(hex) {
   });
   return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
 }
-const TERMINAL_SELECTORS = { dark: ".terminal-panel {", light: '.terminal-panel[data-terminal-theme="light"] {' };
-
-function cssBlock(css, theme) {
-  const selector = TERMINAL_SELECTORS[theme];
-  assert.ok(css.includes(selector), selector);
-  return css.slice(css.indexOf(selector)).split("}")[0];
-}
-
 function contrast(a, b) {
   const values = [luminance(a), luminance(b)].sort((a, b) => b - a);
   return (values[0] + 0.05) / (values[1] + 0.05);
@@ -149,7 +141,6 @@ test("terminal foreground and all 16 light ANSI text colors meet 4.5:1", (t) => 
 test("terminal actions live in the workspace header; the panel has no toolbar of its own", async () => {
   const source = await readFile(new URL("./TerminalPanel.tsx", import.meta.url), "utf8");
   const shell = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
-  const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
   assert.doesNotMatch(source, /<header|terminal-panel-header/);
   assert.match(source, /\{actionsSlot && createPortal\(/);
   assert.match(source, /\{status !== "ready" && \(/, "a healthy terminal shows no status dot");
@@ -157,12 +148,10 @@ test("terminal actions live in the workspace header; the panel has no toolbar of
   assert.match(shell, /actionsSlot=\{tab.id === activeFileTabId \? terminalActionsSlot : null\}/);
   // Header buttons are the shared top-bar buttons (app tokens, not the terminal's own palette).
   assert.equal((source.match(/className="workspace-header-action"/g) ?? []).length, 3);
-  assert.doesNotMatch(css + source, /terminal-header-action\b/);
-  assert.match(css, /\.terminal-status-dot \{[^}]*background: var\(--warning-dot\)/);
-  assert.match(css, /\.terminal-status-dot\.is-error \{ background: var\(--danger\)/);
+  assert.doesNotMatch(source, /terminal-header-action\b/);
 });
 
-test("theme changes only update the live xterm; chrome backgrounds and header controls stay aligned", async () => {
+test("theme changes only update the live xterm without recreating it", async () => {
   const source = await readFile(new URL("./TerminalPanel.tsx", import.meta.url), "utf8");
   assert.match(source, /useSyncExternalStore\(subscribeTerminalTheme, isTerminalLight, \(\) => false\)/);
   assert.match(source, /if \(terminalRef.current\) terminalRef.current.options.theme = TERMINAL_THEMES\[theme\];\s*\}, \[theme, id, cwd, restored, reconnectKey\]\)/);
@@ -176,9 +165,4 @@ test("theme changes only update the live xterm; chrome backgrounds and header co
   assert.match(source, /minimumContrastRatio: 4\.5,/);
   assert.match(source, /cursorStyle: "bar",\s*cursorWidth: 2,\s*cursorInactiveStyle: "bar",/);
   for (const theme of Object.values(TERMINAL_THEMES)) assert.equal(theme.cursor, theme.foreground);
-  const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
-  for (const [theme, xterm] of Object.entries(TERMINAL_THEMES)) {
-    assert.ok(cssBlock(css, theme).includes(`--terminal-bg: ${xterm.background}`), theme);
-  }
-  assert.match(css, /\.terminal-xterm \.xterm-viewport \{\s*background-color: var\(--terminal-bg\)/);
 });

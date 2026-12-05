@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { Script } from "node:vm";
-import { createJiti } from "jiti";
+import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import ts from "typescript";
 import { readFile } from "node:fs/promises";
 import React from "react";
@@ -10,14 +10,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 // === ChatInput.test.mjs ===
 {
-const jiti = createJiti(import.meta.url, {
-  jsx: { runtime: "automatic" },
-  tsconfigPaths: true,
-});
-const React = await jiti.import("react");
-const { renderToStaticMarkup } = await jiti.import("react-dom/server");
-const { ChatInput, scrollTextareaCaretIntoView, ModelErrorBanner, ModelScopeWarningBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming, compressImageFile, filterSlashCommands, getSlashArgumentTarget, isCurrentSlashArgumentSnapshot, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages, isExactSlashCommand, modelSupportsImageInput, prependImageMentions, readPromptImageFile, replaceLinksWithMarkdown, shouldCompressImageFile } = await jiti.import("./ChatInput.tsx");
-const { ModelSelector } = await jiti.import("./ModelSelector.tsx");
+const React = await jitiJsx.import("react");
+const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
+const { ChatInput, scrollTextareaCaretIntoView, ModelErrorBanner, ModelScopeWarningBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming, compressImageFile, filterSlashCommands, getSlashArgumentTarget, isCurrentSlashArgumentSnapshot, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages, isExactSlashCommand, modelSupportsImageInput, prependImageMentions, readPromptImageFile, replaceLinksWithMarkdown, shouldCompressImageFile } = await jitiJsx.import("@/components/ChatInput.tsx");
+const { ModelSelector } = await jitiJsx.import("@/components/ModelSelector.tsx");
 
 test("extension UI hides all composer menus and leaves their keys to the composer until it closes", () => {
   const text = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
@@ -75,8 +71,8 @@ test("the live model selector reapplies the current model without changing form 
   const chat = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
   assert.match(chat, /onReselect=\{onModelChange\}/);
 });
-const { clearDraft, getDraft, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } = await jiti.import("@/lib/draft-store.ts");
-const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+const { clearDraft, getDraft, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } = await jitiJsx.import("@/lib/draft-store.ts");
+const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
 
 test("slash names win over description hits and skills rank by their bare names", () => {
   const commands = [
@@ -1390,11 +1386,7 @@ test("the dock ends in the ring, a near-full line above", () => {
 
 // === ChatInput.dormancy.test.mjs ===
 {
-const jiti = createJiti(import.meta.url, {
-  jsx: { runtime: "automatic" },
-  tsconfigPaths: true,
-});
-const { buildSlashCommandLayout, filterSlashCommands } = await jiti.import("./ChatInput.tsx");
+const { buildSlashCommandLayout, filterSlashCommands } = await jitiJsx.import("@/components/ChatInput.tsx");
 
 test("uses the rendered slash command order for selection indices", () => {
   const dormant = {
@@ -1498,7 +1490,7 @@ test("editor calls before textarea mounting retain the last text and exact paste
 
 // === ChatInput.focus.test.mjs ===
 {
-const { getDraft, setDraft, holdIssuedCommand, clearDraft } = await createJiti(import.meta.url).import("../lib/draft-store.ts");
+const { getDraft, setDraft, holdIssuedCommand, clearDraft } = await jiti.import("@/lib/draft-store.ts");
 const file = ts.createSourceFile("input.tsx", readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let command, effect;
 function visit(node) {
@@ -1572,10 +1564,9 @@ for (const scenario of ["pointer", "tab", "focus moved", "modal", "unmounted", "
 
 // === ChatInput.readonly.test.mjs ===
 {
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true, jsx: { runtime: "automatic" } });
-const { ChatInput } = await jiti.import("./ChatInput.tsx");
-const { BranchTreeList } = await jiti.import("./BranchNavigator.tsx");
-const { I18nProvider } = await jiti.import("../hooks/useI18n.tsx");
+const { ChatInput } = await jitiJsx.import("@/components/ChatInput.tsx");
+const { BranchTreeList } = await jitiJsx.import("@/components/BranchNavigator.tsx");
+const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n.tsx");
 const noop = () => {};
 function render(component, props) {
   return renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(component, props)));

@@ -1,5 +1,7 @@
 "use client";
 
+import { readStorage, writeStorage } from "@/lib/client-storage";
+
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, Fragment } from "react";
 import { isImeComposing } from "@/lib/ime";
 import { watchCloseRequest } from "@/lib/close-watcher";
@@ -149,7 +151,7 @@ import { isAutoSessionTitleEnabled } from "@/lib/auto-session-title-preference";
 import { getLastSettingsSection, type SettingsSection } from "@/lib/settings-navigation";
 import { prefetchSettings as prefetchSettingsData } from "@/lib/settings-cache";
 import { formatTokensK } from "@/lib/token-display";
-import { iconStroke } from "./iconStroke";
+import { Icon } from "./Icons";
 import { isModalDialogOpen } from "./ModalDialog";
 import { BrowserPanel, BROWSER_TAB_ID, type BrowserState } from "./BrowserPanel";
 import { parsePreviewTarget, PREVIEW_OPEN_EVENT } from "@/lib/preview-target";
@@ -255,19 +257,11 @@ export function AppShell() {
   const { soundEnabled, onSoundToggle, playDoneSound, unlockAudio, holdAudio, soundEnabledRef } = useAudio();
   const [quoteSelectionEnabled, setQuoteSelectionEnabled] = useState(true);
   useEffect(() => {
-    try {
-      setQuoteSelectionEnabled(localStorage.getItem("pi-quote-selection-enabled") !== "false");
-    } catch {
-      // Browser storage is best-effort.
-    }
+    setQuoteSelectionEnabled(readStorage("pi-quote-selection-enabled") !== "false");
   }, []);
   const handleQuoteSelectionChange = useCallback((enabled: boolean) => {
     setQuoteSelectionEnabled(enabled);
-    try {
-      localStorage.setItem("pi-quote-selection-enabled", String(enabled));
-    } catch {
-      // Keep the current page usable when storage is unavailable.
-    }
+    writeStorage("pi-quote-selection-enabled", String(enabled));
   }, []);
   const notifiedAttentionRequestIdsRef = useRef(new Set<string>());
   const handleBackgroundTaskDone = useCallback((completedSessionIds: string[], since: number) => {
@@ -1132,13 +1126,8 @@ export function AppShell() {
   const [filesViewMounted, setFilesViewMounted] = useState(false);
   // Docked list beside an open file (Cursor / VS Code Agents): null = follow the panel width.
   const [panelDockPref, setPanelDockPref] = useState<boolean | null>(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      const stored = window.localStorage.getItem(PANEL_DOCK_KEY);
-      return stored === null ? null : stored === "true";
-    } catch {
-      return null;
-    }
+    const stored = readStorage(PANEL_DOCK_KEY);
+    return stored === null ? null : stored === "true";
   });
   const [changesScope, setChangesScope] = useState<ChangesScope>("uncommitted");
   const filesExplorerRef = useRef<FileExplorerHandle>(null);
@@ -3100,7 +3089,7 @@ export function AppShell() {
   const togglePanelDock = useCallback(() => {
     const next = !panelDockOpen;
     setPanelDockPref(next);
-    try { window.localStorage.setItem(PANEL_DOCK_KEY, String(next)); } catch { /* private mode */ }
+    writeStorage(PANEL_DOCK_KEY, String(next));
   }, [panelDockOpen]);
   // Whenever the column appears (its toggle, or opening a file from the full-size views with it on)
   // a narrow panel widens by the column instead of squeezing the viewer; when it goes (toggle, back
@@ -3140,9 +3129,9 @@ export function AppShell() {
         aria-label={translate("panel.hideDock", { name: panelDockLabel })}
       >
         {/* » : the column folds away to the right edge. */}
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <Icon size={12}>
           <path d="m6 17 5-5-5-5M13 17l5-5-5-5" />
-        </svg>
+        </Icon>
       </button>
   );
 
@@ -3178,9 +3167,9 @@ export function AppShell() {
       >
         {/* One glyph everywhere, phones included, never swapped (docs/ui.md, Tabs and top bars): the
             left panel, mirrored by the file panel toggle. */}
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <Icon size={16}>
           <rect x="2.5" y="5" width="19" height="14" rx="2.5" /><line x1="9" y1="5" x2="9" y2="19" />
-        </svg>
+        </Icon>
         {menuNeedsYou && <span className="mobile-menu-dot" aria-hidden="true" />}
       </button>
   );
@@ -3320,9 +3309,9 @@ export function AppShell() {
             aria-label={translate("agentSwitcher.backToMain")}
             className="workspace-header-action"
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={16}>
               <path d="M19 12H5" /><path d="m12 19-7-7 7-7" />
-            </svg>
+            </Icon>
           </button>
         )}
         {/* Beside the way back: switching and returning happen in one corner (docs/ui.md, Tabs and top bars). */}
@@ -3352,12 +3341,12 @@ export function AppShell() {
             data-mobile-toolbar-action="branches"
             disabled={!branchData?.onLeafChange}
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={16}>
               <line x1="6" y1="3" x2="6" y2="15" />
               <circle cx="18" cy="6" r="3" />
               <circle cx="6" cy="18" r="3" />
               <path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
+            </Icon>
           </button>
         ) : (
           <BranchNavigator
@@ -3384,9 +3373,9 @@ export function AppShell() {
             className="workspace-header-action"
             data-mobile-toolbar-action="outline"
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={16}>
               <path d="M9 4v16M15 4v16M4 9h16M4 15h16" />
-            </svg>
+            </Icon>
           </button>
         )}
         {/* Without a session only phones keep ⋯, for the panel shortcuts. */}
@@ -3408,26 +3397,7 @@ export function AppShell() {
           onToggleCacheKeepalive={() => { void handleToggleCacheKeepalive(); }}
           exporting={historyExporting}
           error={historyExportError}
-          labels={{
-            tools: translate("tools.title"),
-            system: translate("system.prompt"),
-            full: translate("history.full"),
-            menu: translate("session.moreActions"),
-            changes: translate("panel.changes"),
-            files: translate("panel.files"),
-            notes: translate("panel.notes"),
-            terminal: translate("panel.terminal"),
-            browser: translate("panel.browser"),
-            exportMarkdown: translate(historyShareReady ? "history.exportMarkdownShare" : "history.exportMarkdown"),
-            exportMarkdownTitle: translate("history.exportMarkdownTitle"),
-            fork: translate("session.fork"),
-            pin: translate("sidebar.pinSession"),
-            unpin: translate("sidebar.unpinSession"),
-            forkTitle: translate("session.forkTitle"),
-            cacheKeepalive: translate("session.cacheKeepalive"),
-            cacheKeepaliveTitle: translate("session.cacheKeepaliveTitle"),
-            cacheKeepaliveNext: (time) => translate("session.cacheKeepaliveNext", { time }),
-          }}
+          shareReady={historyShareReady}
           onMenuOpenChange={handleHistoryMenuOpenChange}
           onOpenPanel={filesCwd ? (target) => {
             if (target === "terminal") handleOpenTerminal(filesCwd);
@@ -3510,9 +3480,9 @@ export function AppShell() {
         data-mobile-toolbar-file={mobile ? "true" : undefined}
       >
         {/* The sidebar toggle's glyph mirrored; the glyph never changes. */}
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <Icon size={16}>
           <rect x="2.5" y="5" width="19" height="14" rx="2.5" /><line x1="15" y1="5" x2="15" y2="19" />
-        </svg>
+        </Icon>
       </button>
     );
   };
@@ -3535,6 +3505,48 @@ export function AppShell() {
       {renderChatToolbarActions(false, { sessionTools: showChat, interactive: !options?.inert, session: options?.session })}
     </div>
   );
+
+  const chatTabBarProps = {
+    runningSessionIds, sessionMarkers, onCloseTab: handleCloseChatTab, onPinTab: promotePreviewSession,
+    getSessionPinned, onToggleSessionPin: toggleSessionPin,
+  };
+  const desktopTabBarProps = {
+    ...chatTabBarProps, onCloseTabs: handleCloseChatTabs, onRevealInSidebar: handleRevealInSidebar,
+    onMoveTab: handleMoveChatTab, onTabDragChange: handleTabDragChange, unifiedHeader: true,
+  };
+  const renderSplitHeader = (pane: "primary" | "secondary") => {
+    const primary = pane === "primary";
+    const tab = primary ? primaryTab : secondaryTab;
+    const focusPane = (event: React.PointerEvent) => { if (isPrimaryPointerPress(event)) handleFocusPane(pane); };
+    return (
+      <div
+        ref={primary ? splitHeaderRef : undefined}
+        data-header-segment={pane}
+        style={{ display: "flex", alignItems: "stretch", minWidth: 0, height: "100%",
+          ...(primary ? { width: `${chatSplitRatio * 100}%`, flexShrink: 0 } : { flex: 1, borderLeft: "1px solid var(--border)" }) }}
+      >
+        {primary && sidebarToggleInHeader && sidebarToggleButton}
+        <div onPointerDownCapture={focusPane} style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden", display: "flex", alignItems: "stretch" }}>
+          <ChatTabBar
+            {...desktopTabBarProps}
+            tabs={primary ? primaryTabs : secondaryTabs}
+            activeTabId={(primary ? activeChatTabId : splitChatTabId) ?? ""}
+            splitTabId={primary ? splitChatTabId : undefined}
+            activePane={activeChatPane === pane ? "primary" : "secondary"}
+            onSelectTab={primary ? handleSelectPrimaryTab : handleSelectSecondaryTab}
+            onNewTab={() => handleNewChatTab(pane)}
+            onMergePanes={handleMergePanes}
+            pane={pane}
+            canMoveToOtherPane
+          />
+        </div>
+        <div onPointerDownCapture={focusPane}>
+          {renderDesktopHeaderActions({ inert: activeChatPane !== pane, session: tab?.kind === "session" ? tab.session : null })}
+        </div>
+        {!primary && renderMainFileToggle(false)}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -3639,9 +3651,9 @@ export function AppShell() {
                 title={translate("routines.backToChat")}
                 aria-label={translate("routines.backToChat")}
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <Icon size={16}>
                   <path d="M19 12H5" /><path d="m12 19-7-7 7-7" />
-                </svg>
+                </Icon>
               </button>
               {/* RoutinesView portals its breadcrumb here, where the chat tabs would be. */}
               <div ref={setRoutinesHeaderSlot} className="routines-header-slot" />
@@ -3672,85 +3684,8 @@ export function AppShell() {
           )}
           {!isMobile && (isSplitActive ? (
             <>
-              {/* Split: one header row carries both groups' strips, cut at the split line.
-                  Each group keeps its tool icons; the unfocused copy is inert. Spend lives in the composer. */}
-              <div
-                ref={splitHeaderRef}
-                data-header-segment="primary"
-                style={{ display: "flex", alignItems: "stretch", width: `${chatSplitRatio * 100}%`, flexShrink: 0, minWidth: 0, height: "100%" }}
-              >
-                {sidebarToggleInHeader && sidebarToggleButton}
-                <div
-                  onPointerDownCapture={(event) => { if (isPrimaryPointerPress(event)) handleFocusPane("primary"); }}
-                  style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden", display: "flex", alignItems: "stretch" }}
-                >
-                  <ChatTabBar
-                    tabs={primaryTabs}
-                    activeTabId={activeChatTabId ?? ""}
-                    splitTabId={splitChatTabId}
-                    activePane={activeChatPane === "primary" ? "primary" : "secondary"}
-                    runningSessionIds={runningSessionIds}
-                    sessionMarkers={sessionMarkers}
-                    onSelectTab={handleSelectPrimaryTab}
-                    onCloseTab={handleCloseChatTab}
-                    onCloseTabs={handleCloseChatTabs}
-                    onPinTab={promotePreviewSession}
-                    getSessionPinned={getSessionPinned}
-                    onToggleSessionPin={toggleSessionPin}
-                    onRevealInSidebar={handleRevealInSidebar}
-                    onNewTab={() => handleNewChatTab("primary")}
-                    onMoveTab={handleMoveChatTab}
-                    onTabDragChange={handleTabDragChange}
-                    onMergePanes={handleMergePanes}
-                    canMoveToOtherPane
-                    unifiedHeader={true}
-                  />
-                </div>
-                <div onPointerDownCapture={(event) => { if (isPrimaryPointerPress(event)) handleFocusPane("primary"); }}>
-                  {renderDesktopHeaderActions({
-                    inert: activeChatPane !== "primary",
-                    session: primaryTab?.kind === "session" ? primaryTab.session : null,
-                  })}
-                </div>
-              </div>
-              <div
-                data-header-segment="secondary"
-                style={{ display: "flex", alignItems: "stretch", flex: 1, minWidth: 0, height: "100%", borderLeft: "1px solid var(--border)" }}
-              >
-                <div
-                  onPointerDownCapture={(event) => { if (isPrimaryPointerPress(event)) handleFocusPane("secondary"); }}
-                  style={{ flex: 1, minWidth: 0, height: "100%", overflow: "hidden", display: "flex", alignItems: "stretch" }}
-                >
-                  <ChatTabBar
-                    tabs={secondaryTabs}
-                    activeTabId={splitChatTabId ?? ""}
-                    activePane={activeChatPane === "secondary" ? "primary" : "secondary"}
-                    runningSessionIds={runningSessionIds}
-                    sessionMarkers={sessionMarkers}
-                    onSelectTab={handleSelectSecondaryTab}
-                    onCloseTab={handleCloseChatTab}
-                    onCloseTabs={handleCloseChatTabs}
-                    onPinTab={promotePreviewSession}
-                    getSessionPinned={getSessionPinned}
-                    onToggleSessionPin={toggleSessionPin}
-                    onRevealInSidebar={handleRevealInSidebar}
-                    onNewTab={() => handleNewChatTab("secondary")}
-                    onMoveTab={handleMoveChatTab}
-                    onTabDragChange={handleTabDragChange}
-                    onMergePanes={handleMergePanes}
-                    pane="secondary"
-                    canMoveToOtherPane
-                    unifiedHeader={true}
-                  />
-                </div>
-                <div onPointerDownCapture={(event) => { if (isPrimaryPointerPress(event)) handleFocusPane("secondary"); }}>
-                  {renderDesktopHeaderActions({
-                    inert: activeChatPane !== "secondary",
-                    session: secondaryTab?.kind === "session" ? secondaryTab.session : null,
-                  })}
-                </div>
-                {renderMainFileToggle(false)}
-              </div>
+              {renderSplitHeader("primary")}
+              {renderSplitHeader("secondary")}
             </>
           ) : (
             <>
@@ -3758,25 +3693,15 @@ export function AppShell() {
               {!isSplitActive && showChat && chatTabs.length > 0 && (
                 <div style={{ flex: "0 1 auto", minWidth: 0, height: "100%", overflow: "hidden", display: "flex", alignItems: "stretch" }}>
                   <ChatTabBar
+                    {...desktopTabBarProps}
                     tabs={titledChatTabs}
                     activeTabId={activeChatTabId ?? ""}
                     activePane="primary"
-                    runningSessionIds={runningSessionIds}
-                    sessionMarkers={sessionMarkers}
                     onSelectTab={handleSelectChatTab}
-                    onCloseTab={handleCloseChatTab}
-                    onCloseTabs={handleCloseChatTabs}
-                    onPinTab={promotePreviewSession}
-                    getSessionPinned={getSessionPinned}
-                    onToggleSessionPin={toggleSessionPin}
-                    onRevealInSidebar={handleRevealInSidebar}
                     onNewTab={handleNewChatTab}
-                    onMoveTab={handleMoveChatTab}
-                    onTabDragChange={handleTabDragChange}
                     canMoveToOtherPane={canSplitChat && chatTabs.length > 1}
                     // No header button for Split right: the tab menu has it, a lone tab included.
                     onSplitNew={canSplitChat && chatTabs.length === 1 ? handleSplitRight : undefined}
-                    unifiedHeader={true}
                   />
                 </div>
               )}
@@ -3870,7 +3795,7 @@ export function AppShell() {
                           onClick={() => handleCopySessionField(field, value)}
                           style={{ color: copied ? "var(--accent)" : undefined }}
                         >
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(13)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <Icon size={13}>
                             {copied ? (
                               <polyline points="20 6 9 17 4 12" />
                             ) : icon === "file" ? (
@@ -3883,7 +3808,7 @@ export function AppShell() {
                                 <CopyGlyph />
                               </>
                             )}
-                          </svg>
+                          </Icon>
                         </button>
                       );
                     };
@@ -4151,16 +4076,11 @@ export function AppShell() {
             } as React.CSSProperties}
           >
             <ChatTabBar
+              {...chatTabBarProps}
               tabs={titledChatTabs}
               activeTabId={activeChatTabId ?? ""}
               activePane="primary"
-              runningSessionIds={runningSessionIds}
-              sessionMarkers={sessionMarkers}
               onSelectTab={handleSelectChatTab}
-              onCloseTab={handleCloseChatTab}
-              onPinTab={promotePreviewSession}
-              getSessionPinned={getSessionPinned}
-              onToggleSessionPin={toggleSessionPin}
               onForkSession={handleTabFork}
               forking={sessionForking}
               onToggleSessionRead={handleTabToggleRead}
@@ -4392,9 +4312,9 @@ export function AppShell() {
               title={translate("files.hidePanel")}
               aria-label={translate("files.hidePanel")}
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <Icon size={13}>
                 <path d="m15 18-6-6 6-6" />
-              </svg>
+              </Icon>
             </button>
           )}
           {/* The fixed views scroll with the content tabs as one strip, or the tabs got only a sliver beside them. */}
@@ -4459,11 +4379,11 @@ export function AppShell() {
               title={translate(panelCoversPage ? "files.restorePanel" : "files.maximizePanel")}
               aria-label={translate(panelCoversPage ? "files.restorePanel" : "files.maximizePanel")}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <Icon size={16}>
                 {panelCoversPage
                   ? <path d="M8 3v5H3M16 3v5h5M8 21v-5H3M16 21v-5h5" />
                   : <path d="M3 8V3h5M21 8V3h-5M3 16v5h5M21 16v5h-5" />}
-              </svg>
+              </Icon>
             </button>
           )}
           {!isMobile && (
@@ -4475,9 +4395,9 @@ export function AppShell() {
               title={translate("files.hidePanel")}
               aria-label={translate("files.hidePanel")}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <Icon size={16}>
                 <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
+              </Icon>
             </button>
           )}
         </div>

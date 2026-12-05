@@ -26,7 +26,7 @@ import { AgentCommandError, EXTENSION_REPORTED_CODE, isPromptRejectedError, send
 import { clampThinkingLevelTo } from "@/lib/thinking-level";
 import { getDraft, getDraftEditTarget, mergeRecalledPromptTexts, rekeyDraft, restoreDraftSubmission, setDraft, setDraftEditTarget, type ChatDraft } from "@/lib/draft-store";
 import { getPreferredToolPreset, setPreferredToolPreset } from "@/lib/tool-preset-preference";
-import { CONFIGURED_TOOL_PRESET, getPresetFromToolNames, getToolNamesForPreset, type ToolEntry, type ToolPreset } from "@/lib/tool-presets";
+import { CONFIGURED_TOOL_PRESET, getPresetFromToolNames, getPresetFromTools, getToolNamesForPreset, type ToolEntry, type ToolPreset } from "@/lib/tool-presets";
 import type { ContextUsage, SessionStatsInfo } from "@/lib/pi-types";
 import type { BugReportOutcome } from "@/lib/rpc-manager";
 import { mergeSessionStats, type SessionFileStats } from "@/lib/session-stats";
@@ -64,7 +64,6 @@ import {
   invalidateModelsClientCache,
   loadModelsWithClientCache,
   peekModelsClientCache,
-  type ModelEntry,
   type ModelsResponse,
 } from "@/lib/models-client-cache";
 
@@ -334,6 +333,18 @@ export interface ChatInputHandle {
 
 type SelectedModel = { provider: string; modelId: string };
 
+function modelSnapshot(data?: ModelsResponse) {
+  return {
+    modelNames: data?.models ?? {}, modelList: data?.modelList ?? [],
+    providerNames: data?.providerNames ?? {}, allModelList: data?.allModelList ?? null,
+    modelsMissingCwd: typeof data?.missingCwd === "string" && data.missingCwd ? data.missingCwd : null,
+    modelError: data?.modelError ?? null, modelScopeWarnings: data?.modelScopeWarnings ?? [],
+    modelThinkingLevels: data?.thinkingLevels ?? {}, modelThinkingLevelMaps: data?.thinkingLevelMaps ?? {},
+    modelThinkingLevelPins: data?.thinkingLevelPins ?? {}, modelDefaultThinkingLevel: data?.defaultThinkingLevel,
+    rememberedThinkingLevels: data?.rememberedThinkingLevels ?? {},
+  };
+}
+
 function getDefaultDisplayModel(data: ModelsResponse | undefined): SelectedModel | null {
   if (!data?.defaultModel) return null;
   const match = data.modelList?.find(
@@ -409,19 +420,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const directImageRunningRef = useRef(false);
   const directImageRequestIdRef = useRef<string | null>(null);
   const directImageCancelledRef = useRef(false);
-  const [modelNames, setModelNames] = useState<Record<string, string>>(() => initialModels?.models ?? {});
-  const [modelList, setModelList] = useState<ModelEntry[]>(() => initialModels?.modelList ?? []);
-  const [providerNames, setProviderNames] = useState<Record<string, string>>(() => initialModels?.providerNames ?? {});
-  const [allModelList, setAllModelList] = useState<ModelEntry[] | null>(() => initialModels?.allModelList ?? null);
-  const [modelsMissingCwd, setModelsMissingCwd] = useState<string | null>(null);
+  const [modelsData, setModelsData] = useState<ReturnType<typeof modelSnapshot>>(() => ({ ...modelSnapshot(initialModels), modelsMissingCwd: null }));
+  const { modelNames, modelList, providerNames, allModelList, modelsMissingCwd, modelError, modelScopeWarnings,
+    modelThinkingLevels, modelThinkingLevelMaps, modelThinkingLevelPins, modelDefaultThinkingLevel, rememberedThinkingLevels } = modelsData;
   const [promptMissingCwd, setPromptMissingCwd] = useState<string | null>(null);
-  const [modelError, setModelError] = useState<string | null>(() => initialModels?.modelError ?? null);
-  const [modelScopeWarnings, setModelScopeWarnings] = useState<string[]>(() => initialModels?.modelScopeWarnings ?? []);
-  const [modelThinkingLevels, setModelThinkingLevels] = useState<Record<string, string[]>>(() => initialModels?.thinkingLevels ?? {});
-  const [modelThinkingLevelMaps, setModelThinkingLevelMaps] = useState<Record<string, Record<string, string | null>>>(() => initialModels?.thinkingLevelMaps ?? {});
-  const [modelThinkingLevelPins, setModelThinkingLevelPins] = useState<Record<string, string>>(() => initialModels?.thinkingLevelPins ?? {});
-  const [modelDefaultThinkingLevel, setModelDefaultThinkingLevel] = useState<string | undefined>(() => initialModels?.defaultThinkingLevel);
-  const [rememberedThinkingLevels, setRememberedThinkingLevels] = useState<Record<string, string>>(() => initialModels?.rememberedThinkingLevels ?? {});
   const [newSessionModel, setNewSessionModel] = useState<SelectedModel | null>(null);
   const [newSessionDefaultModel, setNewSessionDefaultModel] = useState<SelectedModel | null>(initialDefaultModel);
   const [toolPreset, setToolPreset] = useState<ToolPreset>(CONFIGURED_TOOL_PRESET);
@@ -441,7 +443,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [modelSwitching, setModelSwitching] = useState(false);
   const [isCompacting, setIsCompacting] = useState(false);
   /** Mirrors the server's auto-compaction toggle for the active session. */
-  const [autoCompactionEnabled, setAutoCompactionEnabled] = useState(true);
   const [compactError, setCompactError] = useState<string | null>(null);
   const [compactResult, setCompactResult] = useState<CompactResultInfo | null>(null);
   const [agentPhase, setAgentPhase] = useState<AgentPhase>(null);
@@ -933,7 +934,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     try {
       const tools = await sendAgentCommand<ToolEntry[]>(sid, { type: "get_tools" });
       if (!tools || !sessionHookMountedRef.current || sessionIdRef.current !== sid) return null;
-      const { getPresetFromTools } = await import("@/lib/tool-presets");
       setToolPresetState(sessionToolsPinnedRef.current ? getPresetFromTools(tools) : CONFIGURED_TOOL_PRESET);
       onSystemToolsChange?.(tools);
       return tools;
@@ -1116,7 +1116,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (!isNew || warmCwdRef.current === newSessionCwd) return;
     warmCwdRef.current = newSessionCwd;
     setPromptMissingCwd(null);
-    setModelsMissingCwd(null);
+    setModelsData((current) => current.modelsMissingCwd === null ? current : { ...current, modelsMissingCwd: null });
     if (!sessionIdRef.current && !ensuringNewSessionRef.current) return;
     cancelEventStreamGrace();
     closeEvents();
@@ -1204,7 +1204,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!stillHere()) return;
       setSlashCommands(commands?.commands ?? []);
       setSystemPrompt(state.systemPrompt ?? "");
-      if (typeof state.autoCompactionEnabled === "boolean") setAutoCompactionEnabled(state.autoCompactionEnabled);
       applyContextUsage(state.contextUsage, sid, runId, requestId, state.totalActiveMs);
       if (modelSelectionVersionRef.current === selectionVersion && !modelSwitchPendingRef.current
         && newSessionModelOverrideRef.current === selectedModel && thinkingLevelOverrideRef.current === selectedThinking
@@ -1592,11 +1591,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           ? prev
           : nextQueued
       ));
-      // Mirror the server's auto-compaction toggle so a change made in another
-      // client is reflected before the next /auto-compact reads the live value.
-      if (typeof state?.autoCompactionEnabled === "boolean") {
-        setAutoCompactionEnabled(state.autoCompactionEnabled);
-      }
       applyContextUsage(state?.contextUsage, sid, runId, usageRequestId, state?.totalActiveMs);
       const busy = data.running && state
         && (state.isStreaming || state.isPromptRunning || state.isCompacting);
@@ -2509,7 +2503,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       return;
     }
     if (command === "none" || !sid) return;
-    await sendStop(command === "abort_bash" ? "abort_bash" : "abort");
+    await sendStop("abort");
   }, [addNotice, composerDraftKey, restoreRecalledQueue, restoreSubmission, session, sendAgentCommand]);
 
   const handleFork = useCallback(async (entryId: string, name?: string, draft?: () => Promise<ChatDraft>, preserveSource = false) => {
@@ -2537,7 +2531,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   /** After the server saved an explicit effort: mirror it as that model's remembered level. */
   const rememberThinkingLevel = useCallback((provider: string, modelId: string, level: ThinkingLevelOption) => {
-    setRememberedThinkingLevels((current) => ({ ...current, [`${provider}/${modelId}`]: level }));
+    setModelsData((current) => ({ ...current, rememberedThinkingLevels: { ...current.rememberedThinkingLevels, [`${provider}/${modelId}`]: level } }));
     invalidateModelsClientCache();
   }, []);
 
@@ -2700,24 +2694,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch (e) {
       if (!signal?.aborted && !(e instanceof DOMException && e.name === "AbortError")) {
         const missing = missingCwdFromBody(e);
-        setModelsMissingCwd(missing?.cwd ?? null);
-        setModelError(missing ? null : e instanceof Error ? e.message : String(e));
+        setModelsData((current) => ({ ...current, modelsMissingCwd: missing?.cwd ?? null,
+          modelError: missing ? null : e instanceof Error ? e.message : String(e) }));
       }
       throw e;
     }
-    setModelsMissingCwd(typeof d.missingCwd === "string" && d.missingCwd ? d.missingCwd : null);
-    setModelNames(d.models);
-    setModelError(d.modelError ?? null);
-    setModelScopeWarnings(d.modelScopeWarnings ?? []);
-    setModelThinkingLevels(d.thinkingLevels ?? {});
-    setModelThinkingLevelMaps(d.thinkingLevelMaps ?? {});
-    setModelThinkingLevelPins(d.thinkingLevelPins ?? {});
-    setModelDefaultThinkingLevel(d.defaultThinkingLevel);
-    setRememberedThinkingLevels(d.rememberedThinkingLevels ?? {});
-    const nextModelList = d.modelList ?? [];
-    setModelList(nextModelList);
-    setProviderNames(d.providerNames ?? {});
-    setAllModelList(d.allModelList ?? null);
+    const next = modelSnapshot(d);
+    setModelsData(next);
+    const nextModelList = next.modelList;
     if (isNew && !sessionIdRef.current) {
       const selectedModel = newSessionModelOverrideRef.current;
       if (selectedModel && nextModelList.length > 0 && !(d.allModelList ?? nextModelList).some(
@@ -2819,7 +2803,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             : true;
           const next = !current;
           await sendAgentCommand(sid, { type: "set_auto_compaction", enabled: next });
-          setAutoCompactionEnabled(next);
           return complete({
             handled: true,
             message: next ? "Auto-compaction enabled" : "Auto-compaction disabled",
@@ -2918,13 +2901,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     await sendStreamingPrompt(message, "steer", images);
   }, [sendStreamingPrompt]);
 
-  const handlePromptWithStreamingBehavior = useCallback(async (
-    message: string,
-    behavior: "steer" | "followUp",
-    images?: AttachedImage[],
-  ) => {
-    await sendStreamingPrompt(message, behavior, images);
-  }, [sendStreamingPrompt]);
 
   const handleFollowUp = useCallback(async (message: string, images?: AttachedImage[]) => {
     await sendStreamingPrompt(message, "followUp", images);
@@ -3092,7 +3068,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         if (agentState?.state) {
           if (agentState.state.isCompacting !== undefined) setIsCompacting(agentState.state.isCompacting);
-          if (typeof agentState.state.autoCompactionEnabled === "boolean") setAutoCompactionEnabled(agentState.state.autoCompactionEnabled);
           if (agentState.state.systemPrompt !== undefined) setSystemPrompt(agentState.state.systemPrompt ?? null);
           if (agentState.state.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(agentState.state.queuedMessages));
         }
@@ -3249,7 +3224,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     agentRunning, sessionEnded, directImageRunning, modelNames, modelList, allModelList, providerNames, modelError, missingCwd: promptMissingCwd ?? modelsMissingCwd, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, thinkingLevelAfterSwitch, newSessionModel, toolPreset, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting,
-    autoCompactionEnabled, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats,
+    compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
     notices: noticeState.visible, extensionDialog, extensionCustomUi, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection: isNew && newSessionModel === null,
@@ -3263,7 +3238,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleEditContent, cancelEdit,
     handleSend, handleDirectImageGeneration, abortDirectImageGeneration, handleAbort, handleFork, handleNavigate, handleModelChange,
     retryLoadSession,
-    handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction, dismissCompactError,
+    handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior: sendStreamingPrompt, handleAbortCompaction, dismissCompactError,
     handleRecallQueue,
     handleBuiltinSlashCommand,
     addNotice,
@@ -3272,7 +3247,5 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     scrollToBottom, scrollToLatest, scrollToMessage, syncFollowAfterReflow,
     dispatch, setAgentRunning, setForkingEntryId,
     bashRunning, pendingBash,
-    // Subscriptions
-    handleAgentEventRef,
   };
 }

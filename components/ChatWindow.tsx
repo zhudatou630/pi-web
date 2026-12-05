@@ -46,7 +46,7 @@ import { ChatInput, getUserMessageDraftImages, getUserMessageText, type ChatInpu
 import { DirectoryPicker } from "./DirectoryPicker";
 import { isModalDialogOpen } from "./ModalDialog";
 import { MenuCheck } from "./MenuCheck";
-import { iconStroke } from "./iconStroke";
+import { Icon } from "./Icons";
 import { ChatMinimap } from "./ChatMinimap";
 import { MobileOutlineSync, type MobileOutlineView } from "./MobileChatNav";
 import { AnsiText } from "./AnsiText";
@@ -502,9 +502,9 @@ export function NewSessionCwdControl({
               setConfirmRemove(null);
             }}
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={12}>
               <path d="M6 3v12" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" />
-            </svg>
+            </Icon>
             <span className="new-session-pick-label">{currentBranch}</span>
             {chevron}
           </button>
@@ -560,12 +560,12 @@ export function NewSessionCwdControl({
                             title={t("sidebar.removeWorktreeTitle", { path: wt.path })}
                             aria-label={t("sidebar.removeWorktreeTitle", { path: wt.path })}
                           >
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(13)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <Icon size={13}>
                               <polyline points="3 6 5 6 21 6" />
                               <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
                               <path d="M10 11v6M14 11v6" />
                               <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                            </svg>
+                            </Icon>
                           </button>
                         )}
                       </span>
@@ -1031,10 +1031,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const isMobile = useIsMobile();
   const completionNotificationsEnabled = session?.relation?.kind !== "subagent";
 
-  // Wrap onAgentEnd to play the completion sound. This is more reliable than
-  // wrapping handleAgentEventRef because useAgentSession overwrites that ref
-  // on every render (it syncs the latest callback), which would blow away an
-  // externally-installed wrapper after the first re-render.
+  // Use the hook's completion callback so sound follows logical runs, not individual SSE stages.
   const playDoneSoundRef = useRef(playDoneSound);
   playDoneSoundRef.current = playDoneSound;
   const soundEnabledRef = useRef(soundEnabled);
@@ -2970,9 +2967,9 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
             title={t("chat.scrollToBottom")}
             aria-label={t("chat.scrollToBottom")}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={13}>
               <path d="m7 10 5 5 5-5" />
-            </svg>
+            </Icon>
           </button>
         )}
         {isMobile && isVisiblePane && (
@@ -3197,7 +3194,22 @@ function getExtensionDialogSummary(request: ExtensionDialogRequest): string | un
   return undefined;
 }
 
-function ExtensionDialog({
+function ExtensionCollapsedBar({ title, summary, children, onExpand, style }: {
+  title: string; summary?: string | null; children?: React.ReactNode; onExpand: () => void; style?: React.CSSProperties;
+}) {
+  const { t } = useI18n();
+  return (
+    <button type="button" onClick={onExpand} aria-expanded={false} className="popover-surface extension-collapsed-bar" style={style}>
+      <span className="extension-collapsed-tag">{t("chat.extensionPending")}</span>
+      <span className="extension-collapsed-title">{title}</span>
+      {summary && <span className="extension-collapsed-summary">{summary}</span>}
+      {children}
+      <span className="extension-collapsed-action">{t("chat.extensionExpand")}</span>
+    </button>
+  );
+}
+
+export function ExtensionDialog({
   request,
   onRespond,
   onCollapsedChange,
@@ -3250,18 +3262,9 @@ function ExtensionDialog({
       className="composer-attention"
     >
       {collapsed ? (
-        <button
-          type="button"
-          onClick={() => setCollapsed(false)}
-          aria-expanded={false}
-          className="popover-surface extension-collapsed-bar"
-        >
-          <span className="extension-collapsed-tag">{t("chat.extensionPending")}</span>
-          <span className="extension-collapsed-title">{stripAnsi(request.title)}</span>
-          {summary && <span className="extension-collapsed-summary">{summary}</span>}
+        <ExtensionCollapsedBar title={stripAnsi(request.title)} summary={summary} onExpand={() => setCollapsed(false)}>
           {countdown}
-          <span className="extension-collapsed-action">{t("chat.extensionExpand")}</span>
-        </button>
+        </ExtensionCollapsedBar>
       ) : (
       <div
         role="dialog"
@@ -3381,7 +3384,7 @@ function ExtensionDialog({
 
 type ExtensionCustomRequest = Extract<ExtensionUiRequest, { method: "custom" }>;
 
-function ExtensionCustomPanel({
+export function ExtensionCustomPanel({
   request,
   onInput,
   onCollapsedChange,
@@ -3420,18 +3423,8 @@ function ExtensionCustomPanel({
       }}
     >
       {collapsed ? (
-        <button
-          type="button"
-          onClick={() => setCollapsed(false)}
-          aria-expanded={false}
-          className="popover-surface extension-collapsed-bar"
-          style={{ pointerEvents: "auto", maxWidth: "min(920px, 100%)" }}
-        >
-          <span className="extension-collapsed-tag">{t("chat.extensionPending")}</span>
-          <span className="extension-collapsed-title">{t("chat.extensionPanel")}</span>
-          {summary && <span className="extension-collapsed-summary">{summary}</span>}
-          <span className="extension-collapsed-action">{t("chat.extensionExpand")}</span>
-        </button>
+        <ExtensionCollapsedBar title={t("chat.extensionPanel")} summary={summary} onExpand={() => setCollapsed(false)}
+          style={{ pointerEvents: "auto", maxWidth: "min(920px, 100%)" }} />
       ) : (
       <div
         role="dialog"

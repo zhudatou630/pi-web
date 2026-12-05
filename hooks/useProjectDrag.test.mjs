@@ -3,9 +3,9 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
-import { createJiti } from "jiti";
+import { jiti } from "../lib/__fixtures__/test-helpers.mjs";
 
-const { projectDragDecision, projectDropAt, projectTargetIndex, projectRowOffset, projectSlotRect, PROJECT_LONG_PRESS_MS } = await createJiti(import.meta.url).import("./useProjectDrag.ts");
+const { projectDragDecision, projectDropAt, projectTargetIndex, projectRowOffset, projectSlotRect, PROJECT_LONG_PRESS_MS } = await jiti.import("@/hooks/useProjectDrag.ts");
 const hookSource = await readFile(new URL("./useProjectDrag.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(hookSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
 

@@ -42,6 +42,23 @@ interface Props {
 
 const TAB_DRAG_MIME = "application/x-pi-panel-tab";
 
+export function scrollTabsOnWheel(list: HTMLElement, event: WheelEvent): void {
+  if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX) || list.scrollWidth <= list.clientWidth) return;
+  event.preventDefault();
+  list.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientWidth : 1);
+}
+
+export function revealPanelTab(list: HTMLElement | null, tab: HTMLElement | null, focus: boolean): void {
+  const scroller = list?.closest<HTMLElement>("[data-tab-scroller]") ?? list;
+  if (scroller && tab) {
+    const strip = scroller.getBoundingClientRect();
+    const { left, right } = tab.getBoundingClientRect();
+    if (left < strip.left) scroller.scrollLeft -= strip.left - left;
+    else if (right > strip.right) scroller.scrollLeft += right - strip.right;
+  }
+  if (focus) tab?.focus({ preventScroll: true });
+}
+
 export function TabBar({ tabs, activeTabId, onSelectTab, onPinTab, onCloseTab, onCloseTabs, onMoveTab, onRevealInExplorer, isMobile = false }: Props) {
   const { t } = useI18n();
   const listRef = useRef<HTMLDivElement>(null);
@@ -60,29 +77,16 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onPinTab, onCloseTab, o
     // The wheel scrolls the row this strip scrolls with (data-tab-scroller), fixed views included.
     const list = listRef.current?.closest<HTMLElement>("[data-tab-scroller]") ?? listRef.current;
     if (!list) return;
-    const onWheel = (event: WheelEvent) => {
-      if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX) || list.scrollWidth <= list.clientWidth) return;
-      event.preventDefault();
-      list.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.clientWidth : 1);
-    };
+    const onWheel = (event: WheelEvent) => scrollTabsOnWheel(list, event);
     list.addEventListener("wheel", onWheel, { passive: false });
     return () => list.removeEventListener("wheel", onWheel);
   }, []);
 
   useEffect(() => {
-    const list = listRef.current;
-    const tab = activeTabRef.current;
-    // Move only this strip (or the row it scrolls with, data-tab-scroller), never the document.
-    const scroller = list?.closest<HTMLElement>("[data-tab-scroller]") ?? list;
-    if (scroller && tab) {
-      const strip = scroller.getBoundingClientRect();
-      const { left, right } = tab.getBoundingClientRect();
-      if (left < strip.left) scroller.scrollLeft -= strip.left - left;
-      else if (right > strip.right) scroller.scrollLeft += right - strip.right;
-    }
-    if (!focusAfterCloseRef.current) return;
+    // Move only the strip (or its row), never the document.
+    const focus = focusAfterCloseRef.current;
     focusAfterCloseRef.current = false;
-    activeTabRef.current?.focus({ preventScroll: true });
+    revealPanelTab(listRef.current, activeTabRef.current, focus);
   }, [activeTabId, tabs]);
 
   // Same dismissal as the chat tab menu: outside press, Escape, resize.

@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createJiti } from "jiti";
+import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import { refractor } from "refractor/core";
-const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
-const { parseUnifiedPatch, unifiedDiffRows } = await jiti.import("../lib/patch.ts");
-const { parseApplyPatch } = await jiti.import("../lib/apply-patch.ts");
-const { loadPrismLanguages } = await jiti.import("../lib/prism-languages.ts");
-const React = await jiti.import("react");
-const { renderToStaticMarkup } = await jiti.import("react-dom/server");
-const { SplitDiffFiles, ToolCallBlock } = await jiti.import("./MessageView.tsx");
-const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+const { parseUnifiedPatch, unifiedDiffRows } = await jitiJsx.import("@/lib/patch.ts");
+const { parseApplyPatch } = await jitiJsx.import("@/lib/apply-patch.ts");
+const { loadPrismLanguages } = await jitiJsx.import("@/lib/prism-languages.ts");
+const React = await jitiJsx.import("react");
+const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
+const { SplitDiffFiles, ToolCallBlock } = await jitiJsx.import("@/components/MessageView.tsx");
+const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
 
 test("chat diffs mark distant hunks without changing file-panel hunk headers", () => {
   const files = parseUnifiedPatch("@@ -1,2 +1,3 @@\n-a\n-b\n+A\n+B\n+C\n@@ -10 +11 @@\n keep");

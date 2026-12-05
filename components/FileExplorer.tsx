@@ -1,7 +1,8 @@
 "use client";
 
 import type { MessageKey } from "@/lib/i18n/types";
-import { forwardRef, memo, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import { Icon } from "./Icons";
+import React, { forwardRef, memo, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { iconStroke } from "./iconStroke";
 import { getFileIcon, SidebarChevronGlyph } from "./FileIcons";
@@ -177,38 +178,15 @@ function DismissButton({ onClick, title }: { onClick: () => void; title: string 
       className="file-row-action"
       style={{ flexShrink: 0 }}
     >
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <Icon size={13} strokeLinejoin={undefined}>
         <path d="m6 6 12 12" />
         <path d="m18 6-12 12" />
-      </svg>
+      </Icon>
     </button>
   );
 }
 
-const TreeNode = memo(function TreeNodeInner({
-  node,
-  depth,
-  cwd,
-  onOpenFile,
-  onAtMention,
-  expandedPaths,
-  onToggleExpanded,
-  onOpenDirectory,
-  refreshToken,
-  highlightedPaths,
-  dropTargetPath,
-  gitStatusByPath,
-  changedDirectoryPaths,
-  onFileMenu,
-  deleteMark,
-  revealed,
-  activePath,
-  nameDescending = false,
-  preserveOrder = false,
-  t,
-}: {
-  node: FileNode;
-  depth: number;
+type TreeContext = {
   cwd: string;
   onOpenFile: (filePath: string, fileName: string, options?: OpenFileOptions) => void;
   onAtMention?: (relativePath: string, isDir: boolean, sourceCwd?: string) => void;
@@ -230,7 +208,12 @@ const TreeNode = memo(function TreeNodeInner({
   nameDescending?: boolean;
   preserveOrder?: boolean;
   t: Translate;
-}) {
+};
+
+const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: FileNode; depth: number; treeCtx: TreeContext }) {
+  const { cwd, onOpenFile, onAtMention, expandedPaths, onToggleExpanded, onOpenDirectory, refreshToken,
+    highlightedPaths, dropTargetPath, gitStatusByPath, changedDirectoryPaths, onFileMenu, deleteMark,
+    revealed, activePath, nameDescending = false, preserveOrder = false, t } = treeCtx;
   const FolderName = onOpenDirectory && node.isDir ? "button" : "span";
   const open = node.isDir && !onOpenDirectory && expandedPaths.has(node.fullPath);
   const isRevealed = revealed?.path === node.fullPath || activePath === node.fullPath;
@@ -385,9 +368,9 @@ const TreeNode = memo(function TreeNodeInner({
             the gap reads as belonging, the column offset does not. */}
         {node.isDir && onOpenDirectory ? (
           <span className="sidebar-section-gutter">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={13} strokeLinecap={undefined}>
               <path d="M3 19V5h7l2 3h9v11z" />
-            </svg>
+            </Icon>
           </span>
         ) : node.isDir ? (
           <span className="sidebar-section-gutter" style={{ paddingLeft: 9, boxSizing: "border-box" }}>
@@ -465,11 +448,11 @@ const TreeNode = memo(function TreeNodeInner({
                 title={t("files.download")}
                 aria-label={t("files.download")}
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <Icon size={13}>
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                   <polyline points="7 10 12 15 17 10" />
                   <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
+                </Icon>
               </a>
             )}
             <button type="button" className="file-row-action" aria-haspopup="menu" aria-label={t("files.rowActions")}
@@ -491,23 +474,7 @@ const TreeNode = memo(function TreeNodeInner({
               key={child.fullPath}
               node={child}
               depth={depth + 1}
-              cwd={cwd}
-              onOpenFile={onOpenFile}
-              onAtMention={onAtMention}
-              expandedPaths={expandedPaths}
-              onToggleExpanded={onToggleExpanded}
-              refreshToken={refreshToken}
-              highlightedPaths={highlightedPaths}
-              dropTargetPath={dropTargetPath}
-              gitStatusByPath={gitStatusByPath}
-              changedDirectoryPaths={changedDirectoryPaths}
-              onFileMenu={onFileMenu}
-              deleteMark={deleteMark}
-              revealed={revealed}
-              activePath={activePath}
-              nameDescending={nameDescending}
-              preserveOrder={preserveOrder}
-              t={t}
+              treeCtx={treeCtx}
             />
           ))}
           {children.length === 0 && loaded && (
@@ -772,9 +739,10 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     }
   }, [onFileMutation]);
 
-  const deleteMark = fileMenu?.confirm
-    ? { path: fileMenu.node.fullPath, phase: "pending" as const }
-    : deletingPath ? { path: deletingPath, phase: "deleting" as const } : null;
+  const confirmingPath = fileMenu?.confirm ? fileMenu.node.fullPath : null;
+  const deleteMark = useMemo(() => confirmingPath
+    ? { path: confirmingPath, phase: "pending" as const }
+    : deletingPath ? { path: deletingPath, phase: "deleting" as const } : null, [confirmingPath, deletingPath]);
 
   const handleToggleExpanded = useCallback((fullPath: string, open: boolean) => {
     const next = new Set(expandedPaths);
@@ -799,7 +767,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     });
   }, []);
 
-  const expandToDirectory = useCallback((directory: string) => {
+  const expandToDirectory = useCallback((directory: string, persistUnchanged = false) => {
     if (listMode) return;
     const root = normalizeFilePathSlashes(cwd).replace(/\/$/, "");
     setExpandedPaths((previous) => {
@@ -807,7 +775,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       for (let parent = normalizeFilePathSlashes(directory); parent.startsWith(root + "/") && parent.length > root.length + 1; parent = getFileDirectory(parent)) {
         next.add(parent);
       }
-      if (next.size === previous.size) return previous;
+      if (next.size === previous.size && !persistUnchanged) return previous;
       rememberExpandedPaths(cwd, [...next]);
       return next;
     });
@@ -980,6 +948,18 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     () => sortFileTreeSiblings(displayRoots, nameDescending),
     [displayRoots, nameDescending],
   );
+  const commonTreeCtx = useMemo(() => ({
+    onOpenFile, onAtMention, highlightedPaths, dropTargetPath, gitStatusByPath, changedDirectoryPaths,
+    onFileMenu: openFileMenu, deleteMark, activePath, t,
+  }), [activePath, changedDirectoryPaths, deleteMark, dropTargetPath, gitStatusByPath, highlightedPaths, onAtMention, onOpenFile, openFileMenu, t]);
+  const treeCtx = useMemo<TreeContext>(() => ({
+    ...commonTreeCtx, cwd: staleCwd ?? cwd, expandedPaths: staleExpanded ?? expandedPaths,
+    onToggleExpanded: handleToggleExpanded, onOpenDirectory, refreshToken, revealed, nameDescending,
+  }), [commonTreeCtx, cwd, expandedPaths, handleToggleExpanded, nameDescending, onOpenDirectory, refreshToken, revealed, staleCwd, staleExpanded]);
+  const searchTreeCtx = useMemo<TreeContext>(() => ({
+    ...commonTreeCtx, cwd, expandedPaths: searchExpanded, onToggleExpanded: handleToggleSearchExpanded,
+    revealed: null, preserveOrder: true,
+  }), [commonTreeCtx, cwd, handleToggleSearchExpanded, searchExpanded]);
   const treeVisible = !hasSearchQuery;
   const canCollapse = treeVisible && expandedPaths.size > 0;
   useEffect(() => {
@@ -1027,20 +1007,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
 
   // Docked beside an open file: open the folders down to it, once per file (a later collapse sticks).
   useEffect(() => {
-    if (!activePath || listMode) return;
-    const root = normalizeFilePathSlashes(cwd).replace(/\/$/, "");
-    const path = normalizeFilePathSlashes(activePath);
-    if (!path.startsWith(`${root}/`)) return;
-    setExpandedPaths((previous) => {
-      const next = new Set(previous);
-      for (let parent = getFileDirectory(path); parent.startsWith(`${root}/`) && parent.length > root.length + 1; parent = getFileDirectory(parent)) {
-        next.add(parent);
-      }
-      if (next.size === previous.size) return previous;
-      rememberExpandedPaths(cwd, [...next]);
-      return next;
-    });
-  }, [cwd, activePath, listMode]);
+    if (activePath) expandToDirectory(getFileDirectory(normalizeFilePathSlashes(activePath)));
+  }, [activePath, expandToDirectory]);
 
   // Waits for the sidebar to switch to the reveal's cwd; expanding a folder loads its children.
   // Declared after the cwd-change reset so a reveal arriving with a new cwd survives it.
@@ -1056,16 +1024,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     if (!path.startsWith(`${root}/`)) return;
     // Search results replace the tree: show the tree so the revealed row is on screen.
     setSearchQuery("");
-    setExpandedPaths((previous) => {
-      const next = new Set(previous);
-      for (let parent = reveal.expandTarget ? path : getFileDirectory(path); parent.startsWith(`${root}/`) && parent.length > root.length + 1; parent = getFileDirectory(parent)) {
-        next.add(parent);
-      }
-      rememberExpandedPaths(cwd, [...next]);
-      return next;
-    });
+    expandToDirectory(reveal.expandTarget ? path : getFileDirectory(path), true);
     setRevealed({ path, nonce: reveal.nonce });
-  }, [cwd, reveal, listMode]);
+  }, [cwd, expandToDirectory, reveal, listMode]);
 
   // A brief locate mark, not a selection: same 2 s as the viewer's quote reveal.
   useEffect(() => {
@@ -1176,15 +1137,15 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
           <div role="status" aria-live="polite" aria-label={uploadPhase === "checking" ? t("files.checking") : t("files.uploading", { progress: uploadProgress })} style={{ padding: "4px 4px 4px 0" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, minHeight: 14, color: "var(--text-muted)" }}>
               {uploadPhase === "checking" ? (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" style={{ animation: "spin 0.8s linear infinite" }} aria-hidden="true">
+                <Icon size={12} strokeLinejoin={undefined} style={{ animation: "spin 0.8s linear infinite" }}>
                   <path d="M21 12a9 9 0 1 1-5.7-8.4" />
-                </svg>
+                </Icon>
               ) : (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <Icon size={12}>
                   <path d="M12 16V4" />
                   <path d="m7 9 5-5 5 5" />
                   <path d="M5 20h14" />
-                </svg>
+                </Icon>
               )}
               {uploadPhase === "uploading" && <span style={{ fontSize: 11 }}>{uploadProgress}%</span>}
             </div>
@@ -1233,28 +1194,28 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
               <div style={{ minWidth: 0, flex: 1, display: "flex", alignItems: "center", gap: 8 }}>
                 {uploadSummary.uploaded.length > 0 && (
                   <span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text-muted)" }}>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--success)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <Icon size={12} stroke="var(--success)">
                       <path d="m5 12 4 4L19 6" />
-                    </svg>
+                    </Icon>
                     <span>{t("files.uploadedCount", { count: uploadSummary.uploaded.length })}</span>
                   </span>
                 )}
                 {uploadSummary.skipped.length > 0 && (
                   <span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text-muted)" }}>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                    <Icon size={12} strokeLinejoin={undefined}>
                       <circle cx="12" cy="12" r="9" />
                       <path d="M8 12h8" />
-                    </svg>
+                    </Icon>
                     <span>{t("files.skippedCount", { count: uploadSummary.skipped.length })}</span>
                   </span>
                 )}
                 {uploadSummary.errors.length > 0 && (
                   <span style={{ display: "flex", alignItems: "center", gap: 4, color: "var(--text-muted)" }}>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <Icon size={12} stroke="var(--danger)">
                       <path d="M12 3 2.5 20h19L12 3Z" />
                       <path d="M12 9v4" />
                       <path d="M12 17h.01" />
-                    </svg>
+                    </Icon>
                     <span>{t("files.failedCount", { count: uploadSummary.errors.length })}</span>
                   </span>
                 )}
@@ -1275,11 +1236,11 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
             </div>
             {uploadSummary.errors.map((item) => (
               <div key={item.name} title={item.error} style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 3, minWidth: 0, fontSize: 11, color: "var(--danger)" }}>
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">
+                <Icon size={12} style={{ flexShrink: 0 }}>
                   <circle cx="12" cy="12" r="9" />
                   <path d="M12 8v5" />
                   <path d="M12 17h.01" />
-                </svg>
+                </Icon>
                 <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{item.name}</span>
               </div>
             ))}
@@ -1293,9 +1254,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         {searchOpen && (
         <div className="file-search-bar">
         <label className="sidebar-search-field">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+          <Icon size={12} style={{ flexShrink: 0 }}>
             <circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" />
-          </svg>
+          </Icon>
           <input
             ref={searchInputRef}
             autoFocus
@@ -1339,21 +1300,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
                     key={`${searchQuery}:${node.fullPath}`}
                     node={node}
                     depth={0}
-                    cwd={cwd}
-                    onOpenFile={onOpenFile}
-                    onAtMention={onAtMention}
-                    expandedPaths={searchExpanded}
-                    onToggleExpanded={handleToggleSearchExpanded}
-                    highlightedPaths={highlightedPaths}
-                    dropTargetPath={dropTargetPath}
-                    gitStatusByPath={gitStatusByPath}
-                    changedDirectoryPaths={changedDirectoryPaths}
-                    onFileMenu={openFileMenu}
-                    deleteMark={deleteMark}
-                    revealed={null}
-                    activePath={activePath}
-                    preserveOrder
-                    t={t}
+                    treeCtx={searchTreeCtx}
                   />
                 ))}
               </div>
@@ -1460,23 +1407,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
                 key={node.fullPath}
                 node={node}
                 depth={0}
-                cwd={staleTree?.cwd ?? cwd}
-                onOpenFile={onOpenFile}
-                onAtMention={onAtMention}
-                expandedPaths={staleExpanded ?? expandedPaths}
-                onToggleExpanded={handleToggleExpanded}
-                onOpenDirectory={onOpenDirectory}
-                refreshToken={refreshToken}
-                highlightedPaths={highlightedPaths}
-                dropTargetPath={dropTargetPath}
-                gitStatusByPath={gitStatusByPath}
-                changedDirectoryPaths={changedDirectoryPaths}
-                onFileMenu={openFileMenu}
-                deleteMark={deleteMark}
-                revealed={revealed}
-                activePath={activePath}
-                nameDescending={nameDescending}
-                t={t}
+                treeCtx={treeCtx}
               />
             ))}
             </div>

@@ -47,7 +47,7 @@ import type { CreatedRoutine } from "@/lib/turn-routines";
 import { requestOpenRoutine } from "@/lib/routine-events";
 import { CACHE_WARM_MESSAGE_TYPE, type CacheWarmDetails } from "@/lib/cache-keepalive";
 import { CacheKeepaliveIcon } from "./CacheKeepaliveIcon";
-import { iconStroke } from "./iconStroke";
+import { Icon } from "./Icons";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import { parseSkillExpansion, skillExpansionToCommand } from "@/lib/slash-display";
 import type { SubagentToolDetails } from "@/lib/subagent-extension";
@@ -302,6 +302,15 @@ function haveSameRelevantToolEntries<T>(
 
 export { MessageNoticeContext } from "./ExportImage";
 
+const messageShallowKeys = [
+  "toolsNotRun", "isStreaming", "cwd", "onOpenFile", "onOpenSession", "entryId",
+  "forkEntryId", "searchBlock", "searchTarget", "onFork", "forking", "prevAssistantEntryId",
+  "onEditContent", "onCancelEdit", "isEditing", "isTurnEnd", "expandOutput", "modelName",
+  "writtenFiles", "latestTurn", "createdRoutines", "activeQuestionId", "onAnswer", "turnDurationSeconds",
+  "turnTiming", "sessionId", "isProcess", "steered", "continuePrompt", "onContinue",
+  "onCompact", "isCompacting", "compactError",
+] as const satisfies readonly (keyof Props)[];
+
 export const MessageView = memo(function MessageView({ message, modelName, isStreaming, toolResults, cwd, onOpenFile, onOpenSession, entryId, forkEntryId, searchBlock, searchTarget, onFork, forking, prevAssistantEntryId, onEditContent, onCancelEdit, isEditing, isTurnEnd, expandOutput, sessionId, writtenFiles, latestTurn, createdRoutines, questionAnswers, activeQuestionId, onAnswer, turnDurationSeconds, turnTiming, isProcess, steered, toolsNotRun, toolClocks, continuePrompt, onContinue, onCompact, isCompacting, compactError }: Props) {
   if (message.role === "user" && message.routineRun) {
     return <RoutineRunView message={message} routineRun={message.routineRun} searchTarget={searchTarget} cwd={cwd} onOpenFile={onOpenFile} />;
@@ -335,45 +344,13 @@ export const MessageView = memo(function MessageView({ message, modelName, isStr
   return null;
 }, (prev, next) => {
   return prev.message === next.message
-    && prev.toolsNotRun === next.toolsNotRun
-    && prev.isStreaming === next.isStreaming
+    && messageShallowKeys.every((key) => prev[key] === next[key])
     && haveSameRelevantToolEntries(prev.message, prev.toolResults, next.toolResults)
     && haveSameRelevantToolEntries(prev.message, prev.toolClocks, next.toolClocks)
-    && prev.cwd === next.cwd
-    && prev.onOpenFile === next.onOpenFile
-    && prev.onOpenSession === next.onOpenSession
-    && prev.entryId === next.entryId
-    && prev.forkEntryId === next.forkEntryId
-    && prev.searchBlock === next.searchBlock
-    && prev.searchTarget === next.searchTarget
-    && prev.onFork === next.onFork
-    && prev.forking === next.forking
-    && prev.prevAssistantEntryId === next.prevAssistantEntryId
-    && prev.onEditContent === next.onEditContent
-    && prev.onCancelEdit === next.onCancelEdit
-    && prev.isEditing === next.isEditing
-    && prev.isTurnEnd === next.isTurnEnd
-    && prev.expandOutput === next.expandOutput
-    && prev.modelName === next.modelName
-    && prev.writtenFiles === next.writtenFiles
-    && prev.latestTurn === next.latestTurn
-    && prev.createdRoutines === next.createdRoutines
-    && prev.activeQuestionId === next.activeQuestionId
-    && prev.onAnswer === next.onAnswer
     && (prev.questionAnswers === next.questionAnswers || prev.message.role !== "assistant" || prev.message.content.every((block) => (
       block.type !== "toolCall" || block.toolName !== "ask_user"
       || prev.questionAnswers?.get(block.toolCallId) === next.questionAnswers?.get(block.toolCallId)
-    )))
-    && prev.turnDurationSeconds === next.turnDurationSeconds
-    && prev.turnTiming === next.turnTiming
-    && prev.sessionId === next.sessionId
-    && prev.isProcess === next.isProcess
-    && prev.steered === next.steered
-    && prev.continuePrompt === next.continuePrompt
-    && prev.onContinue === next.onContinue
-    && prev.onCompact === next.onCompact
-    && prev.isCompacting === next.isCompacting
-    && prev.compactError === next.compactError;
+    )));
 });
 
 function UserTextWithMentions({ text: fullText, cwd, onOpenFile }: { text: string; cwd?: string; onOpenFile?: (filePath: string) => void }) {
@@ -616,9 +593,9 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
               title={showAll ? t("i18n.collapse") : t("i18n.expand")}
               onClick={() => setShowAll((prev) => !prev)}
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <Icon size={13}>
                 <polyline points="6 9 12 15 18 9" />
-              </svg>
+              </Icon>
             </button>
           )}
         </div>
@@ -648,13 +625,13 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
               aria-label={copied ? t("i18n.copied") : t("i18n.copy")}
             >
               {copied ? (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <Icon size={12}>
                   <polyline points="20 6 9 17 4 12" />
-                </svg>
+                </Icon>
               ) : (
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <Icon size={12}>
                   <CopyGlyph />
-                </svg>
+                </Icon>
               )}
             </button>
               {canEdit && !canCancelEdit && (
@@ -665,10 +642,10 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
                   title={t("i18n.editFromHereTitle")}
                   aria-label={t("i18n.editFromHere")}
                 >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <Icon size={12}>
                     <polyline points="15 10 20 15 15 20" />
                     <path d="M4 4v7a4 4 0 0 0 4 4h12" />
-                  </svg>
+                  </Icon>
                 </button>
               )}
               {canCancelEdit && (
@@ -679,9 +656,9 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
                   title={t("i18n.cancel")}
                   aria-label={t("i18n.cancel")}
                 >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                  <Icon size={12} strokeLinejoin={undefined}>
                     <path d="M6 6l12 12M18 6L6 18" />
-                  </svg>
+                  </Icon>
                 </button>
               )}
               {canFork && (
@@ -693,12 +670,12 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
                   title={forking ? t("i18n.creatingSession") : t("i18n.newSessionTitle")}
                   aria-label={forking ? t("i18n.creating") : t("i18n.newSession")}
                 >
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <Icon size={12}>
                     <line x1="6" y1="3" x2="6" y2="15" />
                     <circle cx="18" cy="6" r="3" />
                     <circle cx="6" cy="18" r="3" />
                     <path d="M18 9a9 9 0 0 1-9 9" />
-                  </svg>
+                  </Icon>
                 </button>
               )}
           </div>
@@ -721,7 +698,7 @@ function RoutineRunView({ message, routineRun, searchTarget, cwd, onOpenFile }: 
   return (
     <TranscriptMarker
       data-routine-run=""
-      icon={<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>}
+      icon={<Icon size={12}><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></Icon>}
       text={name}
       meta={time ?? undefined}
       title={t("chat.openRoutine", { name })}
@@ -822,38 +799,7 @@ function AssistantMessageView({
   onCompact,
   isCompacting,
   compactError,
-}: {
-  message: AssistantMessage;
-  modelName?: string;
-  isStreaming?: boolean;
-  toolResults?: Map<string, ToolResultMessage>;
-  cwd?: string;
-  onOpenFile?: (filePath: string) => void;
-  onOpenSession?: (sessionId: string) => void;
-  isTurnEnd?: boolean;
-  sessionId?: string;
-  entryId?: string;
-  searchBlock?: AssistantContentBlock;
-  writtenFiles?: WrittenFile[];
-  /** The message is in the session's last turn: its written files are "this turn" (with Review), and touch keeps its answer actions shown. */
-  latestTurn?: boolean;
-  createdRoutines?: CreatedRoutine[];
-  questionAnswers?: ReadonlyMap<string, string | null>;
-  activeQuestionId?: string | null;
-  onAnswer?: (answer: string) => Promise<void>;
-  turnDurationSeconds?: number;
-  /** Formatted "TTFT · TPS" for the reply group (lib/model-timing.ts). */
-  turnTiming?: string;
-  isProcess?: boolean;
-  steered?: boolean;
-  toolsNotRun?: boolean;
-  toolClocks?: ToolClocks;
-  continuePrompt?: string;
-  onContinue?: (prompt: string) => void;
-  onCompact?: () => void;
-  isCompacting?: boolean;
-  compactError?: string | null;
-}) {
+}: Omit<Props, "message" | "forkEntryId" | "searchTarget" | "onFork" | "forking" | "prevAssistantEntryId" | "onEditContent" | "onCancelEdit" | "isEditing" | "expandOutput"> & { message: AssistantMessage }) {
   const { t, locale } = useI18n();
   const [copied, setCopied] = useState(false);
   const image = useExportImage();
@@ -1034,31 +980,31 @@ function AssistantMessageView({
           )}
           {duration && (
             <span data-answer-duration title={t("chat.turnDuration")} style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0, whiteSpace: "nowrap", userSelect: "none" }}>
-              <svg className="meta-row-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <Icon size={12} className="meta-row-icon">
                 <path d="M5 22h14M5 2h14" />
                 <path d="M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22" />
                 <path d="M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2" />
-              </svg>
+              </Icon>
               {duration}
             </span>
           )}
           {timing && (
             <span data-answer-timing title={t("session.performance")} style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0, whiteSpace: "nowrap", userSelect: "none" }}>
               {/* Same raised Lucide gauge as the composer readout. */}
-              <svg className="meta-row-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <Icon size={12} className="meta-row-icon">
                 <path d="m12 12 4-4" />
                 <path d="M3.34 17a10 10 0 1 1 17.32 0" />
-              </svg>
+              </Icon>
               {/* Spelled out: a bare "6.7s" beside the turn duration reads as another span. */}
               TTFT {timing}
             </span>
           )}
           {time && (
             <span data-answer-time style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0, whiteSpace: "nowrap", userSelect: "none" }}>
-              <svg className="meta-row-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <Icon size={12} className="meta-row-icon">
                 <circle cx="12" cy="12" r="10" />
                 <path d="M12 6v6l4 2" />
-              </svg>
+              </Icon>
               {time}
             </span>
           )}
@@ -1073,13 +1019,13 @@ function AssistantMessageView({
                 aria-label={copied ? t("i18n.copied") : t("i18n.copy")}
               >
                 {copied ? (
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <Icon size={12}>
                     <polyline points="20 6 9 17 4 12" />
-                  </svg>
+                  </Icon>
                 ) : (
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <Icon size={12}>
                     <CopyGlyph />
-                  </svg>
+                  </Icon>
                 )}
               </button>
           )}
@@ -1125,10 +1071,10 @@ function TurnContinueAction({ prompt, onContinue }: { prompt: string; onContinue
       onClick={() => onContinue(prompt)}
     >
       <span className="step-icon">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <Icon size={12}>
           <polyline points="15 10 20 15 15 20" />
           <path d="M4 4v7a4 4 0 0 0 4 4h12" />
-        </svg>
+        </Icon>
       </span>
       {t("chat.continueTurn")}
     </button>
@@ -1156,11 +1102,11 @@ function ProcessErrorCard({ error }: { error: string }) {
           onClick={() => setExpanded((v) => !v)}
         >
           <div className="step-icon">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={12} stroke="var(--danger)">
               <circle cx="12" cy="12" r="10" />
               <line x1="12" y1="8" x2="12" y2="12" />
               <line x1="12" y1="16" x2="12.01" y2="16" />
-            </svg>
+            </Icon>
           </div>
           <span className="step-label">{t("chat.modelError")}</span>
           <span className="step-preview">{preview}</span>
@@ -1393,6 +1339,15 @@ export const ThinkingBlock = memo(function ThinkingBlock({ block, duration, star
  * The left gutter of an open step: click anywhere along it to fold the step without
  * scrolling back to its header. Focus and view then return to the header row.
  */
+function StepActionButton(props: React.ComponentPropsWithoutRef<"button">) {
+  return <button type="button" data-step-action="" {...props}
+    style={{ width: 30, display: "grid", placeItems: "center", border: "none", background: "none", cursor: "pointer", flexShrink: 0 }} />;
+}
+
+function OpenStepGlyph() {
+  return <Icon size={12}><path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></Icon>;
+}
+
 function StepCollapseRail({ onCollapse }: { onCollapse: () => void }) {
   const { t } = useI18n();
   return (
@@ -1547,43 +1502,34 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
           {headerExtra}
         </button>
         {commandText && (
-          <button
-            type="button"
-            data-step-action=""
+          <StepActionButton
             data-copied={commandCopied ? "true" : undefined}
             onClick={copyCommand}
             title={commandCopied ? t("i18n.copied") : t("chat.copyCommand")}
             aria-label={commandCopied ? t("i18n.copied") : t("chat.copyCommand")}
-            style={{ width: 30, display: "grid", placeItems: "center", border: "none", background: "none", cursor: "pointer", flexShrink: 0 }}
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={12}>
               {commandCopied ? <polyline points="20 6 9 17 4 12" /> : <CopyGlyph />}
-            </svg>
-          </button>
+            </Icon>
+          </StepActionButton>
         )}
         {openablePath && onOpenFile && (
-          <button
-            type="button"
-            data-step-action=""
+          <StepActionButton
             onClick={() => onOpenFile(openablePath)}
             title={openablePath}
             aria-label={t("chat.openWrittenFile", { name: getFileName(openablePath) })}
-            style={{ width: 30, display: "grid", placeItems: "center", border: "none", background: "none", cursor: "pointer", flexShrink: 0 }}
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></svg>
-          </button>
+            <OpenStepGlyph />
+          </StepActionButton>
         )}
         {subagent && onOpenSession && (
-          <button
-            type="button"
-            data-step-action=""
+          <StepActionButton
             onClick={() => onOpenSession(subagent.sessionId)}
             title={t("subagent.open")}
             aria-label={t("subagent.open")}
-            style={{ width: 30, display: "grid", placeItems: "center", border: "none", background: "none", cursor: "pointer", flexShrink: 0 }}
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></svg>
-          </button>
+            <OpenStepGlyph />
+          </StepActionButton>
         )}
         {/* After the actions so every row's duration lines up at the right edge; the trigger stays the focusable control. */}
         <div className="step-tail" aria-hidden="true" onClick={() => setExpanded((v) => !v)}>
@@ -2349,7 +2295,7 @@ function CompactionMessageView({ message }: { message: CustomMessage }) {
   return (
     <TranscriptMarker
       data-compaction=""
-      icon={<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m7 20 5-4 5 4" /><path d="m7 4 5 4 5-4" /></svg>}
+      icon={<Icon size={12}><path d="m7 20 5-4 5 4" /><path d="m7 4 5 4 5-4" /></Icon>}
       text={t("i18n.conversationCompacted")}
       meta={[tokens, time].filter(Boolean).join(" · ")}
       onClick={toggle}
@@ -2473,9 +2419,9 @@ function CustomMessageView({ message, cwd, onOpenFile, isProcess }: { message: C
           onClick={() => setExpanded((value) => !value)}
         >
           <span className="step-icon">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={12}>
               <path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z" />
-            </svg>
+            </Icon>
           </span>
           <span className="step-label">{title}</span>
           <span className="step-preview">{expanded || !text ? "" : previewText(text)}</span>
@@ -2484,19 +2430,16 @@ function CustomMessageView({ message, cwd, onOpenFile, isProcess }: { message: C
           </svg>
         </button>
         {copyValue && (
-          <button
-            type="button"
-            data-step-action=""
+          <StepActionButton
             data-copied={copied ? "true" : undefined}
             onClick={copyContent}
             title={copied ? t("i18n.copied") : t("i18n.copyMessage")}
             aria-label={copied ? t("i18n.copied") : t("i18n.copyMessage")}
-            style={{ width: 30, display: "grid", placeItems: "center", border: "none", background: "none", cursor: "pointer", flexShrink: 0 }}
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <Icon size={12}>
               {copied ? <polyline points="20 6 9 17 4 12" /> : <CopyGlyph />}
-            </svg>
-          </button>
+            </Icon>
+          </StepActionButton>
         )}
       </div>
       {expanded && (
