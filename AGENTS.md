@@ -10,7 +10,7 @@ Design docs: `docs/subagents.md`, `docs/settings.md` (MCP, plugins, skills, proj
 npm run dev   # port 30143 (remote: https://nuc.tailb8ef79.ts.net:10446)
 ```
 
-- Typecheck: `node_modules/.bin/tsc --noEmit`; lint: `npm run lint`.
+- Typecheck: `npm run typecheck`; lint: `npm run lint` (`-- --force` or `PI_WEB_NO_CACHE=1` bypasses `.next/cache/stamps` across `test`/`lint`/`typecheck`/`build`).
 - Remote access needs `PI_WEB_ALLOWED_HOSTS=nuc.tailb8ef79.ts.net`, otherwise `proxy.ts` answers `403 Untrusted host` (DNS-rebinding guard). Already exported in `~/.zshenv` and this checkout's git-ignored `.env.development.local`; systemd services set it themselves.
 - `next build` coexists with the dev server (`.next/` vs `.next/dev/`).
 

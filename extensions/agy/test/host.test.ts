@@ -6,7 +6,7 @@ import { after, test } from "node:test";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { assistants, createSession, FAKE_CATALOG, lastText, runtime, setupEnv, sleep, until } from "./helpers.ts";
 
-const env = setupEnv("host");
+const env = setupEnv("host", {}, { wakeSettle: 100, transientRetry: 25 });
 // the catalog remembers the agy version of the last run; the fake reports another one
 fs.writeFileSync(path.join(env.home, "catalog.json"), JSON.stringify({ ...FAKE_CATALOG, agyVersion: "1.0.0", fetchedAt: Date.now() }));
 after(async () => { await runtime()?.shutdown(); });
@@ -237,14 +237,14 @@ test("/agy compact leaves Stop in force and waits for an open reply", async () =
   assert.match(lastText(session), /chunk29 $/, "the open reply kept its output");
   // Stop, then compact at once: what agy still does for the stopped work stays refused
   const run = session.prompt("SCRIPT:stoplate");
-  await sleep(300);
+  await until(() => JSON.stringify(env.prompts().at(-1)?.params.prompt ?? "").includes("SCRIPT:stoplate"), 5000);
   await session.abort();
   await run;
   await session.prompt("/agy compact");
   assert.equal(compacts(sid).length, 1);
   await until(() => env.frames().some((f) => f.lateOutcome), 5000);
   assert.equal(env.frames().find((f) => f.lateOutcome).lateOutcome, "deny");
-  await sleep(300);
+  await sleep(150);
   assert.ok(!session.messages.some((m: any) => m.role === "custom" && m.customType === "agy-wake"));
 });
 

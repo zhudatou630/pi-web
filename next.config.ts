@@ -46,6 +46,9 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     proxyClientMaxBodySize: maxBodySize(),
+    webpackBuildWorker: true,
+    parallelServerCompiles: true,
+    parallelServerBuildTraces: true,
   },
   // The root layout's metadata is per request (app/layout.tsx); streamed, Next would put the
   // manifest, icon and title tags in <body>, where Safari's Add to Home Screen never reads them.

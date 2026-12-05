@@ -117,7 +117,7 @@ function serve() {
       flaky.set(sessionId, flaky.get(sessionId)! - 1);
       // agy acts before every failure: that must not renew the retry budget
       u({ sessionUpdate: "tool_call", toolCallId: `fl${++counter}`, kind: "read", title: "Read x", status: "completed" });
-      await sleep(200);
+      await sleep(40);
       u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n" } });
       return finish("end_turn");
     }
@@ -132,7 +132,7 @@ function serve() {
         break;
       case "warn503": // the same after a tool, with words pi's auto-retry reacts to
         u({ sessionUpdate: "tool_call", toolCallId: "w5", kind: "read", title: "Read x", status: "completed" });
-        await sleep(200);
+        await sleep(40);
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ UNAVAILABLE (code 503): The service is temporarily unavailable.\n" } });
         return finish("end_turn");
       case "thoughtwarn": // multi-line executor error after discarded thinking attempts
@@ -144,11 +144,11 @@ function serve() {
         // a running background command must not mask a confirmed terminal error report into grace
         const cmd = { toolCallId: "bgw", kind: "execute", title: "sleep 10", rawInput: { CommandLine: "sleep 10", IsDaemon: false } };
         u({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
-        await sleep(200);
+        await sleep(40);
         u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "checking progress" } });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ agent executor error: generating and executing: A response attempt was discarded due to an unspecified provider stop reason\nOutput retries exhausted after 4 attempts\n" } });
         finish("end_turn");
-        await sleep(200);
+        await sleep(40);
         u({ sessionUpdate: "tool_call_update", ...cmd, status: "completed", rawOutput: { output: "done", exit_code: 0 } });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "background finished later" } });
         u({ sessionUpdate: "usage_update", used: 1500, size: 1048576 });
@@ -159,7 +159,7 @@ function serve() {
         // same as bgwarn, but prompt result + background completion + follow-up text arrive in one stdout write
         const cmd = { toolCallId: "bgwb", kind: "execute", title: "sleep 10", rawInput: { CommandLine: "sleep 10", IsDaemon: false } };
         u({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
-        await sleep(200);
+        await sleep(40);
         u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "checking progress" } });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n⚠ agent executor error: generating and executing: A response attempt was discarded due to an unspecified provider stop reason\nOutput retries exhausted after 4 attempts\n" } });
         running.delete(sessionId);
@@ -182,10 +182,10 @@ function serve() {
         u({ sessionUpdate: "tool_call", toolCallId: "call_w", name: "write_file", kind: "edit", title: "File a.txt", status: "in_progress", locations: [{ path: `${cwd}/a.txt` }], rawInput: { Path: `${cwd}/a.txt`, Content: "hi\n" } });
         await sleep(20);
         u({ sessionUpdate: "tool_call_update", toolCallId: "call_w", status: "completed", kind: "edit", title: "File a.txt", content: [{ type: "diff", path: `${cwd}/a.txt`, newText: "hi\n" }] });
-        await sleep(300);
+        await sleep(40);
         u({ sessionUpdate: "tool_call", toolCallId: "call_e", name: "edit_file", kind: "edit", title: "File a.txt", status: "in_progress", locations: [{ path: `${cwd}/a.txt` }], rawInput: { Path: `${cwd}/a.txt`, Target: "hi", Replacement: "hello" } });
         u({ sessionUpdate: "tool_call_update", toolCallId: "call_e", status: "completed", kind: "edit", content: [{ type: "diff", path: `${cwd}/a.txt`, oldText: "hi\n", newText: "hello\n" }] });
-        await sleep(300);
+        await sleep(40);
         const cmd = { toolCallId: "call_x", name: "run_command", kind: "execute", title: "ls -la", rawInput: { CommandLine: "ls -la" } };
         u({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
         u({ sessionUpdate: "tool_call_update", ...cmd, status: "pending" });
@@ -211,7 +211,7 @@ function serve() {
       case "parallel":
         u({ sessionUpdate: "tool_call", toolCallId: "p1", kind: "read", title: "Read x", status: "in_progress", locations: [{ path: "/tmp/x" }] });
         u({ sessionUpdate: "tool_call", toolCallId: "p2", kind: "read", title: "Read y", status: "in_progress", locations: [{ path: "/tmp/y" }] });
-        await sleep(400);
+        await sleep(50);
         u({ sessionUpdate: "tool_call_update", toolCallId: "p2", status: "completed", content: [{ type: "content", content: { type: "text", text: "Y" } }] });
         u({ sessionUpdate: "tool_call_update", toolCallId: "p1", status: "completed", content: [{ type: "content", content: { type: "text", text: "X" } }] });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "read both" } });
@@ -219,17 +219,18 @@ function serve() {
       case "slow":
         for (let i = 0; i < 30 && !run.cancelled; i++) {
           u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `chunk${i} ` } });
-          await sleep(100);
+          await sleep(20);
           if (run.steers.length) {
             u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `steer-received:${run.steers.splice(0).join("|")} ` } });
-            await sleep(100);
+            await sleep(20);
             break;
           }
         }
         return finish(run.cancelled ? "cancelled" : "end_turn");
       case "longtool": {
+        const ticks = Number(/SCRIPT:longtool (\d+)/.exec(text)?.[1] ?? 100);
         u({ sessionUpdate: "tool_call", toolCallId: "lt", kind: "execute", title: "sleep 30", status: "in_progress", rawInput: { CommandLine: "sleep 30" } });
-        for (let i = 0; i < 100 && !run.cancelled && !run.steers.length; i++) await sleep(50);
+        for (let i = 0; i < ticks && !run.cancelled && !run.steers.length; i++) await sleep(50);
         if (run.cancelled) {
           u({ sessionUpdate: "tool_call_update", toolCallId: "lt", status: "failed", rawOutput: { output: "" }, content: [{ type: "content", content: { type: "text", text: "" } }] });
           return finish("cancelled");
@@ -241,28 +242,28 @@ function serve() {
       case "toolsteer": {
         // realistic multi-step turn: tool runs, completes, then agy thinks on the next model call
         u({ sessionUpdate: "tool_call", toolCallId: "ts", kind: "execute", title: "work", status: "in_progress", rawInput: { CommandLine: "work" } });
-        for (let i = 0; i < 5 && !run.cancelled; i++) await sleep(50);
+        for (let i = 0; i < 4 && !run.cancelled; i++) await sleep(25);
         if (run.cancelled) {
           u({ sessionUpdate: "tool_call_update", toolCallId: "ts", status: "failed", rawOutput: { output: "" }, content: [{ type: "content", content: { type: "text", text: "" } }] });
           return finish("cancelled");
         }
         u({ sessionUpdate: "tool_call_update", toolCallId: "ts", status: "completed", rawOutput: { output: "done", exit_code: 0 } });
-        for (let i = 0; i < 40 && !run.cancelled && !run.steers.length; i++) await sleep(50);
+        for (let i = 0; i < 40 && !run.cancelled && !run.steers.length; i++) await sleep(20);
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: run.steers.length ? `steer-received:${run.steers.join("|")}` : "finished" } });
         return finish(run.cancelled ? "cancelled" : "end_turn");
       }
       case "toolsteer429": {
         u({ sessionUpdate: "tool_call", toolCallId: "ts429", kind: "execute", title: "work", status: "in_progress", rawInput: { CommandLine: "work" } });
-        await sleep(150);
+        await sleep(60);
         u({ sessionUpdate: "tool_call_update", toolCallId: "ts429", status: "completed", rawOutput: { output: "done", exit_code: 0 } });
-        for (let i = 0; i < 40 && !run.cancelled && !run.steers.length; i++) await sleep(50);
+        for (let i = 0; i < 40 && !run.cancelled && !run.steers.length; i++) await sleep(20);
         running.delete(sessionId);
         return send({ jsonrpc: "2.0", id: run.promptId, error: { code: -32603, message: "429 Too Many Requests" } });
       }
       case "twofasttools": {
         // agy finishes tool 1, then immediately runs tool 2 and ends the turn before pi drains the steer
         u({ sessionUpdate: "tool_call", toolCallId: "tf1", kind: "execute", title: "step1", status: "in_progress", rawInput: { CommandLine: "step1" } });
-        await sleep(150);
+        await sleep(60);
         u({ sessionUpdate: "tool_call_update", toolCallId: "tf1", status: "completed", rawOutput: { output: "one", exit_code: 0 } });
         u({ sessionUpdate: "tool_call", toolCallId: "tf2", kind: "read", title: "Read late.txt", status: "in_progress", rawInput: { Path: "/tmp/late.txt" } });
         u({ sessionUpdate: "tool_call_update", toolCallId: "tf2", status: "completed", content: [{ type: "content", content: { type: "text", text: "late-content" } }] });
@@ -276,9 +277,9 @@ function serve() {
         u({ sessionUpdate: "tool_call", ...bgCmd, status: "in_progress" });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "started in background. " } });
         finish("end_turn");
-        await sleep(400);
+        await sleep(50);
         u({ sessionUpdate: "tool_call_update", ...bgCmd, status: "completed", rawOutput: { output: "ok", exit_code: 0 } });
-        await sleep(100);
+        await sleep(25);
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "background job printed ok" } });
         u({ sessionUpdate: "usage_update", used: 1300, size: 1048576 });
         return;
@@ -288,7 +289,7 @@ function serve() {
         const cmd = { toolCallId: "bgs", kind: "execute", title: "sleep 1", rawInput: { CommandLine: "sleep 1", IsDaemon: false } };
         u({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
         finish("end_turn");
-        await sleep(300);
+        await sleep(50);
         u({ sessionUpdate: "tool_call_update", ...cmd, status: "completed", rawOutput: { output: "ok", exit_code: 0 } });
         // like agy 1.5.14: each model call ends with usage_update, then at once its tool calls
         u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "step one" } });
@@ -307,7 +308,7 @@ function serve() {
         const first = { toolCallId: "bgr1", kind: "execute", title: "check", rawInput: { CommandLine: "check", IsDaemon: false } };
         u({ sessionUpdate: "tool_call", ...first, status: "in_progress" });
         finish("end_turn");
-        await sleep(300);
+        await sleep(50);
         u({ sessionUpdate: "tool_call_update", ...first, status: "completed", rawOutput: { output: "bad", exit_code: 1 } });
         u({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "fix and rerun" } });
         u({ sessionUpdate: "usage_update", used: 1400, size: 1048576 });
@@ -315,7 +316,7 @@ function serve() {
         u({ sessionUpdate: "tool_call", ...rerun, status: "in_progress" });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "rerunning check " } });
         u({ sessionUpdate: "usage_update", used: 1450, size: 1048576 });
-        await sleep(300);
+        await sleep(50);
         u({ sessionUpdate: "tool_call_update", ...rerun, status: "completed", rawOutput: { output: "ok", exit_code: 0 } });
         await sleep(SETTLE * 1.5); // generating the report silently, longer than the settle window
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "rerun reported" } });
@@ -338,9 +339,9 @@ function serve() {
       }
       case "stoplate": {
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working " } });
-        for (let i = 0; i < 100 && !run.cancelled; i++) await sleep(50);
+        for (let i = 0; i < 100 && !run.cancelled; i++) await sleep(20);
         finish("cancelled");
-        await sleep(200);
+        await sleep(40);
         // agy keeps going briefly after Stop: neither may open a reply or get permission
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "late chunk" } });
         u({ sessionUpdate: "tool_call", toolCallId: "late", status: "pending", kind: "execute" });
@@ -351,18 +352,18 @@ function serve() {
       case "wakedaemon":
         u({ sessionUpdate: "tool_call", toolCallId: "wd1", kind: "execute", title: "npm run dev", status: "in_progress", rawInput: { CommandLine: "npm run dev", IsDaemon: true } });
         finish("end_turn");
-        await sleep(400);
+        await sleep(150);
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "restarting watcher " } });
         u({ sessionUpdate: "usage_update", used: 1400, size: 1048576 });
         u({ sessionUpdate: "tool_call", toolCallId: "wd2", kind: "execute", title: "npm run watch", status: "in_progress", rawInput: { CommandLine: "npm run watch", IsDaemon: true } });
-        await sleep(200);
+        await sleep(60);
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "watcher up" } });
         u({ sessionUpdate: "usage_update", used: 1450, size: 1048576 });
         return;
       case "wakequestion": {
         u({ sessionUpdate: "tool_call", toolCallId: "wq", kind: "execute", title: "npm run dev", status: "in_progress", rawInput: { CommandLine: "npm run dev", IsDaemon: true } });
         finish("end_turn");
-        await sleep(400);
+        await sleep(150);
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "need input " } });
         u({ sessionUpdate: "usage_update", used: 1350, size: 1048576 });
         const res = await ask("session/request_permission", { sessionId, toolCall: { toolCallId: "interaction_9", title: "Pick a color" }, options: [{ optionId: "r", name: "Red", kind: "allow_once" }, { optionId: "b", name: "Blue", kind: "allow_once" }] });
@@ -375,7 +376,7 @@ function serve() {
         const t = { toolCallId: "st", name: "run_command", kind: "execute", title: "pytest test_schedule.py", rawInput: { CommandLine: "pytest test_schedule.py", IsDaemon: false } };
         u({ sessionUpdate: "tool_call", ...t, status: "in_progress" });
         finish("end_turn");
-        await sleep(300);
+        await sleep(50);
         u({ sessionUpdate: "tool_call_update", ...t, status: "completed", rawOutput: { output: "3 passed", exit_code: 0 } });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "tests pass" } });
         u({ sessionUpdate: "usage_update", used: 1400, size: 1048576 });
@@ -385,7 +386,7 @@ function serve() {
         u({ sessionUpdate: "tool_call", toolCallId: "dm", kind: "execute", title: "npm run dev", status: "in_progress", rawInput: { CommandLine: "npm run dev", IsDaemon: true } });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "dev server started" } });
         finish("end_turn");
-        await sleep(600);
+        await sleep(180);
         // later, unprompted
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "daemon says hi" } });
         u({ sessionUpdate: "usage_update", used: 1400, size: 1048576 });

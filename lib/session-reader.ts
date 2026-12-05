@@ -10,6 +10,7 @@ import type { AgentMessage, ImageContent, SessionEntry, SessionHeader, SessionIn
 import type { AgentSessionWrapper } from "./rpc-manager";
 import { normalizeToolCalls, projectMessageForBrowser } from "./normalize";
 import { getMessageGroupBoundaries, getThinkingPreview, isMessageGroupBoundary, type MessageGroupMessage } from "./message-display";
+import { samePath } from "./paths";
 import { projectIdentityKey } from "./project-identity";
 import { sessionPathKey } from "./session-path";
 import { skillExpansionToCommand } from "./slash-display";
@@ -117,13 +118,14 @@ export function mergeSessionLists(
   return [...byId.values()].sort((a, b) => (b.modified > a.modified ? 1 : b.modified < a.modified ? -1 : 0));
 }
 
-async function loadAllSessions(): Promise<SessionInfo[]> {
-  const scanned = await listSessionsIncremental();
+async function loadAllSessions(agentDir?: string): Promise<SessionInfo[]> {
+  const scanned = await listSessionsIncremental(agentDir);
+  const cachePaths = !agentDir || samePath(agentDir, getAgentDir());
   const pathToId = new Map<string, string>();
   for (const s of scanned) pathToId.set(sessionPathKey(s.path), s.id);
 
   const sessions = scanned.map((s) => {
-    cacheSessionPath(s.id, s.path);
+    if (cachePaths) cacheSessionPath(s.id, s.path);
     const originSessionId = s.parentSessionPath ? pathToId.get(sessionPathKey(s.parentSessionPath)) : undefined;
     const subagent = s.subagentRelation ?? null;
     return {
@@ -152,7 +154,10 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
   return attachSessionProjectInfo(sessions);
 }
 
-export async function listAllSessions(options: { force?: boolean } = {}): Promise<SessionInfo[]> {
+export async function listAllSessions(options: { force?: boolean; agentDir?: string } = {}): Promise<SessionInfo[]> {
+  if (options.agentDir && !samePath(options.agentDir, getAgentDir())) {
+    return loadAllSessions(options.agentDir);
+  }
   if (options.force) invalidateSessionListCache();
   const generation = globalThis.__piSessionListGeneration ?? 0;
 

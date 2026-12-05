@@ -6,7 +6,7 @@ import { after, test } from "node:test";
 import { isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { assistants, createSession, lastText, runtime, setupEnv, sleep, until } from "./helpers.ts";
 
-const env = setupEnv("e2e", {}, { wakeSettle: 400, transientRetry: 50 });
+const env = setupEnv("e2e", {}, { wakeSettle: 100, transientRetry: 25 });
 after(async () => { await runtime()?.shutdown(); });
 
 test("text + thinking stream; only the user's text reaches agy", async () => {
@@ -111,7 +111,7 @@ test("parallel tool calls land in one assistant message", async () => {
 test("abort sends session/cancel; the next prompt works", async () => {
   const { session } = await createSession(env);
   const run = session.prompt("SCRIPT:slow");
-  await sleep(400);
+  await until(() => JSON.stringify(session.state.streamingMessage ?? "").includes("chunk0"), 5000);
   await session.abort();
   await run;
   assert.equal(assistants(session).at(-1).stopReason, "aborted");
@@ -192,7 +192,7 @@ test("Google's transient NOT_FOUND is retried silently, at most twice, then show
     assert.equal(continuations() - before, 0);
     assert.doesNotMatch(shown(stopped), /⚠/);
   } finally {
-    runtime().timing.transientRetry = 50;
+    runtime().timing.transientRetry = 25;
   }
 });
 
@@ -314,7 +314,7 @@ test("Stop while waiting for a background command cancels it and ends the reply"
   const { session } = await createSession(env);
   const run = session.prompt("SCRIPT:bglong");
   await until(() => session.messages.some((m: any) => m.role === "assistant" && JSON.stringify(m.content).includes("agy_bash")), 5000);
-  await sleep(300);
+  await sleep(60);
   await session.abort();
   await run;
   assert.equal(assistants(session).at(-1).stopReason, "aborted");

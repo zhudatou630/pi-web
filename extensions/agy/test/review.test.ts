@@ -5,7 +5,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { assistants, createSession, lastText, runtime, setupEnv, sleep, until } from "./helpers.ts";
 
-const SETTLE = 400;
+const SETTLE = 100;
 const env = setupEnv("review", {}, { wakeSettle: SETTLE, cancelWait: 1500 });
 after(async () => { await runtime()?.shutdown(); });
 
@@ -38,7 +38,7 @@ test("steer during a streaming tool-less reply keeps the reply intact and lands 
   const run = session.prompt("SCRIPT:slow");
   await until(() => JSON.stringify(session.state.streamingMessage ?? "").includes("chunk0"), 5000);
   await session.prompt("kiwi", { streamingBehavior: "steer" });
-  await sleep(150);
+  await sleep(50);
   assert.equal(promptsWith("kiwi").length, 0, "steer waits in pi's queue instead of interrupting mid-stream");
   await run;
   await until(() => !session.isStreaming, 8000);
@@ -89,7 +89,7 @@ test("draining an ended turn ahead of a queued steer preserves late mirror tool 
 
 test("queued steers (plain text and multi-skill) wait for pi delivery so queue recall stays intact", async () => {
   const { session } = await createSession(env);
-  const run = session.prompt("SCRIPT:longtool");
+  const run = session.prompt("SCRIPT:longtool 8");
   await until(() => session.messages.some((m: any) => m.role === "assistant" && m.content.some((c: any) => c.type === "toolCall")), 5000);
   const plainSteer = "queued-plain-steer";
   const multiSkillSteer = [
@@ -99,7 +99,7 @@ test("queued steers (plain text and multi-skill) wait for pi delivery so queue r
   ].join("\n\n");
   await session.prompt(plainSteer, { streamingBehavior: "steer" });
   await session.prompt(multiSkillSteer, { streamingBehavior: "steer" });
-  await sleep(100);
+  await sleep(60);
   // Neither is sent early, so recalling the queue drops both before agy ever sees them.
   assert.equal(promptsWith(plainSteer).length, 0);
   assert.equal(promptsWith("queued-multi-skill").length, 0);
@@ -142,7 +142,7 @@ test("/agy restart during a mirror wait drains without a cold resume", async () 
 test("/agy new while agy is working ends the turn instead of hanging", async () => {
   const { session } = await createSession(env);
   const run = session.prompt("SCRIPT:slow");
-  await sleep(300);
+  await until(() => JSON.stringify(session.state.streamingMessage ?? "").includes("chunk0"), 5000);
   await session.prompt("/agy new");
   await Promise.race([run, sleep(4000).then(() => { throw new Error("hung"); })]);
   assert.notEqual(assistants(session).at(-1).stopReason, "stop");
@@ -150,18 +150,24 @@ test("/agy new while agy is working ends the turn instead of hanging", async () 
 
 test("a prompt agy never answers after Stop immediately releases its process", { timeout: 20_000 }, async () => {
   const { session } = await createSession(env);
-  const run = session.prompt("SCRIPT:hang");
-  await until(() => promptsWith("SCRIPT:hang").length === 1, 5000);
-  const wedged = runtime().sessions.get(promptsWith("SCRIPT:hang")[0].params.sessionId);
-  await sleep(200);
-  await session.abort();
-  await run; // gives up after the cancel wait
   const rt = runtime();
-  assert.equal(assistants(session).at(-1).stopReason, "aborted");
-  assert.ok(!rt.sessions.has(wedged.id));
-  await until(() => !wedged.proc.alive);
-  await session.prompt("after hang");
-  assert.match(lastText(session), /echo\[.*\]: after hang/, "the broken session is replaced and works");
+  const previousCancelWait = rt.timing.cancelWait;
+  rt.timing.cancelWait = 220;
+  try {
+    const run = session.prompt("SCRIPT:hang");
+    await until(() => promptsWith("SCRIPT:hang").length === 1, 5000);
+    const wedged = rt.sessions.get(promptsWith("SCRIPT:hang")[0].params.sessionId);
+    await sleep(40);
+    await session.abort();
+    await run; // gives up after the cancel wait
+    assert.equal(assistants(session).at(-1).stopReason, "aborted");
+    assert.ok(!rt.sessions.has(wedged.id));
+    await until(() => !wedged.proc.alive);
+    await session.prompt("after hang");
+    assert.match(lastText(session), /echo\[.*\]: after hang/, "the broken session is replaced and works");
+  } finally {
+    rt.timing.cancelWait = previousCancelWait;
+  }
 });
 
 test("a background command whose final status never comes stops holding the reply after long silence", async () => {
@@ -220,7 +226,7 @@ test("after Stop, a denied late command neither wakes the session nor holds the 
   await run;
   await until(() => env.frames().some((f) => f.lateOutcome), 5000);
   assert.equal(env.frames().find((f) => f.lateOutcome).lateOutcome, "deny");
-  await sleep(500);
+  await sleep(120);
   assert.ok(!session.messages.some((m: any) => m.role === "custom" && m.customType === "agy-wake"));
   const rt = runtime();
   const s = rt.sessions.get(sid);

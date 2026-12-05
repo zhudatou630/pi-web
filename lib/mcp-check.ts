@@ -76,6 +76,11 @@ export async function prepareEntry(entry: McpEntry, parsers: McpValueParsers, cw
   return { ...entry, config: { ...config, timeout: Math.min(config.timeout ?? 60, 15) } };
 }
 
+export interface McpCheckTimeouts {
+  deadlineMs?: number;
+  closeMs?: number;
+}
+
 /**
  * One overall 20 s deadline; cleanup never waits more than another 2 s. `providerToken` serves
  * servers with `auth.provider`, like a session's model registry does.
@@ -83,11 +88,15 @@ export async function prepareEntry(entry: McpEntry, parsers: McpValueParsers, cw
 export async function checkSafeMcpServers(
   loaded: Promise<{ servers: McpEntry[]; errors: string[] }>, cwd: string, agentDir: string,
   providerToken?: (provider: string) => Promise<string | undefined>,
+  timeouts?: McpCheckTimeouts,
 ): Promise<McpCheckResponse> {
+  const deadlineMs = timeouts?.deadlineMs ?? 20_000;
+  const closeMs = timeouts?.closeMs ?? 2_000;
   const controller = new AbortController();
   const connections: Connection[] = [];
   const transports = new Set<Transport>();
-  const deadline = setTimeout(() => controller.abort(new Error("MCP check exceeded 20 seconds")), 20_000);
+  const deadlineLabel = deadlineMs % 1000 === 0 ? `${deadlineMs / 1000} seconds` : `${deadlineMs} ms`;
+  const deadline = setTimeout(() => controller.abort(new Error(`MCP check exceeded ${deadlineLabel}`)), deadlineMs);
   const closeTransports = () => {
     for (const transport of transports) void Promise.resolve().then(() => transport.close()).catch(() => undefined);
   };
@@ -142,6 +151,6 @@ export async function checkSafeMcpServers(
     clearTimeout(deadline);
     controller.abort(); // Also stops commands and prevents a late transport from being started.
     closeTransports();
-    await within(Promise.all(connections.map((connection) => Promise.resolve().then(() => connection.close()).catch(() => undefined))), 2_000, "MCP close timed out").catch(() => undefined);
+    await within(Promise.all(connections.map((connection) => Promise.resolve().then(() => connection.close()).catch(() => undefined))), closeMs, "MCP close timed out").catch(() => undefined);
   }
 }

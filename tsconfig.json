@@ -38,6 +38,9 @@
   ],
   "exclude": [
     "node_modules",
-    "extensions/agy"
+    "extensions/agy",
+    ".pi",
+    ".claude",
+    "test-results"
   ]
 }

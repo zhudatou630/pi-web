@@ -6,7 +6,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p .",
     "smoke": "node test/smoke-real-agy.ts",
     "acp:tail": "node scripts/acp-tail.ts"

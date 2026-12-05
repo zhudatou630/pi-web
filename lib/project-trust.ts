@@ -111,7 +111,7 @@ export function autoTrustRefusal(cwd: string, knownProjectRoots: Iterable<string
 export async function assertAutoTrustable(cwd: string, makeError: (message: string) => Error, agentDir = getAgentDir()): Promise<void> {
   // Loaded on use: session-reader imports modules that import this one.
   const { listAllSessions } = await import("./session-reader");
-  const sessions = await listAllSessions();
+  const sessions = await listAllSessions({ agentDir });
   const refusal = autoTrustRefusal(cwd, sessions.map((session) => session.projectRoot ?? session.cwd), homedir(), agentDir);
   if (refusal) throw makeError(refusal);
 }

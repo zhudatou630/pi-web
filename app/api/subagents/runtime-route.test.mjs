@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
 
@@ -115,11 +118,17 @@ test("subagent route validates actions and rejects commands after completion", a
 test("subagent GET returns 404 for an unknown session", async (t) => {
   const previousRegistry = globalThis.__piSessions;
   const previousRuns = globalThis.__piSubagentRuns;
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const tempAgentDir = mkdtempSync(join(tmpdir(), "pi-subagent-route-404-"));
+  process.env.PI_CODING_AGENT_DIR = tempAgentDir;
   globalThis.__piSessions = new Map();
   globalThis.__piSubagentRuns = new Map();
   t.after(() => {
     globalThis.__piSessions = previousRegistry;
     globalThis.__piSubagentRuns = previousRuns;
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    rmSync(tempAgentDir, { recursive: true, force: true });
   });
 
   const missingId = `missing-subagent-${Date.now()}`;

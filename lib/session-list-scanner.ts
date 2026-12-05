@@ -9,6 +9,7 @@ import type { Dirent } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
+import { samePath } from "./paths";
 import { SIDE_CHAT_HEADER_KEY, sideChatParentId } from "./side-chat";
 import { getSessionFirstMessagePreview, SESSION_FIRST_MESSAGE_PREVIEW_MAX_LENGTH } from "./session-display-title";
 import { IMAGE_RESULT_TYPE } from "./image-generation";
@@ -596,15 +597,14 @@ function queueIndexPersist(path: string, index: Map<string, IndexEntry>): void {
  * when their sampled prefix is unchanged. Output ordering matches the SDK
  * catalogue (modified descending).
  */
-export async function listSessionsIncremental(): Promise<ScannedSessionInfo[]> {
-	const agentDir = getAgentDir();
+export async function listSessionsIncremental(agentDir = getAgentDir()): Promise<ScannedSessionInfo[]> {
 	const persistPath = indexFilePath(agentDir);
 	loadPersistedIndex(persistPath);
 	const index = getIndex();
 
 	const sessionsDir = join(agentDir, "sessions");
 	const files = await enumerateSessionFiles(sessionsDir);
-	if (globalThis.__piWebScanIndexPath === persistPath) {
+	if (samePath(agentDir, getAgentDir()) && globalThis.__piWebScanIndexPath === persistPath) {
 		globalThis.__piSessionMembership = { files: new Set(files) };
 	}
 

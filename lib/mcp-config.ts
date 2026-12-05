@@ -14,7 +14,7 @@ import { assertAutoTrustable, getProjectTrustStatus, trustProjectAutomatically a
 import { ProjectNotTrustedError, resolveScopedResources } from "./project-resource-overrides";
 import { isRecord, McpConfigError, loadSafeMcpConfig, readMcpConfigFile, type McpConfigValidator, type McpEntry } from "./mcp-config-read";
 import { editMcpConfigFile, patchMcpServer } from "./mcp-config-file";
-import { checkSafeMcpServers } from "./mcp-check";
+import { checkSafeMcpServers, type McpCheckTimeouts } from "./mcp-check";
 
 export const MCP_EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
 export type McpExposure = (typeof MCP_EXPOSURES)[number];
@@ -307,7 +307,7 @@ export async function copyMcpOverrides(sourceCwd: string, targetCwd: string, age
  * named `only`), then disconnects.
  */
 export async function checkMcpServers(
-  cwd: string | null, agentDir = getAgentDir(), only?: string,
+  cwd: string | null, agentDir = getAgentDir(), only?: string, timeouts?: McpCheckTimeouts,
 ): Promise<McpCheckResponse> {
   const directory = cwd ?? homedir();
   let trusted = false;
@@ -328,7 +328,7 @@ export async function checkMcpServers(
       .then((services) => new ModelRegistry(services.modelRuntime));
     return (await registry).getApiKeyForProvider(provider);
   };
-  const result = await checkSafeMcpServers(loaded, directory, agentDir, providerToken);
+  const result = await checkSafeMcpServers(loaded, directory, agentDir, providerToken, timeouts);
   if (cwd && !trusted && existsSync(mcpConfigPath("project", cwd, agentDir))) {
     result.note = "Project mcp.json is ignored because the project is not trusted";
   }

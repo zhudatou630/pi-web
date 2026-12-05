@@ -2,6 +2,7 @@ node_modules/
 dist/
 *.log
 *.tmp
+*.tsbuildinfo
 .env
 # local pi project settings
 .pi/

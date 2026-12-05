@@ -1,2 +1,2 @@
-#!/bin/sh
-exec node "$(dirname "$0")/fake-agent.ts" "$@"
+#!/usr/bin/env node
+import "./fake-agent.ts";
