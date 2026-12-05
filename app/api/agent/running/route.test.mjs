@@ -118,17 +118,9 @@ test("scheduled routine cache expires on once fire time, invalidates on file edi
 
   const store = new RoutineStore();
   const baseRoutine = (overrides) => ({
-    id: "r1",
-    name: "One shot",
-    prompt: "Run once",
-    enabled: true,
-    timeoutMinutes: 30,
-    schedule: { kind: "once", at: "2026-06-01T09:01" },
-    target: { kind: "new_session", cwd: projectDir },
-    createdAt: baseDate.toISOString(),
-    updatedAt: baseDate.toISOString(),
-    runs: [],
-    ...overrides,
+    id: "r1", name: "One shot", prompt: "Run once", enabled: true, timeoutMinutes: 30,
+    schedule: { kind: "once", at: "2026-06-01T09:01" }, target: { kind: "new_session", cwd: projectDir },
+    createdAt: baseDate.toISOString(), updatedAt: baseDate.toISOString(), runs: [], ...overrides,
   });
   const writeRoutines = async (routines) => {
     await mkdir(join(agentDir, "pi-web"), { recursive: true });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { makeJiti, makeTempDir } from "../../../lib/__fixtures__/test-helpers.mjs";
+import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -30,25 +30,14 @@ test("lists auto-discovered top-level extensions", async () => {
   assert.equal(response.status, 200);
   assert.deepEqual(body.packages, []);
   assert.deepEqual(body.standaloneExtensions, [{
-    kind: "extension",
-    name: "rtk",
-    path: join(agentDir, "extensions", "rtk.ts"),
-    relativePath: "extensions/rtk.ts",
-    scope: "global",
-    enabled: true,
-    globalEnabled: true,
+    kind: "extension", name: "rtk", path: join(agentDir, "extensions", "rtk.ts"),
+    relativePath: "extensions/rtk.ts", scope: "global", enabled: true, globalEnabled: true,
     projectOverride: "inherit",
   }]);
   assert.equal(body.totals.extensions, 1);
 });
 
-function post(body) {
-  return POST(new Request("http://localhost/api/plugins", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Host: "localhost" },
-    body: JSON.stringify({ cwd, ...body }),
-  }));
-}
+const post = (body) => POST(jsonReq("/api/plugins", "POST", { cwd, ...body }));
 
 test("switches a single package skill globally without touching the rest of the package", async () => {
   const pkg = join(root, "pkg");

@@ -225,10 +225,131 @@ function parkedNewSessionDraftKey(cwd: string): string {
   return `parked-new:${cwd}`;
 }
 
-function forgetRequestedCwd(router: ReturnType<typeof useRouter>): void {
-  const search = window.location.search.replace(/^\?/, "");
+export function forgetRequestedCwd(router: Pick<ReturnType<typeof useRouter>, "replace">, location = window.location): void {
+  const search = location.search.replace(/^\?/, "");
   const next = withoutCwdParameter(search);
-  if (next !== search) router.replace(`${window.location.pathname}${next ? `?${next}` : ""}`, { scroll: false });
+  if (next !== search) router.replace(`${location.pathname}${next ? `?${next}` : ""}`, { scroll: false });
+}
+
+type Ref<T> = { current: T };
+
+export function persistSessionLayout(key: string, value: () => string | null, restored = true): boolean {
+  if (!restored) return true;
+  try {
+    const raw = value();
+    if (raw === null) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, raw);
+    return true;
+  } catch { return false; }
+}
+
+class CwdValidationError extends Error {
+  constructor(message: string, readonly missing: boolean) { super(message); }
+}
+
+export async function validateCwd(cwd: string, signal?: AbortSignal) {
+  const response = await fetch("/api/cwd/validate", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd }), signal,
+  });
+  const data = await response.json().catch(() => ({})) as { cwd?: string; projectKey?: string; projectRoot?: string; error?: string };
+  signal?.throwIfAborted();
+  if (!response.ok || !data.cwd) throw new CwdValidationError(data.error ?? `HTTP ${response.status}`, missingCwdFromBody(data) !== null);
+  return { ...data, cwd: data.cwd };
+}
+
+export async function validateRequestedCwd(cwd: string, signal: AbortSignal, ready: (cwd: string) => void, failed: (message: string, missing: boolean) => void) {
+  try { ready((await validateCwd(cwd, signal)).cwd); }
+  catch (error) {
+    if (!signal.aborted) failed(errorMessage(error), error instanceof CwdValidationError && error.missing);
+  }
+}
+
+export function trackMountedChatTab(keys: Set<string>, element: Pick<HTMLElement, "dataset"> | null) {
+  if (!element) return;
+  const key = element.dataset.mountKey!;
+  keys.add(key);
+  return () => { keys.delete(key); };
+}
+
+export function shouldMountChatTab(keys: ReadonlySet<string>, key: string, current: boolean) {
+  return current || keys.has(key);
+}
+
+export function sessionLeaseIds(tabs: readonly ChatTabItem[], selectedId?: string) {
+  if (tabs.length === 0) return selectedId ? [selectedId] : [];
+  return tabs.flatMap((tab) => tab.kind === "session" && tab.session ? [tab.session.id] : []);
+}
+
+export function pruneBranchCache(cache: Map<string, unknown>, previous: ReadonlySet<string>, openIds: Iterable<string>) {
+  const next = new Set(openIds);
+  // Only evict removed sessions: a child can report new branches before chatTabs catches up.
+  for (const id of previous) if (!next.has(id)) cache.delete(id);
+  return next;
+}
+
+export function scheduleExplorerRefresh(timer: Ref<ReturnType<typeof setTimeout> | null>, refresh: () => void) {
+  if (timer.current) return;
+  timer.current = setTimeout(() => { timer.current = null; refresh(); }, EXPLORER_REFRESH_MS);
+}
+
+export function createSplitDragHandlers(
+  containerRef: Ref<HTMLDivElement | null>, headerRef: Ref<HTMLDivElement | null>, handleRef: Ref<HTMLDivElement | null>,
+  commit: (ratio: number) => void,
+) {
+  let drag: { pointerId: number; ratio: number } | null = null;
+  const preview = ({ pointerId, clientX }: React.PointerEvent<HTMLDivElement>) => {
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const { min, max } = getChatSplitRatioBounds(rect.width);
+    const ratio = Math.max(min, Math.min(max, (clientX - rect.left) / rect.width));
+    drag = { pointerId, ratio };
+    const width = `${ratio * 100}%`;
+    container.style.gridTemplateColumns = `${width} 0 minmax(0, 1fr)`;
+    if (headerRef.current) headerRef.current.style.width = width;
+    handleRef.current?.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+  };
+  const end = ({ pointerId }: React.PointerEvent<HTMLDivElement>) => {
+    if (drag?.pointerId !== pointerId) return;
+    const { ratio } = drag;
+    drag = null;
+    commit(ratio);
+  };
+  return {
+    onPointerDown(event: React.PointerEvent<HTMLDivElement>) {
+      if (!event.isPrimary || event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      preview(event);
+    },
+    onPointerMove(event: React.PointerEvent<HTMLDivElement>) { if (drag?.pointerId === event.pointerId) preview(event); },
+    onPointerUp: end, onPointerCancel: end, onLostPointerCapture: end,
+  };
+}
+
+export function hydrateChatTabs(tabs: ChatTabItem[], catalog: ReadonlyMap<string, SessionInfo>) {
+  let changed = false;
+  const next = tabs.map((tab) => {
+    const full = tab.kind === "session" && catalog.get(tab.id);
+    if (!full) return tab;
+    const session = mergeCatalogRow(tab.session, full);
+    const title = getSessionDisplayTitle(full);
+    const projectKey = session?.projectKey ?? full.cwd;
+    if (session === tab.session && title === tab.title && projectKey === tab.projectKey) return tab;
+    changed = true;
+    return { ...tab, title, session, projectKey };
+  });
+  return changed ? next : tabs;
+}
+
+export function hydrateSelectedSession(current: SessionInfo | null, row: SessionInfo) {
+  return current?.id === row.id ? mergeCatalogRow(current, row) : current;
+}
+
+export function recoverCwd(activeCwd: string | null, hasSessions: boolean, projectPaths: readonly string[]) {
+  const cwd = activeCwd ?? (!hasSessions ? projectPaths[0] : undefined);
+  return cwd ? { kind: "direct" as const, cwd } : hasSessions ? { kind: "adopt" as const } : { kind: "pick" as const };
 }
 
 export function AppShell() {
@@ -380,12 +501,7 @@ export function AppShell() {
   // Chat Tabs & Split View State
   const [chatTabs, setChatTabs] = useState<ChatTabItem[]>([]);
   const mountedTabKeys = useRef(new Set<string>());
-  const trackMountedTab = useCallback((element: HTMLDivElement | null) => {
-    if (!element) return;
-    const key = element.dataset.mountKey!;
-    mountedTabKeys.current.add(key);
-    return () => { mountedTabKeys.current.delete(key); };
-  }, []);
+  const trackMountedTab = useCallback((element: HTMLDivElement | null) => trackMountedChatTab(mountedTabKeys.current, element), []);
   const [draftTabsRestored, setDraftTabsRestored] = useState(false);
   const [chatWorkspaceRestored, setChatWorkspaceRestored] = useState(false);
   const [draftTabsPersistenceFailed, setDraftTabsPersistenceFailed] = useState(false);
@@ -395,24 +511,11 @@ export function AppShell() {
   const selectedSessionId = selectedSession?.id;
   useEffect(() => {
     const selected = selectedSessionId && sessionCatalog.find((row) => row.id === selectedSessionId);
-    if (selected) setSelectedSession((prev) => prev?.id === selected.id ? mergeCatalogRow(prev, selected) : prev);
+    if (selected) setSelectedSession((prev) => hydrateSelectedSession(prev, selected));
   }, [selectedSessionId, sessionCatalog]);
   useEffect(() => {
     const byId = new Map(sessionCatalog.map((row) => [row.id, row]));
-    setChatTabs((prev) => {
-      let changed = false;
-      const next = prev.map((tab) => {
-        const full = tab.kind === "session" && byId.get(tab.id);
-        if (!full) return tab;
-        const session = mergeCatalogRow(tab.session, full);
-        const title = getSessionDisplayTitle(full);
-        const projectKey = session?.projectKey ?? full.cwd;
-        if (session === tab.session && title === tab.title && projectKey === tab.projectKey) return tab;
-        changed = true;
-        return { ...tab, title, session, projectKey };
-      });
-      return changed ? next : prev;
-    });
+    setChatTabs((prev) => hydrateChatTabs(prev, byId));
   }, [sessionCatalog]);
   const [activeChatTabId, setActiveChatTabId] = useState<string | null>(null);
   const activeChatTabIdRef = useRef<string | null>(null);
@@ -428,15 +531,11 @@ export function AppShell() {
   const [chatSplitRatio, setChatSplitRatio] = useState<number>(0.5);
   const chatPanesContainerRef = useRef<HTMLDivElement>(null);
   const splitHeaderRef = useRef<HTMLDivElement>(null);
-  const splitDragRef = useRef<{ pointerId: number; ratio: number } | null>(null);
   // Width lives in a ref: a per-pixel state update re-rendered the whole app on every panel-resize frame.
   const chatPanesWidthRef = useRef(CHAT_SPLIT_MIN_WIDTH);
   const splitHandleRef = useRef<HTMLDivElement>(null);
   const [chatPanesWide, setChatPanesWide] = useState(true);
-  const openSessionLeaseIds = useMemo(() => {
-    if (chatTabs.length === 0) return selectedSession?.id ? [selectedSession.id] : [];
-    return chatTabs.flatMap((tab) => (tab.kind === "session" && tab.session ? [tab.session.id] : []));
-  }, [chatTabs, selectedSession?.id]);
+  const openSessionLeaseIds = useMemo(() => sessionLeaseIds(chatTabs, selectedSession?.id), [chatTabs, selectedSession?.id]);
   useOpenSessionLeases(openSessionLeaseIds);
   const handleDraftChange = useCallback((draftKey: string, value: string, imageCount: number) => {
     const dirty = Boolean(value.trim() || imageCount > 0);
@@ -494,17 +593,8 @@ export function AppShell() {
         ? [{ draftKey: tab.newSessionDraftKey, cwd: tab.newSessionCwd, title: tab.title }]
         : []
     ));
-    if (stored.length === 0) {
-      try { window.sessionStorage.removeItem(DRAFT_TABS_STORAGE_KEY); } catch { /* no drafts to recover */ }
-      setDraftTabsPersistenceFailed(false);
-      return;
-    }
-    try {
-      window.sessionStorage.setItem(DRAFT_TABS_STORAGE_KEY, JSON.stringify(stored));
-      setDraftTabsPersistenceFailed(false);
-    } catch {
-      setDraftTabsPersistenceFailed(true);
-    }
+    const saved = persistSessionLayout(DRAFT_TABS_STORAGE_KEY, () => stored.length ? JSON.stringify(stored) : null);
+    setDraftTabsPersistenceFailed(stored.length > 0 && !saved);
   }, [chatTabs, draftTabsRestored]);
   const [searchTarget, setSearchTarget] = useState<{ sessionId: string; entryId: string; blockIndex?: number } | null>(null);
   const handleSearchTargetHandled = useCallback((target: { sessionId: string; entryId: string }) => {
@@ -673,12 +763,7 @@ export function AppShell() {
   const branchDataCacheRef = useRef<Map<string, { tree: SessionTreeNode[]; activeLeafId: string | null; onLeafChange: ((leafId: string | null, anchorEntryId?: string) => void) | undefined }>>(new Map());
   const previousBranchSessionIdsRef = useRef(new Set<string>());
   useEffect(() => {
-    const openSessionIds = new Set(openSessionLeaseIds);
-    // Only evict removed sessions: a child can report new branches before chatTabs catches up.
-    for (const sessionId of previousBranchSessionIdsRef.current) {
-      if (!openSessionIds.has(sessionId)) branchDataCacheRef.current.delete(sessionId);
-    }
-    previousBranchSessionIdsRef.current = openSessionIds;
+    previousBranchSessionIdsRef.current = pruneBranchCache(branchDataCacheRef.current, previousBranchSessionIdsRef.current, openSessionLeaseIds);
   }, [openSessionLeaseIds]);
   const [, refreshBranchControls] = useState(0);
   const sendAgentCommand = useCallback(async <T = unknown>(sid: string, command: Record<string, unknown>): Promise<T> => {
@@ -1183,34 +1268,19 @@ export function AppShell() {
   }, []);
 
   useEffect(() => {
-    if (!panelTabsRestored) return;
-    try {
-      window.sessionStorage.setItem(TERMINAL_TABS_KEY, JSON.stringify({
-        tabs: terminalTabs.map(({ id, cwd }) => ({ id, cwd })),
-        activeId: activeFileTabId,
-        open: rightPanelOpen,
-      }));
-    } catch { /* storage is optional */ }
+    persistSessionLayout(TERMINAL_TABS_KEY, () => JSON.stringify({
+      tabs: terminalTabs.map(({ id, cwd }) => ({ id, cwd })), activeId: activeFileTabId, open: rightPanelOpen,
+    }), panelTabsRestored);
   }, [terminalTabs, activeFileTabId, rightPanelOpen, panelTabsRestored]);
 
   useEffect(() => {
-    if (!panelTabsRestored) return;
-    try {
-      window.sessionStorage.setItem(PANEL_VIEW_KEY, JSON.stringify({ view: panelView, open: rightPanelOpen && activeFileTabId === null }));
-    } catch { /* storage is optional */ }
+    persistSessionLayout(PANEL_VIEW_KEY, () => JSON.stringify({ view: panelView, open: rightPanelOpen && activeFileTabId === null }), panelTabsRestored);
   }, [panelView, activeFileTabId, rightPanelOpen, panelTabsRestored]);
 
   useEffect(() => {
-    if (!panelTabsRestored) return;
-    try {
-      if (browserPage) {
-        window.sessionStorage.setItem(BROWSER_TAB_KEY, JSON.stringify({
-          url: browserPage.url,
-          active: activeFileTabId === BROWSER_TAB_ID,
-          open: rightPanelOpen,
-        }));
-      } else window.sessionStorage.removeItem(BROWSER_TAB_KEY);
-    } catch { /* storage is optional */ }
+    persistSessionLayout(BROWSER_TAB_KEY, () => browserPage ? JSON.stringify({
+      url: browserPage.url, active: activeFileTabId === BROWSER_TAB_ID, open: rightPanelOpen,
+    }) : null, panelTabsRestored);
   }, [browserPage, activeFileTabId, rightPanelOpen, panelTabsRestored]);
 
   // Keep the order complete: new tabs land at the end, closed ones drop out (a reopened file appends again).
@@ -1218,20 +1288,15 @@ export function AppShell() {
     if (!panelTabsRestored) return;
     const ids = panelTabs.map((tab) => tab.id);
     setPanelTabOrder((order) => order.length === ids.length && order.every((id, index) => id === ids[index]) ? order : ids);
-    try {
-      window.sessionStorage.setItem(PANEL_TAB_ORDER_KEY, JSON.stringify(ids));
-    } catch { /* storage is optional */ }
+    persistSessionLayout(PANEL_TAB_ORDER_KEY, () => JSON.stringify(ids));
   }, [panelTabs, panelTabsRestored]);
 
   const persistFileTabs = useCallback(() => {
     if (!panelTabsRestored) return;
     const current = filePersistenceRef.current;
-    try {
-      window.sessionStorage.setItem(FILE_TABS_KEY, serializeFileTabs({
-        ...current,
-        tabs: mergeFileViewerStates(current.tabs, latestFileViewerStatesRef.current),
-      }));
-    } catch { /* storage is optional */ }
+    persistSessionLayout(FILE_TABS_KEY, () => serializeFileTabs({
+      ...current, tabs: mergeFileViewerStates(current.tabs, latestFileViewerStatesRef.current),
+    }));
   }, [panelTabsRestored]);
 
   useEffect(() => {
@@ -1328,35 +1393,19 @@ export function AppShell() {
     setInitialCwdStatus("validating");
     setInitialCwdError(null);
 
-    let missing = false;
-    void fetch("/api/cwd/validate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd: requestedCwd }),
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({})) as { cwd?: string; error?: string };
-        if (!response.ok || !data.cwd) {
-          missing = missingCwdFromBody(data) !== null;
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-
-        // The sidebar will notify us when it adopts this cwd. Avoid remounting
-        // the just-created empty chat during that initial synchronization.
-        suppressCwdBumpRef.current = true;
-        const draftId = `initial:${requestedCwd}`;
-        setNewSessionDraftId(draftId);
-        activeNewSessionDraftKeyRef.current = `new:${draftId}:${data.cwd}`;
-        setNewSessionCwd(data.cwd);
-        setInitialCwdStatus("ready");
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        if (missing) forgetRequestedCwd(router);
-        setInitialCwdError(error instanceof Error ? error.message : String(error));
-        setInitialCwdStatus("error");
-      });
+    void validateRequestedCwd(requestedCwd, controller.signal, (cwd) => {
+      // Sidebar adoption must not remount the just-created composer.
+      suppressCwdBumpRef.current = true;
+      const draftId = `initial:${requestedCwd}`;
+      setNewSessionDraftId(draftId);
+      activeNewSessionDraftKeyRef.current = `new:${draftId}:${cwd}`;
+      setNewSessionCwd(cwd);
+      setInitialCwdStatus("ready");
+    }, (message, missing) => {
+      if (missing) forgetRequestedCwd(router);
+      setInitialCwdError(message);
+      setInitialCwdStatus("error");
+    });
 
     return () => controller.abort();
   }, [initialNavigation.requestedCwd, requestedCwdDismissed, router]);
@@ -1389,6 +1438,15 @@ export function AppShell() {
       worktrees: shownWorktrees?.worktrees,
     }) : shownCwd !== activeCwd) setActiveCwd(shownCwd);
   }
+
+  const resetChatDetails = useCallback(() => {
+    setBranchTree([]);
+    setBranchActiveLeafId(null);
+    setSystemPrompt(null);
+    setSystemTools(null);
+    setSystemInfoLoading(false);
+    setActiveTopPanel(null);
+  }, []);
 
   const handleCwdChange = useCallback((
     cwd: string | null,
@@ -1456,14 +1514,9 @@ export function AppShell() {
       return prev;
     });
     setSessionKey((k) => k + 1);
-    setBranchTree([]);
-    setBranchActiveLeafId(null);
-    setSystemPrompt(null);
-    setSystemTools(null);
-    setSystemInfoLoading(false);
-    setActiveTopPanel(null);
+    resetChatDetails();
     router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false });
-  }, [activeCwd, newSessionCwd, router, selectedSession, translate]);
+  }, [activeCwd, newSessionCwd, resetChatDetails, router, selectedSession, translate]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number, pinned = false, inPlace = false) => {
     setMainView("chat");
@@ -1559,15 +1612,10 @@ export function AppShell() {
       }
     }
     setSessionKey((k) => k + 1);
-    setBranchTree([]);
-    setBranchActiveLeafId(null);
-    setSystemPrompt(null);
-    setSystemTools(null);
-    setSystemInfoLoading(false);
-    setActiveTopPanel(null);
+    resetChatDetails();
     if (isMobile) setSidebarOpen(false);
     router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false });
-  }, [router, isMobile, translate]);
+  }, [router, isMobile, resetChatDetails, translate]);
 
   // Every explicit open shares selection cleanup, pane routing and mobile navigation.
   const handlePinSession = useCallback((session: SessionInfo) => {
@@ -1743,13 +1791,7 @@ export function AppShell() {
   // The tree reloads as a run writes and when the window regains focus (#1144):
   // at most one reload a second, shared by every chat pane. No watcher, no polling.
   const explorerRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const requestExplorerRefresh = useCallback(() => {
-    if (explorerRefreshTimerRef.current) return;
-    explorerRefreshTimerRef.current = setTimeout(() => {
-      explorerRefreshTimerRef.current = null;
-      setExplorerRefreshKey((k) => k + 1);
-    }, EXPLORER_REFRESH_MS);
-  }, []);
+  const requestExplorerRefresh = useCallback(() => scheduleExplorerRefresh(explorerRefreshTimerRef, () => setExplorerRefreshKey((k) => k + 1)), []);
   const handleToolEnd = useCallback((toolName: string) => {
     if (!READ_ONLY_TOOL_NAMES.has(toolName)) requestExplorerRefresh();
   }, [requestExplorerRefresh]);
@@ -1882,14 +1924,9 @@ export function AppShell() {
     });
 
     if (activeSessionIdRef.current === sessionId) {
-      setBranchTree([]);
-      setBranchActiveLeafId(null);
-      setSystemPrompt(null);
-      setSystemTools(null);
-      setSystemInfoLoading(false);
-      setActiveTopPanel(null);
+      resetChatDetails();
     }
-  }, [activeCwd, router, translate]);
+  }, [activeCwd, resetChatDetails, router, translate]);
 
   // A side chat shown in place of its main session goes back to it, as the Main agent row does;
   // one beside it (split or own tab) just closes.
@@ -1913,37 +1950,7 @@ export function AppShell() {
     }
   }, [confirm, handleSessionDeleted, handleSwitchFamilySession, translate]);
 
-  const updateChatSplitRatio = useCallback(({ clientX, pointerId }: React.PointerEvent<HTMLDivElement>) => {
-    const container = chatPanesContainerRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const bounds = getChatSplitRatioBounds(rect.width);
-    const ratio = Math.max(bounds.min, Math.min(bounds.max, (clientX - rect.left) / rect.width));
-    splitDragRef.current = { pointerId, ratio };
-    const width = `${ratio * 100}%`;
-    container.style.gridTemplateColumns = `${width} 0 minmax(0, 1fr)`;
-    if (splitHeaderRef.current) splitHeaderRef.current.style.width = width;
-    splitHandleRef.current?.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
-  }, []);
-
-  const handleSplitResizeStart = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (!e.isPrimary || e.button !== 0) return;
-    e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    updateChatSplitRatio(e);
-  }, [updateChatSplitRatio]);
-
-  const handleSplitResizeMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    if (splitDragRef.current?.pointerId === e.pointerId) updateChatSplitRatio(e);
-  }, [updateChatSplitRatio]);
-
-  const handleSplitResizeEnd = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = splitDragRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) return;
-    splitDragRef.current = null;
-    setChatSplitRatio(drag.ratio);
-  }, []);
+  const splitDragHandlers = useMemo(() => createSplitDragHandlers(chatPanesContainerRef, splitHeaderRef, splitHandleRef, setChatSplitRatio), []);
 
   const handleSplitResizeKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     const bounds = getChatSplitRatioBounds(chatPanesWidthRef.current);
@@ -2010,15 +2017,10 @@ export function AppShell() {
     setNewSessionCwd(tab.newSessionCwd);
     setSessionStats(null);
     setContextUsage(null);
-    setBranchTree([]);
-    setBranchActiveLeafId(null);
     branchLeafChangeFnRef.current = null;
-    setSystemPrompt(null);
-    setSystemTools(null);
-    setSystemInfoLoading(false);
-    setActiveTopPanel(null);
+    resetChatDetails();
     router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false });
-  }, [router, syncSessionMetadata]);
+  }, [resetChatDetails, router, syncSessionMetadata]);
 
   useEffect(() => {
     if (chatWorkspaceRestored || !catalogLoaded || !draftTabsRestored) return;
@@ -2053,10 +2055,9 @@ export function AppShell() {
   }, [catalogLoaded, chatWorkspaceRestored, draftTabsRestored, initialNavigation, router, sessionCatalog]);
 
   useEffect(() => {
-    if (!chatWorkspaceRestored) return;
-    try {
-      window.sessionStorage.setItem(CHAT_WORKSPACE_STORAGE_KEY, serializeChatWorkspace({ tabs: chatTabs, activeId: activeChatTabId, splitId: splitChatTabId, focusedPane: activeChatPane, splitRatio: chatSplitRatio }));
-    } catch { /* layout storage is best-effort; draft storage has its own warning */ }
+    persistSessionLayout(CHAT_WORKSPACE_STORAGE_KEY, () => serializeChatWorkspace({
+      tabs: chatTabs, activeId: activeChatTabId, splitId: splitChatTabId, focusedPane: activeChatPane, splitRatio: chatSplitRatio,
+    }), chatWorkspaceRestored);
   }, [chatWorkspaceRestored, chatTabs, activeChatTabId, splitChatTabId, activeChatPane, chatSplitRatio]);
 
   const handleFocusPane = useCallback((pane: "primary" | "secondary") => {
@@ -2271,13 +2272,11 @@ export function AppShell() {
   // `opened` (Open folder… on the new-session page) also lists the folder as a project, like the
   // sidebar's former Add project: it stays as an empty project row until its first chat.
   const handleDraftCwdChange = useCallback(async (draftKey: string | null, cwd: string, opened = false) => {
-    const res = await fetch("/api/cwd/validate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd }),
+    const response = await fetch("/api/cwd/validate", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd }),
     });
-    const data = await res.json() as { cwd?: string; projectKey?: string; projectRoot?: string; error?: string };
-    if (!res.ok || !data.cwd) throw new Error(data.error ?? `HTTP ${res.status}`);
+    const data = await response.json() as { cwd?: string; projectKey?: string; projectRoot?: string; error?: string };
+    if (!response.ok || !data.cwd) throw new Error(data.error ?? `HTTP ${response.status}`);
     const nextCwd = data.cwd;
     const projectKey = data.projectKey ?? data.projectRoot ?? nextCwd;
     if (opened) {
@@ -2400,7 +2399,8 @@ export function AppShell() {
   // after that frame has painted.
   const openRightPanelAfterRender = useCallback(() => {
     requestAnimationFrame(() => requestAnimationFrame(() => setRightPanelOpen(true)));
-  }, []);
+    if (isMobile) setSidebarOpen(false);
+  }, [isMobile]);
 
   const handleOpenFile = useCallback((
     filePath: string,
@@ -2432,9 +2432,7 @@ export function AppShell() {
     ));
     setActiveFileTabId(tabId);
     openRightPanelAfterRender();
-    // On mobile the file panel is full-screen; close the drawer so it shows.
-    if (isMobile) setSidebarOpen(false);
-  }, [isMobile, openRightPanelAfterRender]);
+  }, [openRightPanelAfterRender]);
 
   const handleOpenTerminal = useCallback((cwd: string) => {
     const existing = terminalTabs.find((tab) => tab.cwd === cwd);
@@ -2442,16 +2440,14 @@ export function AppShell() {
     if (!existing) setTerminalTabs((tabs) => [...tabs, tab]);
     setActiveFileTabId(tab.id);
     openRightPanelAfterRender();
-    if (isMobile) setSidebarOpen(false);
-  }, [terminalTabs, isMobile, openRightPanelAfterRender]);
+  }, [terminalTabs, openRightPanelAfterRender]);
 
   // No `url`: show the tab as it is. A `url` (even the current one) loads it again.
   const handleOpenBrowser = useCallback((url?: string) => {
     setBrowserPage((page) => url === undefined ? page ?? { url: "", id: 0 } : { url, id: (page?.id ?? 0) + 1 });
     setActiveFileTabId(BROWSER_TAB_ID);
     openRightPanelAfterRender();
-    if (isMobile) setSidebarOpen(false);
-  }, [isMobile, openRightPanelAfterRender]);
+  }, [openRightPanelAfterRender]);
 
   // Local addresses in chat (MarkdownBody) open here.
   useEffect(() => {
@@ -3746,15 +3742,11 @@ export function AppShell() {
                   onDeleteSideChat={(session) => void handleDeleteSideChat(session, agentsFamily.root)}
                 />
               )}
-              {activeTopPanel === "branches" && !isMobile && (
-                <div className="popover-surface" style={{ overflow: "hidden" }}>
-                  <BranchTreeList tree={branchTree} activeLeafId={branchActiveLeafId} onLeafChange={branchLeafChangeFnRef.current ? handleBranchLeafChange : undefined} hasSession={showChat} />
-                </div>
-              )}
-              {(activeTopPanel === "session" || activeTopPanel === "outline" || (activeTopPanel === "branches" && isMobile)) && (
-              // The card is a flex column that inherits the panel's max-height: exactly one child scrolls
-              // (the outline list, the branch tree, or the stats body), so there is never a second scrollbar.
-              <div className="popover-surface" style={{ maxHeight: "inherit", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+              {(activeTopPanel === "session" || activeTopPanel === "outline" || activeTopPanel === "branches") && (
+              // For the mobile and stats cards, inherit the height so only the content scrolls.
+              <div className="popover-surface" style={activeTopPanel === "branches" && !isMobile
+                ? { overflow: "hidden" }
+                : { maxHeight: "inherit", display: "flex", flexDirection: "column", overflow: "hidden" }}>
               {activeTopPanel === "branches" && (
                 <BranchTreeList tree={branchTree} activeLeafId={branchActiveLeafId} onLeafChange={branchLeafChangeFnRef.current ? handleBranchLeafChange : undefined} hasSession={showChat} />
               )}
@@ -4117,7 +4109,7 @@ export function AppShell() {
                   const isCurrent = tab.id === (pane === "secondary" ? splitChatTabId : activeChatTabId);
                   const isFocused = pane === "secondary" ? activeChatPane === "secondary" : primaryPaneHasFocus;
                   const mountKey = chatTabMountKey(tab);
-                  if (!isCurrent && !mountedTabKeys.current.has(mountKey)) return null;
+                  if (!shouldMountChatTab(mountedTabKeys.current, mountKey, isCurrent)) return null;
                   return (
                     <div
                       key={mountKey}
@@ -4186,11 +4178,7 @@ export function AppShell() {
                     aria-valuenow={Math.round(chatSplitRatio * 100)}
                     tabIndex={0}
                     title={translate("chatTabs.resizeSplit")}
-                    onPointerDown={handleSplitResizeStart}
-                    onPointerMove={handleSplitResizeMove}
-                    onPointerUp={handleSplitResizeEnd}
-                    onPointerCancel={handleSplitResizeEnd}
-                    onLostPointerCapture={handleSplitResizeEnd}
+                    {...splitDragHandlers}
                     onKeyDown={handleSplitResizeKeyDown}
                     onDoubleClick={() => setChatSplitRatio(0.5)}
                   />
@@ -4223,24 +4211,20 @@ export function AppShell() {
                 style={{ marginTop: 4 }}
                 onClick={() => {
                   forgetRequestedCwd(router);
-                  const directCwd = activeCwd ?? (sessionCatalog.length === 0 ? projectPaths[0] : undefined);
-                  if (directCwd) {
-                    setRequestedCwdDismissed(true);
-                    setInitialCwdError(null);
-                    setInitialCwdStatus("idle");
-                    setActiveCwd(directCwd);
-                    handleNewSession(`recovery-${Date.now()}`, directCwd);
-                    return;
-                  }
-                  if (sessionCatalog.length === 0) {
+                  const recovery = recoverCwd(activeCwd, sessionCatalog.length > 0, projectPaths);
+                  if (recovery.kind === "pick") {
                     setRecoveryPickerError(null);
                     setRecoveryPickerOpen(true);
                     return;
                   }
-                  openRecoveryComposerRef.current = true;
+                  openRecoveryComposerRef.current = recovery.kind === "adopt";
                   setRequestedCwdDismissed(true);
                   setInitialCwdError(null);
                   setInitialCwdStatus("idle");
+                  if (recovery.kind === "direct") {
+                    setActiveCwd(recovery.cwd);
+                    handleNewSession(`recovery-${Date.now()}`, recovery.cwd);
+                  }
                 }}
               >
                 {translate("workspace.startNewSession")}
@@ -4583,16 +4567,7 @@ export function AppShell() {
           setRecoveryPickerBusy(true);
           setRecoveryPickerError(null);
           try {
-            const response = await fetch("/api/cwd/validate", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ cwd: pickedPath }),
-            });
-            const data = await response.json().catch(() => ({})) as { cwd?: string; error?: string };
-            if (!response.ok || !data.cwd) {
-              setRecoveryPickerError(data.error ?? `HTTP ${response.status}`);
-              return;
-            }
+            const data = await validateCwd(pickedPath);
             setRecoveryPickerOpen(false);
             setRequestedCwdDismissed(true);
             setInitialCwdError(null);

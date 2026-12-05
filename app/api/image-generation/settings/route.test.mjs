@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { makeJiti, makeTempDir } from "../../../../lib/__fixtures__/test-helpers.mjs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { makeJiti, makeTempDir, jsonReq, readJson } from "../../../../lib/__fixtures__/test-helpers.mjs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
@@ -22,33 +21,22 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
 });
 
-function request(url, body, method = "PUT") {
-  return new Request(`http://localhost${url}`, {
-    method,
-    headers: { "Content-Type": "application/json", Host: "localhost" },
-    body: JSON.stringify(body),
-  });
-}
+const put = (body) => PUT(jsonReq("/api/image-generation/settings", "PUT", body));
+const get = async (cwd) => (await GET(jsonReq(`/api/image-generation/settings?${new URLSearchParams({ cwd })}`, "GET"))).json();
+const settingsPath = join(testAgentDir, "images", "settings.json");
+const storedSettings = async () => JSON.parse(await readFile(settingsPath, "utf8"));
 
 async function writeSettings(value) {
   await mkdir(join(testAgentDir, "images"), { recursive: true });
-  await writeFile(join(testAgentDir, "images", "settings.json"), JSON.stringify(value));
+  await writeFile(settingsPath, JSON.stringify(value));
 }
 
 test("settings route rejects enabling an unauthenticated connection", async () => {
-  await writeSettings({
-    enabled: true,
-    connections: { "grok-imagine": { enabled: false } },
-  });
+  await writeSettings({ enabled: true, connections: { "grok-imagine": { enabled: false } } });
 
-  const response = await PUT(request("/api/image-generation/settings", {
-    connections: { "grok-imagine": { enabled: true } },
-  }));
-  assert.equal(response.status, 400);
-  assert.deepEqual(await response.json(), {
-    error: "Image connection grok-imagine cannot be enabled without configured credentials",
-  });
-  const stored = JSON.parse(await readFile(join(testAgentDir, "images", "settings.json"), "utf8"));
+  assert.deepEqual(await readJson(await put({ connections: { "grok-imagine": { enabled: true } } })),
+    [400, { error: "Image connection grok-imagine cannot be enabled without configured credentials" }]);
+  const stored = (await storedSettings());
   assert.equal(stored.connections["grok-imagine"].enabled, false);
 });
 
@@ -57,24 +45,22 @@ test("settings route saves an enabled default and rejects a disabled one", async
     enabled: true,
     connections: { "grok-imagine": { enabled: true }, "banana-2": { enabled: true } },
   });
-  const saved = await PUT(request("/api/image-generation/settings", { default: "banana-2" }));
+  const saved = await put({ default: "banana-2" });
   assert.equal(saved.status, 200);
   assert.equal((await saved.json()).defaultConnection, "banana-2");
-  const invalid = await PUT(request("/api/image-generation/settings", { default: "chatgpt-flare" }));
+  const invalid = await put({ default: "chatgpt-flare" });
   assert.equal(invalid.status, 400);
-  assert.equal(JSON.parse(await readFile(join(testAgentDir, "images", "settings.json"), "utf8")).default, "banana-2");
+  assert.equal((await storedSettings()).default, "banana-2");
 });
 
 test("connections route rejects providers that are not in models.json", async () => {
-  const response = await POST(request("/api/image-generation/settings/connections", {
+  const response = await POST(jsonReq("/api/image-generation/settings/connections", "POST", {
     label: "Unlisted",
     provider: "not-in-models-json",
     model: "gpt-image-2.6-flare",
-  }, "POST"));
+  }));
   assert.equal(response.status, 400);
-  assert.deepEqual(await response.json(), {
-    error: "provider must reference a provider configured in models.json",
-  });
+  assert.deepEqual(await response.json(), { error: "provider must reference a provider configured in models.json" });
 });
 
 test("settings route still reports disabled when settings are off", async () => {
@@ -86,8 +72,7 @@ test("settings route still reports disabled when settings are off", async () => 
 
 test("a project setting wins over the image default both ways, and a missing file keeps the global state", async (t) => {
   const cwd = realpathSync(makeTempDir(t, "pi-web-image-project-"));
-  const other = realpathSync(await mkdtemp(join(tmpdir(), "pi-web-image-other-")));
-  t.after(() => rm(other, { recursive: true, force: true }));
+  const other = realpathSync(makeTempDir(t, "pi-web-image-other-"));
   allowFileRoot(cwd);
   allowFileRoot(other);
   // Legacy images.json means "on"; switching one project off must not turn it off globally.
@@ -97,14 +82,14 @@ test("a project setting wins over the image default both ways, and a missing fil
   }));
   t.after(() => rm(join(testAgentDir, "images.json"), { force: true }));
 
-  const response = await PUT(request("/api/image-generation/settings", { cwd, projectEnabled: false }));
+  const response = await put({ cwd, projectEnabled: false });
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.equal(body.enabled, true);
   assert.deepEqual(body.project, { root: cwd, enabled: false, overridden: true });
 
-  const here = await (await GET(new Request(`http://localhost/api/image-generation/settings?cwd=${encodeURIComponent(cwd)}`))).json();
-  const there = await (await GET(new Request(`http://localhost/api/image-generation/settings?cwd=${encodeURIComponent(other)}`))).json();
+  const here = await get(cwd);
+  const there = await get(other);
   assert.equal(here.project.enabled, false);
   assert.equal(there.project.enabled, true);
   // The composer button is hidden for this project.
@@ -115,16 +100,16 @@ test("a project setting wins over the image default both ways, and a missing fil
     /disabled in this project/,
   );
 
-  const restored = await (await PUT(request("/api/image-generation/settings", { cwd, projectEnabled: true }))).json();
+  const restored = await (await put({ cwd, projectEnabled: true })).json();
   assert.deepEqual(restored.project, { root: cwd, enabled: true, overridden: false });
-  assert.equal("projects" in JSON.parse(await readFile(join(testAgentDir, "images", "settings.json"), "utf8")), false);
+  assert.equal("projects" in (await storedSettings()), false);
 
   // With the default off, this project alone can switch generation on.
-  await PUT(request("/api/image-generation/settings", { enabled: false }));
-  const onlyHere = await (await PUT(request("/api/image-generation/settings", { cwd, projectEnabled: true }))).json();
+  await put({ enabled: false });
+  const onlyHere = await (await put({ cwd, projectEnabled: true })).json();
   assert.equal(onlyHere.enabled, false);
   assert.deepEqual(onlyHere.project, { root: cwd, enabled: true, overridden: true });
-  const elsewhere = await (await GET(new Request(`http://localhost/api/image-generation/settings?cwd=${encodeURIComponent(other)}`))).json();
+  const elsewhere = await get(other);
   assert.equal(elsewhere.project.enabled, false);
   await assert.rejects(
     executeImageGeneration(testAgentDir, { prompt: "a cat" }, { cwd: other, sessionManager: { getBranch: () => [] }, modelRegistry: {} }),

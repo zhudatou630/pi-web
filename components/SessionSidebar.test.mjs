@@ -1,28 +1,96 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import test from "node:test";
+import test, { mock } from "node:test";
+import { setImmediate as turn } from "node:timers/promises";
+import React from "react";
+import ReactDOM from "react-dom";
+import { renderToStaticMarkup } from "react-dom/server";
 import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
-import ts from "typescript";
-import vm, { Script } from "node:vm";
-import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
-import { setImmediate as _setImmediatePromise } from "node:timers/promises";
+import * as hooks from "../hooks/__fixtures__/react-hook-shim.mjs";
 
-const React = await jitiJsx.import("react");
-const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
+// jiti dependencies can capture named React exports at import time. Route only shallow renders through the shim.
+let shallow = false;
+const shallowHooks = { ...hooks, useContext: () => ({ locale: "en", t: (key, values) => values?.count === undefined ? key : `${key}:${values.count}` }),
+  useSyncExternalStore: (_sub, _read, server) => server() };
+for (const name of ["useState", "useRef", "useMemo", "useEffect", "useLayoutEffect", "useCallback", "useContext", "useSyncExternalStore"]) {
+  const original = React[name];
+  mock.method(React, name, (...args) => shallow ? shallowHooks[name](...args) : original(...args));
+}
+
+const { SessionSidebar, SessionItem, SessionActivitySummary, InlineRenameInput, getSessionListIndices, sessionRevealScrollTop,
+  buildWorkspaceRows, groupSessionFamilies, projectsOnlyInArchive, workspaceVirtualIndices, sumProjectActivity,
+  enqueueProjectPatch, renameProjectAlias } = await jitiJsx.import("@/components/SessionSidebar.tsx");
 const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
-const { getSessionListIndices, SessionItem, SessionActivitySummary } = await jitiJsx.import("@/components/SessionSidebar.tsx");
+const { UNREAD_SESSIONS_STORAGE_KEY: unreadKey } = await jiti.import("@/lib/unread-state.ts");
+const { applyProjectOrderUpdate } = await jiti.import("@/lib/project-groups.ts");
+const familyHelpers = await jiti.import("@/lib/session-family.ts");
+const noop = () => {};
+const session = (id, cwd = "/p", extra = {}) => ({ id, cwd, firstMessage: "Title", modified: "2026-01-01T00:00:00.000Z", ...extra });
+const ssr = (Component, props) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(Component, props)));
+const row = (props = {}) => ssr(SessionItem, { session: session("root"), isSelected: false, onClick: noop,
+  onOpenInNewTab: noop, onTogglePin: noop, onToggleRead: noop, onToggleArchive: noop, onRequestDelete: noop, ...props });
 
-// === SessionSidebar.test.mjs ===
-{
-const { parseUnreadMarks, sameUnreadMarks, withoutReadMarks, hasRecentAttention } = await jitiJsx.import("@/lib/unread-state.ts");
+function* elements(node) {
+  if (Array.isArray(node)) for (const child of node) yield* elements(child);
+  else if (React.isValidElement(node)) { yield node; yield* elements(node.props.children); }
+}
 
-const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
-test("a folded group shows only its most urgent state as one dot, without counts", async () => {
-  const React = await jitiJsx.import("react");
-  const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
-  const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
-  const render = (activity, props = {}) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SessionActivitySummary, { activity, ...props })));
+function mockHooks(t) {
+  shallow = true;
+  t.after(() => { shallow = false; });
+}
+
+function renderSidebar(t, options = {}) {
+  mockHooks(t);
+  let props = { selectedCwd: "/p", pinnedCwds: [], onSelectSession: noop, onNewSession: noop, onUpdatePinnedCwds: noop, ...options.props };
+  const requests = [], writes = [], notices = [], closed = [], sessions = options.sessions ?? [session("root")];
+  const storage = new Map(Object.entries(options.storage ?? {}));
+  const localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => { storage.set(key, value); writes.push([key, value]); }, removeItem: (key) => storage.delete(key) };
+  const window = Object.assign(new EventTarget(), { localStorage, innerHeight: 800, innerWidth: 1000, matchMedia: () => ({ matches: false }) });
+  const document = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => options.attended !== false, querySelector: () => null, body: {} });
+  const globals = { window, document, requestAnimationFrame: () => 1, cancelAnimationFrame: noop,
+    ResizeObserver: class { observe() {} disconnect() {} }, CSS: { escape: (id) => id } };
+  Object.assign(globalThis, globals);
+  let view, markers, version = 1;
+  const projectOrder = [...new Set([...(props.pinnedCwds ?? []), ...sessions.map((row) => row.projectKey ?? row.projectRoot ?? row.cwd)])];
+  t.after(() => {
+    try { view?.unmount(); } finally { for (const key of Object.keys(globals)) delete globalThis[key]; }
+  });
+  t.mock.method(ReactDOM, "createPortal", (children) => children);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const request = { url, method: init?.method ?? "GET", body: init?.body && JSON.parse(init.body) };
+    requests.push(request);
+    const reply = options.respond?.(request);
+    if (reply) return reply;
+    if (url === "/api/sessions") return Response.json({ sessions, pinnedSessionIds: [], projectOrder, sessionListVersion: version, ...options.list });
+    if (url.startsWith("/api/agent/running")) return Response.json({ serverNow: 150, sessionListVersion: version, ...options.poll });
+    return Response.json({});
+  });
+  props = { onBackgroundTaskDone: (ids) => notices.push(ids), onSessionDeleted: (id) => closed.push(id), onSessionMarkersChange: (value) => { markers = value; }, ...props };
+  view = hooks.renderHook(SessionSidebar, props);
+  window.dispatchEvent(new Event("pointerdown"));
+  const nodes = (filter) => [...elements(view.result)].filter(filter);
+  const find = (filter) => nodes(filter)[0]?.props;
+  const rerender = (next) => view.rerender(props = { ...props, ...next });
+  const settled = async () => { await turn(); view.flush(); };
+  const label = (name) => find((node) => node.props["aria-label"] === name);
+  const action = (name) => find((node) => node.type === "button" && node.props.children === name);
+  const project = (key = "/p") => find((node) => node.key === `workspace:${key}`);
+  const openMenu = (key = "/p", y = 795) => { project(key).onContextMenu({ preventDefault: noop, stopPropagation: noop, clientX: 30, clientY: y }); view.flush(); };
+  const archive = () => { label("sidebar.filterMenu").onClick(); view.flush(); find((node) => node.props.role === "menuitemcheckbox").onClick(); view.flush(); };
+  const row = (id) => find((node) => node.type === SessionItem && node.props.session.id === id);
+  const select = (key) => { openMenu(key); action("sidebar.selectSessions").onClick(); view.flush(); };
+  const poll = async (data) => {
+    options.poll = data;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settled();
+  };
+  return { requests, writes, notices, closed, storage, localStorage, window, document, nodes, find, label, action, openMenu, archive, row, project, select,
+    rerender, settled, poll, flush: view.flush, get markers() { return markers; }, updateList: () => rerender({ refreshKey: ++version }),
+  };
+}
+
+test("a folded group shows only its most urgent state as one dot, without counts", () => {
+  const render = (activity, props = {}) => ssr(SessionActivitySummary, { activity, ...props });
   const base = { awaiting: 0, running: 0, unread: 0, error: 0, keepalive: 0 };
   const dots = (html) => [...html.matchAll(/data-status="(\w+)"/g)].map((match) => match[1]);
   assert.deepEqual(dots(render({ ...base, awaiting: 2, running: 1, unread: 3, error: 1 })), ["awaiting"]);
@@ -36,108 +104,15 @@ test("a folded group shows only its most urgent state as one dot, without counts
   const expanded = render({ ...base, running: 1, keepalive: 2 }, { showStatus: false });
   assert.deepEqual(dots(expanded), []);
   assert.match(expanded, /aria-label="Keeping prompt cache warm"/);
-  assert.match(source, /!pinnedOpen && <SessionActivitySummary activity=\{pinnedActivity\}/);
-  assert.match(source, /<SessionActivitySummary activity=\{activity\} showStatus=\{!singleProject && !expanded\} \/>/);
 });
 
-test("unread storage updates replace dated markers without echoing writes", () => {
-  const start = source.indexOf("  useEffect(() => {\n    if (sameUnreadMarks(storedUnreadMarksRef");
-  const end = source.indexOf("  useEffect(() => {\n    let expiry", start);
-  const localStorage = {};
-  const listeners = new Map();
-  const writes = [];
-  const effects = [];
-  let marks = new Map([["stale", 1], ["keep", 2]]);
-  const storedUnreadMarksRef = { current: marks };
-  const context = vm.createContext({
-    Map, parseUnreadMarks, sameUnreadMarks, storedUnreadMarksRef,
-    window: { localStorage, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: (name) => listeners.delete(name) },
-    UNREAD_SESSIONS_STORAGE_KEY: "unread", unreadMarks: marks,
-    setUnreadMarks: (update) => { marks = update(marks); },
-    saveUnreadMarks: (value) => writes.push([...value]), useEffect: (fn) => effects.push(fn),
-  });
-  vm.runInContext(ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText, context);
-  const [persist, subscribe] = effects;
-  const cleanup = subscribe();
-  const receive = (key, newValue, storageArea = localStorage) => listeners.get("storage")({ key, newValue, storageArea });
-  const flush = () => { context.unreadMarks = marks; persist(); };
-  receive("other", '["ignored"]'); receive("unread", '["ignored"]', {});
-  assert.equal(marks.size, 2);
-  receive("unread", '{"keep":2,"new":3}'); flush();
-  assert.deepEqual([...marks], [["keep", 2], ["new", 3]]);
-  assert.equal(writes.length, 0);
-  const unchanged = marks;
-  receive("unread", '{"new":3,"keep":2}'); assert.equal(marks, unchanged);
-  marks = new Map([...marks, ["local", 4]]); flush();
-  assert.equal(writes.length, 1);
-  for (const value of [null, "{broken", "{}", "[]"]) { receive("unread", value); flush(); assert.equal(marks.size, 0); }
-  assert.equal(writes.length, 1);
-  cleanup(); assert.equal(listeners.size, 0);
-});
-
-test("background completion waits across waves, respects Stop, and treats either pane as read", () => {
-  const start = source.indexOf("  useEffect(() => {\n    const previous = previousRunningSessionIdsRef.current;");
-  const code = source.slice(start, source.indexOf("  useEffect(() => {\n    fetch(\"/api/home\")", start));
-  for (const [visibleSessionKey, attended] of ["", "primary\nparent", "parent\nsecondary"].flatMap((key) => [true, false].map((attended) => [key, attended]))) {
-    let unread = new Map();
-    const notices = [];
-    const context = vm.createContext({
-      Set, Map, hasRecentAttention, sameUnreadMarks, withoutReadMarks,
-      lastInputAtRef: { current: 1 }, performance: { now: () => 10 }, document: { visibilityState: "visible", hasFocus: () => attended },
-      readSnapshotRef: { current: { serverNow: 10, readAt: {}, completedAt: { parent: 10 } } },
-      visibleSessionKey, runningSessionIds: new Set(), subagentsActiveSessionIds: new Set(),
-      previousRunningSessionIdsRef: { current: new Set() },
-      runningObservedAtRef: { current: 0 }, previousRunningObservedAtRef: { current: 0 },
-      currentSuppressedCompletionSessionIdsRef: { current: new Set() },
-      previousSuppressedCompletionSessionIdsRef: { current: new Set() },
-      allSessions: [{ id: "parent" }, { id: "child", relation: { kind: "subagent" } }],
-      familyParentId: (session) => session.relation?.kind === "subagent" ? "parent" : undefined,
-      setUnreadMarks: (update) => { unread = update(unread); },
-      loadSessions() {}, onBackgroundTaskDone: (ids) => notices.push([...ids]),
-      useEffect: (effect) => effect(),
-    });
-    const poll = (running, unsettled, suppressed = ["child"]) => {
-      context.runningSessionIds = new Set(running);
-      context.subagentsActiveSessionIds = new Set(unsettled);
-      context.currentSuppressedCompletionSessionIdsRef.current = new Set(suppressed);
-      vm.runInContext(code, context);
-    };
-    poll(["parent", "child"], ["parent"]);
-    poll(["child"], ["parent"]); // Main idle, child active.
-    poll([], ["parent"]); // Finished result waiting for delivery.
-    poll(["parent"], []); // Parent answers the last report.
-    assert.deepEqual([...unread], []);
-    assert.deepEqual(notices, []);
-    poll([], []);
-    const seen = attended && Boolean(visibleSessionKey);
-    assert.deepEqual([...unread.keys()], seen ? [] : ["parent"]);
-    assert.deepEqual(notices, seen ? [] : [["parent"]]);
-    poll([], []);
-    assert.equal(notices.length, seen ? 0 : 1);
-
-    // No subagent: the original running -> idle behavior remains.
-    poll(["parent"], []); poll([], []);
-    assert.equal(notices.length, seen ? 0 : 2);
-    // Stop and later child completion stay silent, including an idle snapshot.
-    poll(["parent", "child"], ["parent"]);
-    poll(["child"], ["parent"], ["parent", "child"]);
-    poll([], ["parent"], ["parent"]);
-    poll([], [], ["parent"]);
-    assert.deepEqual([...unread], []);
-    assert.equal(notices.length, seen ? 0 : 2);
-  }
-});
-
-test("session rows use one compact line without message counts", async () => {
-  const React = await jitiJsx.import("react");
-  const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
-  const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
+test("session rows use one compact line without message counts", () => {
   const title = "A complete title " + "long enough to overflow ".repeat(5);
-  const html = renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SessionItem, {
+  const html = ssr(SessionItem, {
     session: { id: "example", name: title, firstMessage: "", modified: new Date(Date.now() - 120 * 60_000).toISOString(), messageCount: 987654 },
     isSelected: true,
     onClick() {},
-  })));
+  });
   // 32px rows (Cursor's pitch); idle rows carry the faint dot.
   assert.match(html, /height:32px/);
   assert.match(html, /<span class="session-status-dot" data-status="idle" aria-hidden="true"><\/span>/);
@@ -150,10 +125,10 @@ test("session rows use one compact line without message counts", async () => {
   assert.match(html, /class="session-row-meta"/);
   assert.doesNotMatch(html, /class="session-row-actions"/, "rows without actions keep their metadata");
   assert.doesNotMatch(html, /Keeping prompt cache warm/);
-  const warm = renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SessionItem, {
+  const warm = ssr(SessionItem, {
     session: { id: "warm", name: "Warm", firstMessage: "", modified: new Date().toISOString(), messageCount: 1 },
     isSelected: false, cacheKeepaliveNextAt: Date.now() + 60_000, onClick() {},
-  })));
+  });
   assert.match(warm, /aria-label="Keeping prompt cache warm · Next refresh /);
 });
 
@@ -180,14 +155,11 @@ test("session windows stay valid after a project shrinks and before the viewport
   assert.equal(getSessionListIndices(2000, 0, 0).length, 35);
 });
 
-test("a row's state is one dot left of the title; waiting and error also replace the time with a word", async () => {
-  const React = await jitiJsx.import("react");
-  const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
-  const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
+test("a row's state is one dot left of the title; waiting and error also replace the time with a word", () => {
   const session = { id: "parked", name: "Parked", firstMessage: "", modified: new Date().toISOString(), messageCount: 1 };
-  const render = (props) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SessionItem, {
+  const render = (props) => ssr(SessionItem, {
     session, isSelected: false, onClick() {}, onTogglePin() {}, ...props,
-  })));
+  });
   const slot = (html) => html.match(/class="session-row-status"[^>]*><span role="img" class="session-status-dot" data-status="(\w+)"/)?.[1];
   const awaiting = render({ isRunning: true, isAwaiting: true, statusReason: "Overwrite pinned?" });
   assert.equal(slot(awaiting), "awaiting");
@@ -205,39 +177,14 @@ test("a row's state is one dot left of the title; waiting and error also replace
   assert.equal(slot(render({})), undefined);
   // Pinning is a hover action now (and in the long-press menu), not a mark in the title's slot.
   assert.match(render({ isPinned: true }), /class="session-row-actions"[^>]*><button type="button" class="session-row-pin"/);
-  // The family's awaiting state rides the poll's own ids, like running does.
-  assert.match(source, /isAwaiting=\{familySessions\.some\(\(session\) => awaitingInputSessionIds\.has\(session\.id\)\)\}/);
-  assert.equal((source.match(/setAwaitingInputSessionIds\(\(current\) => sameIdSet\(current, data\.awaitingInputSessionIds\)\)/g) ?? []).length, 2);
-  // Errors stay out of "show more" and auto-archive, like running and unread.
-  assert.match(source, /const forcedIds = new Set\(\[\.\.\.activeSessionIds, \.\.\.unreadSessionIds, \.\.\.erroredSessionIds\]\)/);
-  assert.match(source, /unreadIds: new Set\(\[\.\.\.unreadSessionIds, \.\.\.erroredSessionIds\]\)/);
 });
-}
-
-// === SessionSidebar.archive.test.mjs ===
-{
-const familyHelpers = await jitiJsx.import("@/lib/session-family.ts");
-const { workspaceKeyOf } = await jitiJsx.import("@/lib/workspace-key.ts");
-const { applyProjectOrderUpdate } = await jitiJsx.import("@/lib/project-groups.ts");
-const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
-const { selectionFamilies } = await jitiJsx.import("@/lib/session-selection.ts");
-const noop = () => {};
-const reactDom = createRequire(import.meta.url)("react-dom");
-
-function row(props) {
-  return renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(SessionItem, {
-    session: { id: "root", modified: "2026-01-01T00:00:00.000Z", firstMessage: "Title" },
-    isSelected: false, menuAt: { x: 20, y: 20 }, onClick: noop, onOpenInNewTab: noop,
-    onTogglePin: noop, onToggleRead: noop, onToggleArchive: noop, onRequestDelete: noop, ...props,
-  })));
-}
 
 test("session menu orders normal archive and manual-read actions, toggles labels, and disables running archives", (t) => {
   const previous = globalThis.window;
   const previousDocument = globalThis.document;
   globalThis.window = { innerWidth: 1000, innerHeight: 800 };
   globalThis.document = { body: {} };
-  const portal = t.mock.method(reactDom, "createPortal", (children, container) => {
+  const portal = t.mock.method(ReactDOM, "createPortal", (children, container) => {
     assert.equal(container, globalThis.document.body);
     return children;
   });
@@ -245,39 +192,25 @@ test("session menu orders normal archive and manual-read actions, toggles labels
     if (previous === undefined) delete globalThis.window; else globalThis.window = previous;
     if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
   });
-  const html = row({});
+  const html = row({ menuAt: { x: 20, y: 20 } });
   assert.equal(portal.mock.callCount(), 1);
   const items = [...html.matchAll(/<button[^>]*role="menuitem"[^>]*>([\s\S]*?)<\/button>/g)]
     .map((match) => match[1].replace(/<[^>]+>/g, "").trim());
   assert.deepEqual(items, ["Open in new tab", "Pin session", "Rename", "Mark as unread", "Archive", "Delete"]);
-  assert.match(row({ isArchived: true, isUnread: true }), /Mark as read[\s\S]*Unarchive/);
-  assert.match(row({ isRunning: true }), /role="menuitem" disabled=""[^>]*>[\s\S]*?Archive/);
+  assert.match(row({ menuAt: { x: 20, y: 20 }, isArchived: true, isUnread: true }), /Mark as read[\s\S]*Unarchive/);
+  assert.match(row({ menuAt: { x: 20, y: 20 }, isRunning: true }), /role="menuitem" disabled=""[^>]*>[\s\S]*?Archive/);
   assert.doesNotMatch(html, /class="is-danger"[^>]*>[\s\S]*?Archive/);
-  assert.doesNotMatch(row({ session: { id: "draft", transient: true, firstMessage: "Draft", modified: "2026-01-01T00:00:00.000Z" } }), />Archive</);
-  const actions = source.slice(source.indexOf('{/* Action buttons'), source.indexOf('{menuAt &&'));
-  assert.doesNotMatch(actions, /onToggleArchive/);
+  assert.doesNotMatch(row({ menuAt: { x: 20, y: 20 }, session: { id: "draft", transient: true, firstMessage: "Draft", modified: "2026-01-01T00:00:00.000Z" } }), />Archive</);
+  assert.doesNotMatch(row().split('role="menu"')[0], />Archive</);
 });
 
-const ast = ts.createSourceFile("SessionSidebar.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function find(node, predicate) {
-  if (predicate(node)) return node;
-  return ts.forEachChild(node, (child) => find(child, predicate));
-}
-function execute(node, scope) {
-  return new Script(ts.transpileModule(`(${node.getText(ast)})`, { fileName: "inline.tsx", compilerOptions: { target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React } }).outputText)
-    .runInNewContext(scope);
-}
-function callback(name, scope) {
-  const declaration = find(ast, (node) => ts.isVariableDeclaration(node) && node.name.getText(ast) === name);
-  assert.ok(declaration, name);
-  return execute(declaration.initializer.arguments[0], scope);
-}
 function workspaceRows(scope) {
-  const archivedFamilies = scope.allFamilies.filter((family) => familyHelpers.isFamilyArchived(family, scope.archivedSessionIds, scope.runningSessionIds));
-  const archivedOnlyProjectKeys = callback("archivedOnlyProjectKeys", { workspaceKeyOf, ...scope, archivedFamilies })();
-  const familiesByProject = callback("familiesByProject", { workspaceKeyOf, allFamilies: scope.allFamilies })();
-  const sidebarProjectEntries = scope.workspaceProjects.filter((project) => !archivedOnlyProjectKeys.has(project.key)).map((project) => ({ project }));
-  return callback("workspaceRows", { ...familyHelpers, familiesByProject, WORKSPACE_SESSION_PREVIEW_LIMIT: 6, WORKSPACE_SESSION_PAGE_SIZE: 20, draggedProjectKey: null, selectionProjectKey: null, selectionFamilies, sidebarProjectEntries, ...scope })();
+  const archived = scope.allFamilies.filter((family) => familyHelpers.isFamilyArchived(family, scope.archivedSessionIds, scope.runningSessionIds));
+  const hidden = projectsOnlyInArchive(scope.allFamilies, archived, scope.selectedProject?.key);
+  return buildWorkspaceRows({
+    familiesByProject: groupSessionFamilies(scope.allFamilies), draggedProjectKey: null, selectionProjectKey: null,
+    sidebarProjectEntries: scope.workspaceProjects.filter((project) => !hidden.has(project.key)).map((project) => ({ project })), ...scope,
+  });
 }
 
 test("the actual virtual row model hides archived families, keeps cross-project subagents, and shows the scoped archive", () => {
@@ -318,103 +251,40 @@ test("the actual virtual row model hides archived families, keeps cross-project 
   assert.equal(workspaceRows({ ...archivePage, workspaceSessionLimits: { "archive:/p": 26 } }).filter((r) => r.kind === "session").length, 10);
 });
 
-test("archive and unarchive are optimistic before the single request resolves, then reload and surface refusals", async () => {
-  let archived = { unrelated: "2026-01-01T00:00:00.000Z" };
-  let pinned = ["root", "unrelated"];
-  const requests = [];
-  const events = [];
-  let resolveRequest;
-  let fail = false;
-  const update = callback("updateSessionSidebarState", {
-    setArchivedSessionIds(edit) { archived = edit(archived); events.push("archived"); },
-    setPinnedSessionIds(edit) { pinned = edit(pinned); events.push("pinned"); },
-    fetch(url, options) { requests.push({ url, body: JSON.parse(options.body) }); return new Promise((resolve) => { resolveRequest = resolve; }); },
-    async loadSessions() {
-      events.push("reload");
-      if (fail) archived = { root: "2026-01-01T00:00:00.000Z" };
-    },
-    setError(message) { events.push(message); },
+test("relative project moves are optimistic and queued, then reconcile pending intentions and surface failure", async (t) => {
+  let order = ["a", "b", "c"], serverOrder = order, queue = Promise.resolve();
+  const pending = [], requests = [], events = [];
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    assert.equal(url, "/api/sessions");
+    assert.equal(options.method, "PATCH");
+    return new Promise((resolve) => requests.push({ body: JSON.parse(options.body), resolve }));
   });
-  const archiving = update("root", { archived: true });
-  assert.ok(Number.isFinite(Date.parse(archived.root)), "archive flag is set before the response");
-  assert.equal(archived.unrelated, "2026-01-01T00:00:00.000Z");
-  assert.deepEqual(pinned, ["unrelated"], "optimistic archive clears its pin only");
-  assert.deepEqual(requests, [{ url: "/api/sessions/root", body: { archived: true } }]);
-  assert.ok(!events.includes("reload"));
-  resolveRequest({ ok: true });
-  await archiving;
-  assert.equal(events.at(-1), "reload");
-
-  events.length = 0;
-  fail = true;
-  const unarchiving = update("root", { archived: false });
-  assert.equal(Object.hasOwn(archived, "root"), false, "unarchive flag clears before the response");
-  assert.deepEqual(pinned, ["unrelated"]);
-  resolveRequest({ ok: false, json: async () => ({ error: "Archive refused" }) });
-  await unarchiving;
-  assert.ok(archived.root, "reload restores authoritative state on refusal");
-  assert.deepEqual(events, ["archived", "reload", "Archive refused"]);
-
-  requests.length = 0;
-  fail = false;
-  const bulk = update(["root", "second"], { archived: true });
-  assert.deepEqual(requests, [{ url: "/api/sessions", body: { ids: ["root", "second"], archived: true } }]);
-  assert.equal(archived.root, archived.second);
-  resolveRequest({ ok: true });
-  await bulk;
-});
-
-test("relative project moves are optimistic and queued, then reconcile pending intentions and surface failure", async () => {
-  let order = ["a", "b", "c"];
-  let serverOrder = [...order];
-  const pendingProjectOps = { current: [] };
-  const projectWriteQueue = { current: Promise.resolve() };
-  const requests = [];
-  const events = [];
-  const update = callback("updateProjectOrder", {
-    pendingProjectOps, projectWriteQueue, applyProjectOrderUpdate,
-    setProjectOrder(edit) { order = edit(order); },
-    fetch(url, options) {
-      const body = JSON.parse(options.body);
-      return new Promise((resolve) => requests.push({ url, body, resolve }));
-    },
-    async loadSessions() {
-      order = pendingProjectOps.current.reduce(applyProjectOrderUpdate, serverOrder);
+  const move = (body) => {
+    pending.push(body);
+    order = applyProjectOrderUpdate(order, body);
+    queue = enqueueProjectPatch(queue, body, () => pending.shift(), async () => {
+      order = pending.reduce(applyProjectOrderUpdate, serverOrder);
       events.push("reload");
-    },
-    setError(message) { events.push(message); },
-  });
-  update({ move: "a", after: "b" });
-  const firstWrite = projectWriteQueue.current;
-  update({ move: "c", before: "b" });
-  assert.deepEqual(order, ["c", "b", "a"], "both intentions render before any response");
+    }, (error) => events.push(error));
+    return queue;
+  };
+  const first = move({ move: "a", after: "b" });
+  const second = move({ move: "c", before: "b" });
+  assert.deepEqual(order, ["c", "b", "a"]);
   await Promise.resolve();
-  assert.equal(requests.length, 1, "one in-flight relative write per browser");
+  assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].body, { move: "a", after: "b" });
   requests[0].resolve({ ok: false, json: async () => ({ error: "Move refused" }) });
-  await firstWrite;
+  await first;
   assert.deepEqual(events, ["reload", "Move refused"]);
-  assert.deepEqual(order, ["a", "c", "b"], "failed move rolls back, next intention remains optimistic");
+  assert.deepEqual(order, ["a", "c", "b"]);
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[1].body, { move: "c", before: "b" });
   serverOrder = applyProjectOrderUpdate(serverOrder, requests[1].body);
   requests[1].resolve({ ok: true });
-  await projectWriteQueue.current;
+  await second;
   assert.deepEqual(order, serverOrder);
-  assert.equal(pendingProjectOps.current.length, 0);
-});
-
-test("the archive view exits when its relevant count becomes zero, and the project switcher has no archive icons", () => {
-  const effect = find(ast, (node) => ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect"
-    && node.arguments[1]?.getText(ast) === "[archiveView, archivedCount]");
-  assert.ok(effect, "count changes must trigger the exit effect");
-  for (const [archiveView, archivedCount, expected] of [[true, 0, false], [true, 1, undefined], [false, 0, undefined]]) {
-    let next;
-    execute(effect.arguments[0], { archiveView, archivedCount, setArchiveView(value) { next = value; } })();
-    assert.equal(next, expected);
-  }
-  const dropdown = source.slice(source.indexOf("{workspaceProjects.map((project) =>"), source.indexOf("{/* Single-project mode: this list"));
-  assert.doesNotMatch(dropdown, /archiveProject|<ArchiveIcon \/>/);
+  assert.equal(pending.length, 0);
 });
 
 test("selection expands the entire scoped project including pins without changing other previews", () => {
@@ -441,376 +311,39 @@ test("selection rows have native labelled checkboxes instead of menus and hover 
   assert.match(running, /type="checkbox"[^>]*disabled=""/);
 });
 
-test("selection row clicks toggle with Shift and never navigate or open a second tab", () => {
-  const click = find(ast, (node) => ts.isJsxAttribute(node) && node.name.getText(ast) === "onClick"
-    && node.initializer?.expression?.getText(ast).includes("selection.onToggle(e.shiftKey)"));
-  assert.ok(click);
-  const toggles = [];
-  const handler = (disabled) => execute(click.initializer.expression, {
-    selection: { disabled, onToggle: (shift) => toggles.push(shift) }, isLongPressRef: { current: false },
-    onClick: () => assert.fail("selection must not navigate"), renaming: false,
-  });
-  handler(false)({ shiftKey: false });
-  handler(false)({ shiftKey: true });
-  handler(true)({ shiftKey: false });
-  assert.deepEqual(toggles, [false, true]);
-});
-
-test("entering a project starts an empty view-scoped selection, and Escape cancels unless busy", () => {
-  const declaration = find(ast, (node) => ts.isVariableDeclaration(node) && node.name.getText(ast) === "beginSelection");
-  let selection;
-  let projectsOpen = false;
-  execute(declaration.initializer, {
-    archiveView: true, setSelection: (value) => { selection = value; },
-    setProjectsOpen: (value) => { projectsOpen = value; }, setSessionSearchOpen: noop,
-    setSessionMenu: noop, setProjectMenu: noop, setDeleteConfirm: noop,
-  })("/project");
-  assert.equal(selection.projectKey, "/project");
-  assert.equal(selection.archiveView, true);
-  assert.equal(selection.ids.size, 0);
-  assert.equal(selection.anchor, null);
-  assert.equal(projectsOpen, true);
-  const escape = find(ast, (node) => ts.isVariableDeclaration(node) && node.name.getText(ast) === "escape");
-  for (const selectionBusy of [false, true]) {
-    let cancelled = false;
-    const handle = execute(escape.initializer, { selectionBusy, setSelection: () => { cancelled = true; }, isImeComposing: () => false, isModalDialogOpen: () => false });
-    const key = (name, defaultPrevented = false) => ({ key: name, defaultPrevented, preventDefault() { this.defaultPrevented = true; } });
-    handle(key("Enter"));
-    assert.equal(cancelled, false);
-    // An Escape a menu, field or confirm already took is not the selection's.
-    handle(key("Escape", true));
-    assert.equal(cancelled, false);
-    // Consumed either way, so the phone drawer around it stays open.
-    const escapeEvent = key("Escape");
-    handle(escapeEvent);
-    assert.equal(cancelled, !selectionBusy);
-    assert.equal(escapeEvent.defaultPrevented, true);
-  }
-});
-
-test("selection toolbar exposes tri-state select-all, disables empty actions, and switches Archive to Restore", () => {
-  const bar = find(ast, (node) => ts.isJsxElement(node)
-    && node.openingElement.attributes.properties.some((attr) => ts.isJsxAttribute(attr)
-      && attr.name.getText(ast) === "className" && attr.initializer?.text === "sidebar-section-row sidebar-selection-bar"));
-  assert.ok(bar);
-  for (const archiveView of [false, true]) {
-    let selection = { ids: new Set(["a"]) };
-    const element = execute(bar, {
-      React, selectionBusy: false, archiveView, toolbarButtonStyle: {}, Icon: "svg",
-      selectionSummary: { ids: [], all: false, indeterminate: true }, eligibleSelectionIds: ["a", "b"],
-      t: (key) => key, setSelection: (edit) => { selection = edit(selection); },
-      archiveSelection: noop, setDeleteConfirm: noop,
-    });
-    const input = element.props.children[0].props.children[0];
-    const domInput = {};
-    input.props.ref(domInput);
-    assert.equal(domInput.indeterminate, true);
-    input.props.onChange();
-    assert.deepEqual([...selection.ids], ["a", "b"]);
-    const [archive, del] = element.props.children[1].props.children;
-    assert.equal(archive.props.children, archiveView ? "sidebar.restore" : "sidebar.archive");
-    assert.equal(archive.props.disabled, true);
-    assert.equal(del.props.disabled, true);
-  }
-});
-
-test("bulk delete closes only successful ids, exits selection, reloads once, then shows failures in the delete popover", async () => {
-  const declaration = find(ast, (node) => ts.isVariableDeclaration(node) && node.name.getText(ast) === "deleteSelection");
-  const events = [];
-  const operation = execute(declaration.initializer, {
-    selectionBusy: false, setSelectionBusy: noop,
-    fetch: async (url, options) => {
-      assert.equal(url, "/api/sessions");
-      assert.equal(options.method, "DELETE");
-      assert.deepEqual(JSON.parse(options.body), { ids: ["a", "b"] });
-      return { ok: true, json: async () => ({ results: [{ id: "a", ok: true }, { id: "b", ok: false, error: "A child session that must be updated is running", code: "child_running" }] }) };
-    },
-    onSessionDeleted: (id) => events.push(`closed:${id}`),
-    setSelection: (value) => { assert.equal(value, null); events.push("exit"); },
-    loadSessions: async () => events.push("reload"),
-    allSessions: [{ id: "b", name: "Parent" }], getSessionDisplayTitle: (session) => session.name,
-    deleteRefusalText: (_t, result) => result.code,
-    setDeleteConfirm: (value) => value && events.push(value),
-    setError: (error) => events.push(`error:${error}`), t: (key, values) => `${key}:${values?.count}`,
-  });
-  await operation(["a", "b"], { x: 10, y: 20 });
-  assert.deepEqual(JSON.parse(JSON.stringify(events)), ["closed:a", "exit", "reload",
-    { kind: "deleteFailed", x: 10, y: 20, title: "sidebar.deleteSessionsFailed:1", detail: "Parent: child_running" }]);
-});
-
-test("eligibility changes reconcile the stored selection rather than only masking its summary", () => {
-  const effect = find(ast, (node) => ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect"
-    && node.arguments[1]?.getText(ast) === "[eligibleSelectionIds]");
-  assert.ok(effect);
-  let selection = { ids: new Set(["a", "b"]), anchor: "b" };
-  const reconcileSessionSelection = (current, eligible) => ({ ...current,
-    ids: new Set([...current.ids].filter((id) => eligible.includes(id))), anchor: eligible.includes(current.anchor) ? current.anchor : null });
-  for (const eligibleSelectionIds of [["a"], ["a", "b"]]) execute(effect.arguments[0], {
-    eligibleSelectionIds, reconcileSessionSelection, setSelection: (edit) => { selection = edit(selection); },
-  })();
-  assert.deepEqual([...selection.ids], ["a"]);
-  assert.equal(selection.anchor, null);
-});
-}
-
-// === SessionSidebar.read-retry.test.mjs ===
-{
-const setImmediate = _setImmediatePromise;
-const { withoutReadMarks } = await jiti.import("@/lib/unread-state.ts");
-
-const text = readFileSync(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
-const ast = ts.createSourceFile("SessionSidebar.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function find(node, predicate) {
-  if (predicate(node)) return node;
-  return ts.forEachChild(node, (child) => find(child, predicate));
-}
-function execute(code, scope) {
-  return new Script(ts.transpileModule(`(${code})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText).runInNewContext(scope);
-}
-const manualRef = find(ast, (node) => ts.isVariableDeclaration(node) && node.name.getText(ast) === "manualReadIdsRef");
-// The row's Mark as read (also a phone tab menu's): `toggleFamilyRead(family)`.
-const toggle = find(ast, (node) => ts.isVariableDeclaration(node) && node.name.getText(ast) === "toggleFamilyRead");
-const effect = find(ast, (node) => ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect" && node.arguments[0]?.getText(ast).includes("let stopped = false;"));
-
-for (const missedRunning of [false, true]) {
-  test(`manual read retries keep the click-time boundary (${missedRunning ? "running snapshot lost" : "server refused while running"})`, async () => {
-    const timers = [];
-    const requests = [];
-    const sharedReadAt = {};
-    let step = 0;
-    const scope = {
-      AbortController, Set, Map, Math, JSON,
-      useRef: (value) => ({ current: value }),
-      performance: { now: () => 10 },
-      document: { visibilityState: "visible", hasFocus: () => true, addEventListener() {}, removeEventListener() {} },
-      hasRecentAttention: () => true, lastInputAtRef: { current: 1 }, visibleReadIdsRef: { current: [] },
-      readSnapshotRef: { current: { serverNow: 150, receivedAt: 0, readAt: {}, completedAt: { root: 100 }, pendingIds: new Set() } },
-      runningPollAuthoritativeRef: { current: false }, currentSuppressedCompletionSessionIdsRef: { current: new Set() }, sessionListVersionRef: { current: 1 },
-      RUNNING_SESSIONS_POLL_MS: 2500, HIDDEN_RUNNING_SESSIONS_POLL_MS: 30000,
-      setTimeout: (fn) => { timers.push(fn); return 1; }, clearTimeout() {}, loadSessions() {},
-      withoutReadMarks: (marks) => marks, sameIdSet: (current) => current, sameTimes: (current) => current,
-      family: { root: { id: "root" }, subagents: [] }, unreadMarks: new Map([["root", 100]]), erroredSessionIds: new Set(),
-      markSessionFamilyRead: () => new Set(),
-      fetch: async (_url, options) => {
-        const body = options.body ? JSON.parse(options.body) : null;
-        requests.push(body);
-        step += 1;
-        if (step === 1 && missedRunning) throw new Error("offline");
-        const running = step === 1;
-        if (!running && body) for (const id of body.readSessionIds) sharedReadAt[id] = body.observedAt;
-        return { ok: true, json: async () => ({ serverNow: 100 + step * 100, sessionListVersion: 1, runningSessionIds: running ? ["root"] : [], completedAt: running ? {} : { root: 300 }, readAt: { ...sharedReadAt } }) };
-      },
-    };
-    scope.manualReadIdsRef = execute(manualRef.initializer.getText(ast), scope);
-    for (const name of ["UnreadMarks", "SubagentsActiveSessionIds", "RunningSessionIds", "AwaitingInputSessionIds", "AwaitingInputReasons", "SharedReadAt", "CacheKeepaliveSessions"]) scope[`set${name}`] = () => {};
-    execute(toggle.initializer.getText(ast), scope)(scope.family);
-    const cleanup = execute(effect.arguments[0].getText(ast), scope)();
-    await setImmediate();
-    for (let i = 0; i < 3; i++) { timers.shift()(); await setImmediate(); }
-    assert.equal(requests[0].observedAt, 150);
-    assert.ok(requests.filter(Boolean).every((request) => request.observedAt === 150), "retries must not borrow a newer poll's time");
-    assert.equal(sharedReadAt.root, 150);
-    assert.ok(sharedReadAt.root < 300, "the new reply stays unread in every browser");
-    assert.equal(scope.manualReadIdsRef.current.size, 0, "acknowledging the old read ends its retry");
-    cleanup();
-  });
-}
-
-test("polls send known read versions and retain omitted reads while adopting updates and explicit deletion", async () => {
-  const timers = [], requests = [];
-  const initialReads = { root: 200 };
-  let marks = new Map([["root", 100]]);
-  const responses = [
-    { readAtVersion: "v1", completedAtVersion: 1 },
-    { readAtVersion: "v2", readAt: { root: 250 }, completedAtVersion: 2, completedAt: {} },
-    { readAtVersion: "v2" },
-    { readAtVersion: "v3", readAt: {} },
-  ];
-  const scope = {
-    AbortController, Set, Map, Math, JSON, URLSearchParams,
-    performance: { now: () => 10 }, document: { visibilityState: "visible", hasFocus: () => true, addEventListener() {}, removeEventListener() {} },
-    hasRecentAttention: () => true, lastInputAtRef: { current: 1 }, visibleReadIdsRef: { current: [] }, manualReadIdsRef: { current: new Map() },
-    readSnapshotRef: { current: { serverNow: 200, receivedAt: 0, readAtVersion: "v1", readAt: initialReads, completedAt: { root: 190 }, completedAtVersion: 1, pendingIds: new Set() } },
-    runningPollAuthoritativeRef: { current: false }, currentSuppressedCompletionSessionIdsRef: { current: new Set() }, sessionListVersionRef: { current: 1 },
-    RUNNING_SESSIONS_POLL_MS: 2500, HIDDEN_RUNNING_SESSIONS_POLL_MS: 30000,
-    setTimeout: (fn) => { timers.push(fn); return 1; }, clearTimeout() {}, loadSessions() {},
-    withoutReadMarks, sameIdSet: (current) => current, sameTimes: (current) => current,
-    fetch: async (url, options) => {
-      requests.push({ url, body: options.body ? JSON.parse(options.body) : null });
-      return { ok: true, json: async () => ({ serverNow: 200 + requests.length * 50, sessionListVersion: 1, ...responses.shift() }) };
-    },
-  };
-  for (const name of ["SubagentsActiveSessionIds", "RunningSessionIds", "AwaitingInputSessionIds", "CacheKeepaliveSessions"]) scope[`set${name}`] = () => {};
-  scope.setUnreadMarks = (update) => { marks = update(marks); };
-  const cleanup = execute(effect.arguments[0].getText(ast), scope)();
-  await setImmediate();
-  assert.equal(new URL(requests[0].url, "http://localhost").searchParams.get("readAtVersion"), "v1");
-  assert.equal(new URL(requests[0].url, "http://localhost").searchParams.get("completedAtVersion"), "1");
-  assert.equal(scope.readSnapshotRef.current.completedAt.root, 190);
-  assert.equal(scope.readSnapshotRef.current.readAt, initialReads);
-  assert.equal(marks.size, 0, "omission must still clear stale local markers using the known reads");
-  scope.visibleReadIdsRef.current = ["root"];
-  timers.shift()(); await setImmediate();
-  assert.equal(requests[1].body.readAtVersion, "v1");
-  assert.equal(requests[1].body.completedAtVersion, 1);
-  assert.deepEqual(Object.keys(scope.readSnapshotRef.current.completedAt), []);
-  assert.equal(scope.readSnapshotRef.current.readAt.root, 250);
-  scope.visibleReadIdsRef.current = [];
-  timers.shift()(); await setImmediate();
-  assert.equal(new URL(requests[2].url, "http://localhost").searchParams.get("readAtVersion"), "v2");
-  assert.equal(scope.readSnapshotRef.current.readAt.root, 250);
-  assert.equal(new URL(requests[2].url, "http://localhost").searchParams.get("completedAtVersion"), "2");
-  marks.set("root", 300);
-  timers.shift()(); await setImmediate();
-  assert.deepEqual(Object.keys(scope.readSnapshotRef.current.readAt), []);
-  assert.equal(marks.get("root"), 300);
-  assert.equal(scope.readSnapshotRef.current.readAtVersion, "v3");
-  cleanup();
-});
-}
-
-// === SessionSidebar.reveal.test.mjs ===
-{
-const { sessionRevealScrollTop } = await jitiJsx.import("@/components/SessionSidebar.tsx");
-const source = readFileSync(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
-const code = source.slice(source.indexOf("  // \"Show in sidebar\" (a chat tab's menu)"), source.indexOf("  const pinnedActivity ="));
-const script = new Script(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText);
-const family = { root: { id: "root", cwd: "/project" }, subagents: [{ id: "side" }] };
-function fixture(overrides = {}) {
-  const scope = {
-    Set, revealRequest: { sessionId: "side", nonce: 1 }, openRevealRef: { current: { nonce: null, done: false } },
-    loading: false, sessionListVersion: 1, selectionProjectKey: null,
-    allFamilies: [family], archivedMemberIds: new Set(), archiveView: false, pinnedFamilies: [], pinnedOpen: false,
-    projectsOpen: true, singleProject: false, selectedProject: { key: "/project" }, expandedArchiveProjectKeys: new Set(),
-    expandedWorkspaceKeys: new Set(), defaultExpandedWorkspaceKeys: new Set(), workspaceRows: [], listViewportH: 104,
-    listScrollRef: { current: { scrollTop: 0, clientHeight: 104 } }, pinnedListRef: { current: { scrollTop: 0, clientHeight: 26 } },
-    flatView: false, workspaceKeyOf: () => "/project", folderKeyByProject: new Map(), sessionRevealScrollTop, setListScrollTop() {}, useLayoutEffect: (fn) => fn(), ...overrides,
-  };
-  for (const [setter, key] of [["setPinnedOpen", "pinnedOpen"], ["setProjectsOpen", "projectsOpen"], ["setExpandedWorkspaceKeys", "expandedWorkspaceKeys"], ["setExpandedArchiveProjectKeys", "expandedArchiveProjectKeys"], ["setSelectedCwd", "cwd"]]) scope[setter] = (v) => { scope[key] = v; };
-  return { scope, render: () => script.runInNewContext(scope) };
-}
-test("Show in sidebar waits for the list (search is a dialog over it), expands the family root and scrolls only once", () => {
-  const f = fixture({ loading: true });
-  f.render();
-  assert.equal(f.scope.expandedWorkspaceKeys.size, 0);
-  f.scope.loading = false;
-  f.render(); assert.ok(f.scope.expandedWorkspaceKeys.has("/project"));
-  f.scope.workspaceRows = [...Array.from({ length: 20 }, () => ({ kind: "workspace" })), { kind: "session", family }];
-  f.render(); assert.equal(f.scope.listScrollRef.current.scrollTop, 604);
-  f.scope.listScrollRef.current.scrollTop = 0;
-  f.scope.expandedWorkspaceKeys = new Set();
-  f.render(); assert.equal(f.scope.listScrollRef.current.scrollTop, 0);
-  assert.equal(f.scope.expandedWorkspaceKeys.size, 0);
-});
-test("reveal unfolds a collapsed folder group and its project together", () => {
-  const key = "folder-group:/batch";
-  const f = fixture({ folderKeyByProject: new Map([["/project", key]]) });
-  f.render();
-  assert.deepEqual([...f.scope.expandedWorkspaceKeys], ["/project", key]);
-});
-test("pinned roots unfold; archive and single-project navigation retain their boundaries", () => {
-  const pinned = fixture({ pinnedFamilies: [family] });
-  pinned.render(); assert.equal(pinned.scope.pinnedOpen, true);
-  pinned.render(); assert.equal(pinned.scope.openRevealRef.current.done, true);
-  const archived = fixture({ archivedMemberIds: new Set(["root"]) });
-  archived.render(); assert.equal(archived.scope.expandedWorkspaceKeys.size, 0);
-  archived.scope.archiveView = true; archived.render();
-  assert.ok(archived.scope.expandedArchiveProjectKeys.has("/project"));
-  const single = fixture({ singleProject: true, selectedProject: { key: "/other" } });
-  single.render(); assert.equal(single.scope.cwd, "/project");
-});
-test("the status grouping reveals the family's row in place, without unfolding projects", () => {
-  const scrolled = [];
-  const row = { scrollIntoView: (options) => scrolled.push(options) };
-  const list = { querySelector: (selector) => selector === '[data-family-id="root"]' ? row : null };
-  const f = fixture({ flatView: true, projectsOpen: false, listScrollRef: { current: list }, CSS: { escape: (id) => id } });
-  f.render();
-  assert.deepEqual(scrolled.map((options) => options.block), ["nearest"]);
-  assert.equal(f.scope.projectsOpen, false);
-  assert.equal(f.scope.expandedWorkspaceKeys.size, 0);
-  f.render();
-  assert.equal(scrolled.length, 1, "once per request");
-  f.scope.revealRequest = { sessionId: "side", nonce: 2 };
-  f.render();
-  assert.equal(scrolled.length, 2, "a new request reveals again");
-});
-test("reveal leaves fully visible rows and uses nearest edges for clipped rows", () => {
-  assert.equal(sessionRevealScrollTop(1, 0, 104), 0);
-  assert.equal(sessionRevealScrollTop(1, 40, 104), 32);
-  assert.equal(sessionRevealScrollTop(3, 0, 100), 28);
-});
-
-test("no request, no reveal: switching sessions leaves the sidebar alone", () => {
-  const f = fixture({ revealRequest: null });
-  f.render();
-  assert.equal(f.scope.expandedWorkspaceKeys.size, 0);
-  assert.equal(f.scope.pinnedOpen, false);
-});
-}
-
-// === SessionSidebar.review.test.mjs ===
-{
-const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
-const file = ts.createSourceFile("SessionSidebar.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function find(node, predicate) {
-  if (predicate(node)) return node;
-  return ts.forEachChild(node, (child) => find(child, predicate));
-}
-function declaration(name) {
-  const node = find(file, (node) => ts.isVariableDeclaration(node) && node.name.getText(file) === name);
-  assert.ok(node, name);
-  return node;
-}
-function evaluate(node, bindings) {
-  const js = ts.transpileModule(`return (${node.getText(file)});`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
-  }).outputText;
-  return new Function(...Object.keys(bindings), js)(...Object.values(bindings));
-}
-const flush = () => new Promise((resolve) => setImmediate(resolve));
-
-// Execute the real hook callback with deferred HTTP replies and React-style state updates.
-function renameHarness(reload = true) {
+function renameHarness(t, reload = true) {
   let names = new Map([["p", "original"], ["other", "other-original"]]);
-  const server = new Map(names);
-  const pendingProjectRenames = evaluate(declaration("pendingProjectRenames").initializer, { useRef: (current) => ({ current }) });
-  const projectRenameQueues = evaluate(declaration("projectRenameQueues").initializer, { useRef: (current) => ({ current }) });
-  const responses = new Map();
-  const calls = [];
-  const errors = [];
-  const bindings = {
-    pendingProjectRenames, projectRenameQueues,
-    setProjectNames: (update) => { names = update(names); },
-    setError: (error) => errors.push(error),
-    loadSessions: async () => { if (reload && !pendingProjectRenames.current) names = new Map(server); },
-    fetch: async (_url, options) => {
-      const { projectKey, name } = JSON.parse(options.body);
-      calls.push(name);
-      const response = await responses.get(name).promise;
-      if (response.ok) server.set(projectKey, name);
-      return response;
-    },
-  };
+  const server = new Map(names), pendingProjectRenames = { current: 0 }, projectRenameQueues = new Map();
+  const responses = new Map(), calls = [], errors = [];
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    const { projectKey, name } = JSON.parse(options.body);
+    calls.push(name);
+    const response = await responses.get(name).promise;
+    if (response.ok) server.set(projectKey, name);
+    return response;
+  });
   return {
     calls, errors, server, pendingProjectRenames, projectRenameQueues,
     get names() { return names; },
-    submit: (name, key = "p") => {
+    submit(name, key = "p") {
       responses.set(name, Promise.withResolvers());
-      return evaluate(declaration("renameProject").initializer.arguments[0], { ...bindings, projectNames: names })(key, name);
+      return renameProjectAlias(key, name, names.get(key), projectRenameQueues, pendingProjectRenames,
+        (update) => { names = update(names); }, async () => { if (reload && !pendingProjectRenames.current) names = new Map(server); },
+        (error) => errors.push(error));
     },
     reply: (name, ok) => responses.get(name).resolve({ ok, status: ok ? 200 : 500, json: async () => ({ error: `refused ${name}` }) }),
   };
 }
 
-test("same-project renames serialize even when the newer HTTP reply is ready first", async () => {
-  const h = renameHarness();
+test("same-project renames serialize even when the newer HTTP reply is ready first", async (t) => {
+  const h = renameHarness(t);
   const first = h.submit("older");
   const second = h.submit("newer");
   assert.equal(h.names.get("p"), "newer", "both submissions apply optimistically");
-  await flush();
+  await turn();
   assert.deepEqual(h.calls, ["older"], "the newer PATCH must not start yet");
   h.reply("newer", true); // A concurrent implementation would persist this before the older request.
-  await flush();
+  await turn();
   assert.equal(h.server.get("p"), "original");
   h.reply("older", true);
   await Promise.all([first, second]);
@@ -818,19 +351,19 @@ test("same-project renames serialize even when the newer HTTP reply is ready fir
   assert.equal(h.server.get("p"), "newer");
   assert.equal(h.names.get("p"), "newer");
   assert.equal(h.pendingProjectRenames.current, 0);
-  assert.equal(h.projectRenameQueues.current.size, 0);
+  assert.equal(h.projectRenameQueues.size, 0);
 });
 
-test("queued failures roll back to the last confirmed name, not a failed optimistic name", async () => {
+test("queued failures roll back to the last confirmed name, not a failed optimistic name", async (t) => {
   for (const firstOk of [false, true]) {
     for (const secondOk of [false, true]) {
-      const h = renameHarness(false); // Also restore correctly if the reconciliation GET fails.
+      const h = renameHarness(t, false); // Also restore correctly if the reconciliation GET fails.
       const first = h.submit("older");
       const second = h.submit("newer");
-      await flush();
+      await turn();
       h.reply("older", firstOk);
       await first;
-      await flush();
+      await turn();
       assert.equal(h.names.get("p"), "newer", "an earlier failure cannot discard the latest intent");
       h.reply("newer", secondOk);
       await second;
@@ -839,16 +372,16 @@ test("queued failures roll back to the last confirmed name, not a failed optimis
       assert.equal(h.server.get("p"), expected);
       assert.equal(h.errors.length, Number(!firstOk) + Number(!secondOk));
       assert.equal(h.pendingProjectRenames.current, 0);
-      assert.equal(h.projectRenameQueues.current.size, 0);
+      assert.equal(h.projectRenameQueues.size, 0);
     }
   }
 });
 
-test("a different project's write is independent and a single failure restores its alias", async () => {
-  const h = renameHarness();
+test("a different project's write is independent and a single failure restores its alias", async (t) => {
+  const h = renameHarness(t);
   const first = h.submit("older");
   const other = h.submit("other-new", "other");
-  await flush();
+  await turn();
   assert.deepEqual(h.calls, ["older", "other-new"]);
   h.reply("other-new", false);
   await other;
@@ -858,18 +391,13 @@ test("a different project's write is independent and a single failure restores i
   await first;
 });
 
-const { getSessionListIndices } = await jitiJsx.import("@/components/SessionSidebar.tsx");
-
 test("virtualization retains the renaming project as well as the focused session across scrolls", () => {
   const workspaceRows = Array.from({ length: 2000 }, (_, index) => index % 20 === 0
     ? { kind: "workspace", project: { key: `p${index}` } }
     : { kind: "session", family: { root: { id: `s${index}` } } });
   for (const renamingProjectKey of ["p0", "p1980"]) {
     for (const listScrollTop of [0, 10000, 50000]) {
-      const indices = evaluate(declaration("virtualIndices").initializer, {
-        getSessionListIndices, workspaceRows, listScrollTop, listViewportH: 335,
-        focusedSessionId: "s1999", renamingProjectKey,
-      });
+      const indices = workspaceVirtualIndices(workspaceRows, listScrollTop, 335, "s1999", renamingProjectKey);
       assert.ok(indices.includes(workspaceRows.findIndex((row) => row.project?.key === renamingProjectKey)));
       assert.ok(indices.includes(1999));
       assert.ok(indices.length <= 31, "retain rows, not the entire intervening range");
@@ -881,100 +409,346 @@ test("virtualization retains the renaming project as well as the focused session
   assert.deepEqual(getSessionListIndices(0, 10000, 335, 0, 0), []);
 });
 
-test("project menus clamp using their measured height on desktop, phone, and in the archive", () => {
-  const expression = find(file, (node) => ts.isBinaryExpression(node) && node.left.getText(file) === "projectMenu"
-    && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken);
-  assert.ok(expression);
-  for (const archiveView of [false, true]) {
-    for (const [innerHeight, rowHeight] of [[900, 28], [640, 32]]) {
-      const projectMenu = { key: "p", cwd: "/p", x: 30, y: innerHeight - 5 };
-      const noop = () => {};
-      let savedPaths = ["/p", "/keep"];
-      const menu = evaluate(expression.right, {
-        pinnedCwds: savedPaths, recentProjects: archiveView ? [{ key: "p" }] : [],
-        projectFor: (cwd) => ({ key: cwd.slice(1) }), onUpdatePinnedCwds: (update) => { savedPaths = update(savedPaths); },
-        React, projectMenu, archiveView, window: { innerWidth: 390, innerHeight },
-        projectActivity: new Map(), archiveOlderFamilies: () => [], archivedFamilies: [],
-        workspaceProjects: [{ key: "p" }], menuProjects: [{ key: "p" }], singleProject: false,
-        folderKeyByProject: new Map(), workspaceKeyOf: (session) => session.projectKey,
-        selectionBusy: false, beginSelection: noop, t: (key) => key, ArchiveIcon: noop,
-        setProjectMenu: noop, setSelectedCwd: noop, setExplorerOpen: noop, saveExplorerOpen: noop,
-        setRenamingProjectKey: noop, moveProject: noop, pinnedProjects: [], setProjectPinned: noop, updateSessionSidebarState: noop, setDeleteConfirm: noop,
-      });
-      const items = menu.props.children.flat(Infinity).filter((child) => child?.props?.role === "menuitem");
-      assert.equal(items.length, archiveView ? 3 : 8, "includes all disabled items");
-      const remove = items.find((item) => item.props.children === "sidebar.removeEmptyProject");
-      if (archiveView) assert.equal(remove, undefined, "a project with history cannot be forgotten");
-      else {
-        remove.props.onClick();
-        assert.deepEqual(savedPaths, ["/keep"], "forget only the empty project, without accessing its directory");
-      }
-      // Supply the DOM measurement including the actual row count, padding and borders.
-      const element = { offsetHeight: items.length * rowHeight + 10, style: {} };
-      menu.props.ref(element);
-      const top = Number.parseFloat(element.style.top);
-      assert.ok(top >= 4);
-      assert.equal(top + element.offsetHeight, innerHeight - 4);
-      assert.equal(menu.props.style.overflowY, "auto", "short viewports can still reach every item");
-      menu.props.ref(null); // React's unmount ref callback is harmless.
-    }
-  }
+test("reveal leaves fully visible rows and uses nearest edges for clipped rows", () => {
+  assert.equal(sessionRevealScrollTop(1, 0, 104), 0);
+  assert.equal(sessionRevealScrollTop(1, 40, 104), 32);
+  assert.equal(sessionRevealScrollTop(3, 0, 100), 28);
 });
-}
 
-// === SessionSidebar.worktree.test.mjs ===
-{
-const source = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
+test("folder summaries add statuses and routine names; pinned and other-project summaries omit routines", () => {
+  const a = { running: 1, awaiting: 0, unread: 2, error: 0, keepalive: 1, routines: ["first"] };
+  const b = { running: 2, awaiting: 1, unread: 0, error: 3, keepalive: 0, routines: ["second"] };
+  const total = { running: 3, awaiting: 1, unread: 2, error: 3, keepalive: 1 };
+  assert.deepEqual(sumProjectActivity([a, undefined, b]), total);
+  assert.deepEqual(sumProjectActivity([a, b], true), { ...total, routines: ["first", "second"] });
+  assert.deepEqual(a.routines, ["first"]);
+});
 
-test("clicking + on an unselected project only treats 403 as removed when a different repo root exists", async () => {
-  const { stripTypeScriptTypes } = await import("node:module");
-  const vm = await import("node:vm");
-  const { missingCwdFromBody } = await jiti.import("@/lib/missing-cwd.ts");
-  const { newSessionCwdIsGone, newSessionCwdOf } = await jiti.import("@/lib/worktree-recovery.ts");
 
-  const start = source.indexOf("const createSessionForCwd = (cwd: string | null) => {");
-  const end = source.indexOf("\n  // Opt-in pre-1.1.3 layout:", start);
-  assert.notEqual(start, -1);
-  assert.notEqual(end, -1);
-  const code = stripTypeScriptTypes(source.slice(start, end));
+test("storage adoption replaces dated markers without echoing them; completion still writes locally", async (t) => {
+  const h = renderSidebar(t, { sessions: [session("keep"), session("new"), session("stale"), session("local")], storage: { [unreadKey]: '{"stale":1,"keep":2}' } });
+  await h.settled();
+  const marked = () => [...h.markers.unread];
+  const receive = (key, newValue, storageArea = h.localStorage) => {
+    h.window.dispatchEvent(Object.assign(new Event("storage"), { key, newValue, storageArea })); h.flush();
+  };
+  const unreadWrites = () => h.writes.filter(([key]) => key === unreadKey);
+  receive("other", "{}"); receive(unreadKey, "{}", {});
+  assert.deepEqual(marked(), ["stale", "keep"]);
+  receive(unreadKey, '{"keep":2,"new":3}');
+  assert.deepEqual(marked(), ["keep", "new"]);
+  const unchanged = h.markers.unread;
+  receive(unreadKey, '{"new":3,"keep":2}'); assert.equal(h.markers.unread, unchanged);
+  assert.equal(unreadWrites().length, 0);
+  h.row("local").onToggleRead(); h.flush();
+  assert.deepEqual(marked(), ["keep", "new", "local"]);
+  for (const value of [null, "{broken", "{}", "[]"]) { receive(unreadKey, value); assert.deepEqual(marked(), []); }
+  assert.equal(unreadWrites().length, 1);
+});
 
-  async function runCase({ cwd, projectRoot, status, body }) {
-    const events = [];
-    const context = vm.createContext({
-      newSessionProbeRef: { current: 0 },
-      selectedCwd: "/other-selected",
-      removedCwd: null,
-      worktreeState: null,
-      projectFor: () => ({ root: projectRoot }),
-      missingCwdFromBody,
-      newSessionCwdOf,
-      newSessionCwdIsGone,
-      handleCustomPathClick: (mode) => events.push(["picker", mode]),
-      setSelectedCwd: (next) => events.push(["select", next]),
-      openSessionForCwd: (next) => events.push(["open", next]),
-      fetch: async () => ({ status, json: async () => body }),
+for (const visible of [[], ["other", "parent"], ["parent", "other"]]) for (const attended of [true, false]) {
+  test(`completion waits for all waves and respects Stop (${visible.join("/") || "background"}, ${attended ? "attended" : "away"})`, async (t) => {
+    const parent = session("parent"), child = session("child", "/p", { relation: { kind: "subagent", parentSessionId: parent.id } });
+    const h = renderSidebar(t, { sessions: [parent, child], attended, props: { visibleSessionIds: visible } });
+    await h.settled();
+    const poll = (runningSessionIds, subagentsActiveSessionIds = [], completionNotificationSuppressedSessionIds = [child.id]) => h.poll({
+      runningSessionIds, subagentsActiveSessionIds, completionNotificationSuppressedSessionIds, completedAt: { parent: 150 },
     });
-    vm.runInContext(`${code}\nglobalThis.run = createSessionForCwd;`, context);
-    context.run(cwd);
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setImmediate(resolve));
-    return events;
-  }
-
-  // Added folder with no sessions yet after server restart: 403 on its own root must still open a new chat.
-  assert.deepEqual(
-    await runCase({ cwd: "/added-empty", projectRoot: "/added-empty", status: 403, body: { error: "Access denied" } }),
-    [["select", "/added-empty"], ["open", "/added-empty"]],
-  );
-  // Linked worktree returning 403 with a different repo root falls back to the repo root.
-  assert.deepEqual(
-    await runCase({ cwd: "/repo-worktrees/feat", projectRoot: "/repo", status: 403, body: { error: "Access denied" } }),
-    [["select", "/repo"], ["open", "/repo"]],
-  );
-  // Definitely gone project root (typed cwd-missing) opens the directory picker.
-  assert.deepEqual(
-    await runCase({ cwd: "/gone-project", projectRoot: "/gone-project", status: 400, body: { reason: "cwd-missing", cwd: "/gone-project" } }),
-    [["picker", "new-session"]],
-  );
-});
+    const wave = () => poll([parent.id, child.id], [parent.id]);
+    await wave(); await poll([child.id], [parent.id]); await poll([], [parent.id]); await poll([parent.id]);
+    assert.deepEqual([...h.markers.unread], []);
+    assert.deepEqual(h.notices, []);
+    await poll([]);
+    const seen = attended && visible.length > 0;
+    assert.deepEqual([...h.markers.unread], seen ? [] : [parent.id]);
+    assert.deepEqual(h.notices, seen ? [] : [[parent.id]]);
+    await poll([]); assert.equal(h.notices.length, seen ? 0 : 1);
+    await poll([parent.id]); await poll([]); assert.equal(h.notices.length, seen ? 0 : 2);
+    await wave(); await poll([child.id], [parent.id], [parent.id, child.id]); await poll([], [parent.id], [parent.id]); await poll([], [], [parent.id]);
+    assert.deepEqual([...h.markers.unread], []);
+    assert.equal(h.notices.length, seen ? 0 : 2);
+  });
 }
+
+test("archive actions are optimistic, reload once, clear the pin and surface a refusal", async (t) => {
+  const fixture = { list: { pinnedSessionIds: ["root"] }, respond: ({ method, url }) => {
+    if (method === "PATCH") { assert.match(url, /^\/api\/sessions(?:\/root)?$/); return patch.promise; }
+  } };
+  let patch = Promise.withResolvers();
+  const h = renderSidebar(t, fixture);
+  await h.settled();
+  assert.equal(h.row("root").isPinned, true);
+  h.requests.length = 0;
+  h.row("root").onToggleArchive(); h.flush();
+  assert.equal(h.row("root"), undefined);
+  assert.deepEqual(h.requests, [{ url: "/api/sessions/root", method: "PATCH", body: { archived: true } }]);
+  fixture.list = { archivedSessionIds: { root: "2026-02-01T00:00:00.000Z" } };
+  patch.resolve(Response.json({})); await h.settled();
+  assert.equal(h.requests.filter((r) => r.method === "GET" && r.url === "/api/sessions").length, 1);
+  h.archive();
+  const folded = h.project();
+  [...elements(folded.children)].find((node) => node.type === "button").props.onClick(); h.flush();
+  assert.equal(h.row("root").isArchived, true);
+  assert.equal(h.row("root").isPinned, false);
+  patch = Promise.withResolvers();
+  h.row("root").onToggleArchive(); h.flush();
+  assert.equal(h.row("root").isArchived, false);
+  patch.resolve(Response.json({ error: "Archive refused" }, { status: 409 })); await h.settled();
+  const messages = h.nodes((node) => node.props.children === "Archive refused");
+  assert.equal(messages.length, 1);
+  h.archive();
+  if (!h.row("root")) { [...elements(h.project().children)].find((node) => node.type === "button").props.onClick(); h.flush(); }
+  assert.equal(h.row("root").isArchived, true);
+});
+
+test("project selection is scoped, Escape respects busy state, and bulk delete reconciles only successful ids", async (t) => {
+  const sessions = [session("a"), session("b", "/p", { name: "Parent" }), session("other", "/other")];
+  const deleting = Promise.withResolvers();
+  const h = renderSidebar(t, { sessions, respond: ({ method }) => method === "DELETE" ? deleting.promise : undefined });
+  await h.settled(); h.select("/p");
+  const bar = () => h.find((node) => node.props.role === "toolbar");
+  const all = () => h.label("sidebar.selectAllSessions");
+  const button = (label) => [...elements(bar().children)].find((node) => node.type === "button" && node.props.children === label).props;
+  const escape = (prevented = false) => {
+    const e = Object.assign(new Event("keydown", { cancelable: true }), { key: "Escape" });
+    if (prevented) e.preventDefault();
+    h.document.dispatchEvent(e); h.flush(); return e.defaultPrevented;
+  };
+  assert.equal(all().checked, false);
+  assert.equal(button("sidebar.archive").disabled, true);
+  assert.equal(button("sidebar.delete").disabled, true);
+  assert.equal(h.row("other")?.selection, undefined);
+  escape(true); assert.ok(bar());
+  assert.equal(escape(), true); assert.equal(bar(), undefined);
+  h.select("/p"); h.row("a").selection.onToggle(false); h.flush();
+  const input = {}; all().ref(input); assert.equal(input.indeterminate, true);
+  all().onChange(); h.flush(); assert.equal(all().checked, true);
+  const box = () => ({ right: 160, bottom: 18 });
+  button("sidebar.delete").onClick({ currentTarget: { getBoundingClientRect: box } }); h.flush();
+  const confirm = h.find((node) => node.props.role === "alertdialog");
+  [...elements(confirm.children)].find((node) => node.props.children === "sidebar.delete").props.onClick(); h.flush();
+  assert.equal(escape(), true); assert.equal(bar()["aria-busy"], true);
+  assert.deepEqual(h.requests.at(-1), { url: "/api/sessions", method: "DELETE", body: { ids: ["a", "b"] } });
+  const before = h.requests.length;
+  sessions.splice(0, 1);
+  deleting.resolve(Response.json({ results: [{ id: "a", ok: true }, { id: "b", ok: false, code: "child_running" }] }));
+  await h.settled();
+  assert.deepEqual(h.closed, ["a"]);
+  assert.equal(bar(), undefined);
+  assert.equal(h.requests.slice(before).filter((r) => r.method === "GET" && r.url === "/api/sessions").length, 1);
+  const failed = h.find((node) => node.props.role === "alertdialog");
+  assert.deepEqual([...elements(failed.children)].filter((node) => node.props.id).map((node) => node.props.children), ["sidebar.deleteSessionsFailed:1", "Parent: sidebar.deleteChildRunning"]);
+});
+
+for (const offline of [false, true]) {
+  test(`manual reads keep the click-time boundary after ${offline ? "an offline poll" : "a running refusal"}`, async (t) => {
+    const options = { storage: { [unreadKey]: '{"root":100}' }, poll: { completedAt: { root: 100 } } };
+    const h = renderSidebar(t, options);
+    await h.settled(); h.row("root").onToggleRead(); h.flush();
+    let readAt = {};
+    options.respond = (request) => {
+      if (!request.url.startsWith("/api/agent/running")) return;
+      if (offline) throw new Error("offline");
+      return Response.json({ serverNow: 200, sessionListVersion: 1, runningSessionIds: ["root"], readAt });
+    };
+    await h.poll();
+    if (!offline) await h.poll(); // Pending ids suppress duplicate reads while running.
+    options.respond = ({ url, body }) => {
+      if (!url.startsWith("/api/agent/running")) return;
+      if (body) readAt = { root: body.observedAt };
+      return Response.json({ serverNow: 400, sessionListVersion: 1, completedAt: { root: 300 }, readAt });
+    };
+    await h.poll(); await h.poll(); await h.poll();
+    const reads = h.requests.filter((r) => r.body?.readSessionIds).map((r) => r.body.observedAt);
+    assert.deepEqual(reads, [150, 150]);
+    assert.ok(readAt.root < 300);
+  });
+}
+
+test("polls send known versions and retain omitted reads until an update or explicit deletion", async (t) => {
+  const h = renderSidebar(t, { storage: { [unreadKey]: '{"root":100}' }, poll: { readAtVersion: "v1", readAt: { root: 200 }, completedAtVersion: 1, completedAt: { root: 190 } } });
+  await h.settled();
+  const request = () => h.requests.findLast((r) => r.url.startsWith("/api/agent/running"));
+  await h.poll({ readAtVersion: "v1", completedAtVersion: 1 });
+  assert.match(request().url, /readAtVersion=v1&completedAtVersion=1$/);
+  assert.deepEqual([...h.markers.unread], []);
+  h.rerender({ visibleSessionIds: ["root"] });
+  await h.poll({ readAtVersion: "v2", readAt: { root: 250 }, completedAtVersion: 2, completedAt: {} });
+  assert.equal(request().body.readAtVersion, "v1");
+  assert.equal(request().body.completedAtVersion, 1);
+  h.rerender({ visibleSessionIds: [] });
+  await h.poll({ readAtVersion: "v2", completedAtVersion: 2 });
+  assert.match(request().url, /readAtVersion=v2&completedAtVersion=2$/);
+  const receive = (at) => h.window.dispatchEvent(Object.assign(new Event("storage"), { key: unreadKey, newValue: JSON.stringify({ root: at }), storageArea: h.localStorage }));
+  receive(225); h.flush(); await h.poll({ readAtVersion: "v2" }); assert.deepEqual([...h.markers.unread], []);
+  receive(300); h.flush(); await h.poll({ readAtVersion: "v3", readAt: {} }); assert.deepEqual([...h.markers.unread], ["root"]);
+  await h.poll({ readAtVersion: "v3" }); assert.match(request().url, /readAtVersion=v3$/);
+});
+
+for (const archived of [false, true]) for (const height of [900, 640]) {
+  test(`project menu keeps every item in view (${archived ? "archive" : "main"}, ${height}px)`, async (t) => {
+    let paths = ["/p", "/keep"];
+    const h = renderSidebar(t, { sessions: archived ? [session("a")] : [], list: archived ? { archivedSessionIds: { a: "2026-02-01" } } : {},
+      props: { pinnedCwds: paths, onUpdatePinnedCwds: (update) => { paths = update(paths); } } });
+    await h.settled();
+    h.window.innerHeight = height;
+    if (archived) h.archive();
+    h.openMenu("/p", height - 5);
+    const menu = h.find((node) => node.props.role === "menu" && node.props.className.includes("project-context-menu"));
+    const items = [...elements(menu.children)].filter((node) => node.props.role === "menuitem");
+    assert.equal(items.length, archived ? 3 : 8);
+    const remove = items.find((node) => node.props.children === "sidebar.removeEmptyProject");
+    if (archived) assert.equal(remove, undefined);
+    else { remove.props.onClick(); assert.deepEqual(paths, ["/keep"]); }
+    const element = { offsetHeight: items.length * (height === 900 ? 28 : 32) + 10, style: {} };
+    menu.ref(element); menu.ref(null);
+    const top = Number.parseFloat(element.style.top);
+    assert.ok(top >= 4);
+    assert.equal(top + element.offsetHeight, height - 4);
+    assert.equal(menu.style.overflowY, "auto");
+  });
+}
+
+for (const [cwd, root, status, target] of [["/added-empty", "/added-empty", 403, "/added-empty"], ["/repo-worktrees/feat", "/repo", 403, "/repo"], ["/gone", "/gone", 400, null]]) {
+  test(`unselected project New Chat resolves ${cwd}`, async (t) => {
+    const drafts = [];
+    const item = session("item", cwd, { projectRoot: root });
+    const h = renderSidebar(t, { sessions: [item], props: { selectedCwd: "/other", pinnedCwds: ["/other", root], onNewSession: (_id, path) => drafts.push(path) },
+      respond: ({ url }) => url === `/api/worktrees?cwd=${encodeURIComponent(cwd)}` ? Response.json(status === 403 ? { error: "Access denied" } : { reason: "cwd-missing", cwd }, { status }) : undefined });
+    await h.settled();
+    const add = [...elements(h.project(root).children)].find((node) => node.props.className?.includes("workspace-new-session"));
+    add.props.onClick(); await h.settled();
+    assert.deepEqual(drafts, target ? [target] : []);
+    assert.equal(Boolean(h.find((node) => node.type.name === "DirectoryPicker")), !target);
+  });
+}
+
+test("inline rename keeps a single accessible field and commits or cancels exactly once", (t) => {
+  assert.match(ssr(InlineRenameInput, { initial: "Original" }), /aria-label="Rename"[^>]*value="Original"/);
+  mockHooks(t);
+  for (const [key, expected] of [["Enter", ["Edited"]], ["Escape", ["cancel"]]]) {
+    const outcomes = [];
+    globalThis.requestAnimationFrame = () => 1; globalThis.cancelAnimationFrame = noop;
+    t.after(() => { delete globalThis.requestAnimationFrame; delete globalThis.cancelAnimationFrame; });
+    const view = hooks.renderHook(InlineRenameInput, { initial: "Original", onCommit: (name) => outcomes.push(name), onCancel: () => outcomes.push("cancel") });
+    view.result.props.onChange({ target: { value: "Edited" } }); view.flush();
+    view.result.props.onKeyDown({ key, isComposing: true, preventDefault: noop }); assert.deepEqual(outcomes, []);
+    view.result.props.onKeyDown({ key, preventDefault: noop }); view.result.props.onBlur();
+    assert.deepEqual(outcomes, expected);
+    view.unmount();
+  }
+});
+
+test("row selection handles Shift, respects ineligible rows, and doesn't navigate", (t) => {
+  mockHooks(t);
+  const toggles = [];
+  const view = hooks.renderHook(SessionItem, { session: session("a"), isSelected: false, onClick: () => assert.fail("navigated"),
+    onOpenInNewTab: () => assert.fail("opened another tab"), selection: { disabled: false, onToggle: (shift) => toggles.push(shift) } });
+  t.after(view.unmount);
+  const row = () => [...elements(view.result)].find((node) => node.props.className === "session-list-row").props;
+  row().onClick({ shiftKey: false }); row().onClick({ shiftKey: true }); row().onDoubleClick();
+  view.rerender({ session: session("a"), onClick: () => assert.fail("navigated"), selection: { disabled: true, onToggle: () => assert.fail("toggled disabled row") } });
+  row().onClick({ shiftKey: true });
+  assert.deepEqual(toggles, [false, true]);
+});
+
+test("archive selection exposes Restore and exits when its last family leaves; eligibility is reconciled", async (t) => {
+  const options = { sessions: [session("a"), session("b")], list: { archivedSessionIds: { a: "2026-02-01", b: "2026-02-01" } } };
+  const h = renderSidebar(t, options);
+  await h.settled(); h.archive(); h.select("/p");
+  assert.equal(h.action("sidebar.restore").disabled, true);
+  h.label("sidebar.selectAllSessions").onChange(); h.flush();
+  assert.equal(h.label("sidebar.selectAllSessions").checked, true);
+  await h.poll({ runningSessionIds: ["b"] });
+  assert.equal(h.row("b"), undefined, "running family no longer belongs in the archive");
+  await h.poll({});
+  assert.equal(h.row("a").selection.checked, true);
+  assert.equal(h.row("b").selection.checked, false, "the restored eligibility doesn't restore a stale check");
+  options.list = {};
+  h.updateList(); await h.settled();
+  assert.equal(h.label("sidebar.archivedCount:0"), undefined);
+  assert.ok(h.label("sidebar.projects"));
+});
+
+test("Show in sidebar waits for the list, reveals children through their folded project, and scrolls once per nonce", async (t) => {
+  const listing = Promise.withResolvers();
+  const root = session("root", "/batch/project"), side = session("side", root.cwd, { relation: { kind: "side", parentSessionId: root.id } });
+  const h = renderSidebar(t, { sessions: [root, side], props: { selectedCwd: "/p", pinnedCwds: ["/p"], revealRequest: { sessionId: "side", nonce: 1 } },
+    storage: { "pi-web:workspace-expansion": "[]" },
+    respond: ({ url }) => url === "/api/sessions" ? listing.promise.then((body) => Response.json(body)) : undefined });
+  const list = { scrollTop: 999, clientHeight: 104 };
+  h.find((node) => node.props.className === "sidebar-list-scroll scroll-fade-block").ref.current = list;
+  assert.equal(h.row("root"), undefined);
+  assert.equal(list.scrollTop, 999);
+  listing.resolve({ sessions: [root, side], sessionListVersion: 1, pinnedSessionIds: [], projectOrder: ["/p", root.cwd], sidebarFolderGroups: [{ key: "/batch", root: "/batch" }] });
+  await h.settled();
+  assert.ok(h.row("root"));
+  assert.equal(h.project(root.cwd)["data-expanded"], "true");
+  assert.ok(list.scrollTop < 999);
+  list.scrollTop = 500;
+  h.rerender({ selectedSessionId: "root" });
+  assert.equal(list.scrollTop, 500);
+  h.rerender({ revealRequest: { sessionId: "side", nonce: 2 } });
+  assert.ok(list.scrollTop < 500);
+});
+
+test("status-grouped reveal scrolls its existing row without opening the project group", async (t) => {
+  const h = renderSidebar(t, { storage: { "pi-web:sidebar-grouping": "status" } });
+  await h.settled();
+  const scrolled = [];
+  const list = { querySelector: (selector) => selector === '[data-family-id="root"]' ? { scrollIntoView: (opts) => scrolled.push(opts.block) } : null };
+  h.find((node) => node.props.className === "sidebar-list-scroll scroll-fade-block").ref.current = list;
+  h.rerender({ selectedSessionId: "root" }); assert.deepEqual(scrolled, []);
+  h.rerender({ revealRequest: { sessionId: "root", nonce: 1 } });
+  assert.deepEqual(scrolled, ["nearest"]);
+  assert.equal(h.label("sidebar.projects"), undefined);
+  h.rerender({ revealRequest: { sessionId: "root", nonce: 1 } }); assert.deepEqual(scrolled, ["nearest"]);
+});
+
+test("a pinned reveal unfolds only the pinned section and hides its duplicate dot there", async (t) => {
+  const h = renderSidebar(t, { list: { pinnedSessionIds: ["root"] }, poll: { awaitingInputSessionIds: ["root"] } });
+  await h.settled();
+  assert.equal(h.row("root").isAwaiting, true);
+  h.label("sidebar.pinned").onClick(); h.flush();
+  const summary = () => [...elements(h.label("sidebar.pinned").children)].find((n) => n.type === SessionActivitySummary);
+  assert.equal(summary().props.activity.awaiting, 1);
+  h.rerender({ selectedSessionId: "root" });
+  assert.equal(h.label("sidebar.pinned")["aria-expanded"], false);
+  h.rerender({ revealRequest: { sessionId: "root", nonce: 1 } });
+  assert.equal(h.label("sidebar.pinned")["aria-expanded"], true);
+  assert.equal(summary(), undefined);
+});
+
+test("single-project reveal does not select an archived family until the archive is visible", async (t) => {
+  const h = renderSidebar(t, { list: { archivedSessionIds: { root: "2026-02-01" } }, storage: { "pi-sidebar-single-project": "true" } });
+  await h.settled();
+  h.rerender({ revealRequest: { sessionId: "root", nonce: 1 } });
+  assert.equal(h.row("root"), undefined);
+  h.archive();
+  assert.equal(h.row("root").isArchived, true);
+});
+
+test("single-project reveal adopts the requested family's cwd before scrolling", async (t) => {
+  const cwd = [];
+  const h = renderSidebar(t, { sessions: [session("a"), session("b", "/other")], storage: { "pi-sidebar-single-project": "true" },
+    props: { onCwdChange: (value) => cwd.push(value) } });
+  await h.settled();
+  assert.equal(h.row("b"), undefined);
+  h.rerender({ revealRequest: { sessionId: "b", nonce: 1 } });
+  assert.equal(cwd.at(-1), "/other");
+  assert.ok(h.row("b"));
+});
+
+test("bulk archive optimistically clears selected family pins and sends one PATCH", async (t) => {
+  const patch = Promise.withResolvers();
+  const options = { sessions: [session("a"), session("b")], list: { pinnedSessionIds: ["a"] }, respond: ({ method }) => method === "PATCH" ? patch.promise : undefined };
+  const h = renderSidebar(t, options);
+  await h.settled(); h.select("/p");
+  h.label("sidebar.selectAllSessions").onChange(); h.flush();
+  h.action("sidebar.archive").onClick(); h.flush();
+  assert.deepEqual(h.requests.at(-1), { url: "/api/sessions", method: "PATCH", body: { ids: ["a", "b"], archived: true } });
+  assert.equal(h.label("sidebar.pinned"), undefined);
+  options.list = { archivedSessionIds: { a: "2026-02-01", b: "2026-02-01" } };
+  patch.resolve(Response.json({})); await h.settled();
+  assert.equal(h.find((node) => node.props.role === "toolbar"), undefined);
+});

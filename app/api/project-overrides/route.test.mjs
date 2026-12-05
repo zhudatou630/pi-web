@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { makeJiti, makeTempDir } from "../../../lib/__fixtures__/test-helpers.mjs";
+import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -55,11 +55,7 @@ test("a project override is written to every worktree of the repo", async () => 
   const get = await GET(new Request(`http://localhost/api/project-overrides?cwd=${encodeURIComponent(repo)}`));
   assert.deepEqual((await get.json()).sync, { kind: "worktrees", otherWorktrees: 1 });
 
-  const res = await POST(new Request("http://localhost/api/project-overrides", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Host: "localhost" },
-    body: JSON.stringify({ cwd: repo, enabled: false, targets: [{ type: "skills", path: skill }] }),
-  }));
+  const res = await POST(jsonReq("/api/project-overrides", "POST", { cwd: repo, enabled: false, targets: [{ type: "skills", path: skill }] }));
   assert.equal(res.status, 200, JSON.stringify(await res.clone().json()));
   assert.deepEqual((await res.json()).failures, []);
   const expected = [{ source: "../../pkg", autoload: false, skills: ["-skills/pkg-a/SKILL.md"] }];
@@ -78,9 +74,7 @@ test("a new worktree starts with the overrides of the checkout it came from", as
 
 test("MCP overrides of global servers follow the same worktree sync; own project servers are left alone", async () => {
   const { PATCH, DELETE } = await jiti.import("../mcp/route.ts");
-  const send = (handler, method, body) => handler(new Request("http://localhost/api/mcp", {
-    method, headers: { "Content-Type": "application/json", Host: "localhost" }, body: JSON.stringify(body),
-  }));
+  const send = (handler, method, body) => handler(jsonReq("/api/mcp", method, body));
   const mcp = (dir) => JSON.parse(readFileSync(join(dir, ".pi", "mcp.json"), "utf8")).mcpServers;
   writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { g: { command: "node" }, own: { command: "node" } } }));
   writeFileSync(join(worktree, ".pi", "mcp.json"), JSON.stringify({ mcpServers: { own: { command: "local" } } }));
@@ -114,10 +108,7 @@ test("MCP sync skips a worktree whose branch tracks .pi/mcp.json, and an untrust
   writeFileSync(join(tracked, ".pi", "mcp.json"), JSON.stringify({ mcpServers: {} }));
   git(tracked, "add", "-f", ".pi/mcp.json");
   writeFileSync(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { g: { command: "node" } } }));
-  await PATCH(new Request("http://localhost/api/mcp", {
-    method: "PATCH", headers: { "Content-Type": "application/json", Host: "localhost" },
-    body: JSON.stringify({ cwd: repo, scope: "project", name: "g", override: true, enabled: false }),
-  }));
+  await PATCH(jsonReq("/api/mcp", "PATCH", { cwd: repo, scope: "project", name: "g", override: true, enabled: false }));
   assert.deepEqual(JSON.parse(readFileSync(join(tracked, ".pi", "mcp.json"), "utf8")).mcpServers, {});
 
   const outside = join(root, "untrusted-src"), target = join(root, "seed-target");
