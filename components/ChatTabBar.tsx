@@ -70,6 +70,27 @@ interface Props {
   isMobile?: boolean;
 }
 
+export function closeTabFromMenu(
+  close: () => void | boolean,
+  afterCommit: (focusAfterCommit: () => void) => void,
+  getRows: () => ArrayLike<Pick<HTMLElement, "focus">> | undefined,
+  index: number,
+  fallback: () => void,
+) {
+  if (close() === false) return;
+  afterCommit(() => {
+    const rows = getRows();
+    const next = rows?.[Math.min(index, rows.length - 1)];
+    if (next) next.focus();
+    else fallback();
+  });
+}
+
+export function MergePanesMenuItem({ onMerge }: { onMerge?: () => void }) {
+  const { t } = useI18n();
+  return onMerge ? <button type="button" role="menuitem" onClick={onMerge}>{t("chatTabs.mergePanes")}</button> : null;
+}
+
 export function ChatTabBar({
   tabs,
   activeTabId,
@@ -658,11 +679,7 @@ export function ChatTabBar({
                 {t("chatTabs.splitView")}
               </button>
             )}
-            {onMergePanes && (
-              <button type="button" role="menuitem" onClick={run(onMergePanes)}>
-                {t("chatTabs.mergePanes")}
-              </button>
-            )}
+            <MergePanesMenuItem onMerge={onMergePanes && run(onMergePanes)} />
             {onRevealInSidebar && menuTab.session && (
               <button type="button" role="menuitem" onClick={run(() => onRevealInSidebar(menuTab.session!.id))}>
                 {t("chatTabs.revealInSidebar")}
@@ -744,23 +761,15 @@ export function ChatTabBar({
                   <button
                     type="button"
                     data-tab-menu-close={tab.id}
-                    onClick={() => {
-                      if (onCloseTab(tab.id) === false) return;
-                      requestAnimationFrame(() => {
-                        const container = scrollContainerRef.current;
-                        if (container && container.scrollWidth > container.clientWidth + 1) {
-                          // Continue closing at the same position; the last row falls back to its predecessor.
-                          const buttons = tabsMenuRef.current?.querySelectorAll<HTMLButtonElement>("[data-tab-menu-close]");
-                          const nextButton = buttons?.[Math.min(index, buttons.length - 1)];
-                          if (nextButton) {
-                            nextButton.focus();
-                            return;
-                          }
-                        }
-                        setTabsMenuOpen(false);
-                        focusChatSurface();
-                      });
-                    }}
+                    onClick={() => closeTabFromMenu(() => onCloseTab(tab.id), requestAnimationFrame, () => {
+                      const container = scrollContainerRef.current;
+                      if (container && container.scrollWidth > container.clientWidth + 1) {
+                        return tabsMenuRef.current?.querySelectorAll<HTMLButtonElement>("[data-tab-menu-close]");
+                      }
+                    }, index, () => {
+                      setTabsMenuOpen(false);
+                      focusChatSurface();
+                    })}
                     title={`${t("chatTabs.closeTab")}: ${tab.title}`}
                     aria-label={`${t("chatTabs.closeTab")}: ${tab.title}`}
                     className="menu-surface-row-action"

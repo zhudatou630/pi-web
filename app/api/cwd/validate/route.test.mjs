@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { makeJiti, makeTempDir, jsonReq } from "../../../../lib/__fixtures__/test-helpers.mjs";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { makeJiti, makeTempDir, jsonReq, readJson } from "../../../../lib/__fixtures__/test-helpers.mjs";
+import { symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
@@ -18,10 +17,7 @@ test("validated cwd responses include server-resolved project identity", async (
 
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
-    success: true,
-    cwd,
-    projectRoot: cwd,
-    projectKey: projectIdentityKey(cwd),
+    success: true, cwd, projectRoot: cwd, projectKey: projectIdentityKey(cwd),
   });
 });
 
@@ -30,18 +26,13 @@ test("absent directories and paths under a file return cwd-missing", async (t) =
   const file = path.join(root, "file");
   await writeFile(file, "");
   for (const cwd of [path.join(root, "missing"), path.join(file, "child")]) {
-    const response = await validate(cwd);
-    assert.equal(response.status, 400);
-    assert.deepEqual(await response.json(), { error: "Directory does not exist: " + cwd, reason: "cwd-missing", cwd });
+    assert.deepEqual(await readJson(await validate(cwd)), [400, { error: "Directory does not exist: " + cwd, reason: "cwd-missing", cwd }]);
   }
-  const notDirectory = await validate(file);
-  assert.equal(notDirectory.status, 400);
-  assert.deepEqual(await notDirectory.json(), { error: "Path is not a directory: " + file });
+  assert.deepEqual(await readJson(await validate(file)), [400, { error: "Path is not a directory: " + file }]);
 });
 
 test("other stat failures do not signal cwd-missing", { skip: process.platform === "win32" }, async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "pi-web-cwd-loop-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = makeTempDir(t, "pi-web-cwd-loop-");
   const cwd = path.join(root, "loop");
   await symlink(cwd, cwd);
   const response = await validate(cwd);

@@ -37,10 +37,7 @@ test("queued subagent sessions reject direct commands", async (t) => {
 test("aborting an already terminal subagent is idempotent", async (t) => {
   const previousRuns = globalThis.__piSubagentRuns;
   const id = "aborted-subagent-command";
-  globalThis.__piSubagentRuns = new Map([[id, {
-    abortRequested: true,
-    run: { sessionId: id, status: "aborted" },
-  }]]);
+  globalThis.__piSubagentRuns = new Map([[id, { abortRequested: true, run: { sessionId: id, status: "aborted" } }]]);
   t.after(() => { globalThis.__piSubagentRuns = previousRuns; });
 
   const response = await POST(jsonReq(`/api/agent/${id}`, "POST", { type: "abort" }), { params: Promise.resolve({ id }) });
@@ -56,25 +53,15 @@ test("direct prompts to a running subagent are routed as steering", async (t) =>
   const steered = [];
   let aborted = 0;
   const stored = { abortRequested: false, run: {
-    sessionId: id,
-    sessionPath: `/tmp/${id}.jsonl`,
-    parentSessionId: "parent",
-    parentToolCallId: "tool-call",
-    profile: "general-purpose",
-    description: "Test child input",
-    task: "Test",
-    runInBackground: true,
-    status: "running",
-    createdAt: "2026-01-01T00:00:00.000Z",
+    sessionId: id, sessionPath: `/tmp/${id}.jsonl`, parentSessionId: "parent",
+    parentToolCallId: "tool-call", profile: "general-purpose", description: "Test child input",
+    task: "Test", runInBackground: true, status: "running", createdAt: "2026-01-01T00:00:00.000Z",
   } };
   globalThis.__piSubagentRuns = new Map([[id, stored]]);
   globalThis.__piSessions = new Map([[id, {
     isAlive: () => true,
     isRunning: () => true,
-    inner: {
-      steer: async (message) => { steered.push(message); },
-      abort: async () => { aborted += 1; },
-    },
+    inner: { steer: async (message) => { steered.push(message); }, abort: async () => { aborted += 1; } },
   }]]);
   t.after(() => {
     globalThis.__piSubagentRuns = previousRuns;
@@ -103,9 +90,7 @@ test("direct prompts to a running subagent are routed as steering", async (t) =>
 test("POST /api/agent/[id] marks queued subagent prompt refusals as prompt_rejected", async (t) => {
   const id = "subagent-queued-1";
   const previousRuns = globalThis.__piSubagentRuns;
-  globalThis.__piSubagentRuns = new Map([[id, {
-    run: { sessionId: id, status: "queued" },
-  }]]);
+  globalThis.__piSubagentRuns = new Map([[id, { run: { sessionId: id, status: "queued" } }]]);
   t.after(() => {
     globalThis.__piSubagentRuns = previousRuns;
   });

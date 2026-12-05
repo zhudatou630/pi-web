@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { makeJiti } from "../../../lib/__fixtures__/test-helpers.mjs";
+import { makeJiti, makeTempDir, withEnv, readJson } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -14,13 +13,12 @@ const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { stdio:
 const get = (cwd) => GET(new Request("http://localhost/api/worktrees?" + new URLSearchParams({ cwd })));
 
 async function fixture(t) {
-  const temp = await realpath(await mkdtemp(join(tmpdir(), "pi-web-worktrees-route-")));
+  const temp = await realpath(makeTempDir(t, "pi-web-worktrees-route-"));
   const allowed = join(temp, "allowed");
   globalThis.__piAllowedRootsCache = { roots: new Set([allowed]), expiresAt: Infinity };
   t.after(() => {
     delete globalThis.__piAllowedRootsCache;
     invalidateProjectCache();
-    return rm(temp, { recursive: true, force: true });
   });
   await mkdir(allowed);
   return { temp, allowed };
@@ -39,12 +37,8 @@ test("only allowed missing paths get a cwd-missing refusal", async (t) => {
   const { allowed, temp } = await fixture(t);
   const { repo, linked } = await checkout(allowed);
   git(repo, "worktree", "remove", linked);
-  const missing = await get(linked);
-  assert.equal(missing.status, 400);
-  assert.deepEqual(await missing.json(), { error: "Directory does not exist: " + linked, reason: "cwd-missing", cwd: linked });
-  const denied = await get(join(temp, "outside"));
-  assert.equal(denied.status, 403);
-  assert.deepEqual(await denied.json(), { error: "Access denied" });
+  assert.deepEqual(await readJson(await get(linked)), [400, { error: "Directory does not exist: " + linked, reason: "cwd-missing", cwd: linked }]);
+  assert.deepEqual(await readJson(await get(join(temp, "outside"))), [403, { error: "Access denied" }]);
 });
 
 test("worktrees reports live, stranded and plain folders separately", async (t) => {
@@ -80,22 +74,18 @@ test("a live worktree Git refuses is not removed, whether or not its repo can be
   const { repo, linked } = await checkout(allowed);
   const globalConfig = join(temp, "gitconfig");
   await writeFile(globalConfig, "");
-  const vars = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1", GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1" };
-  for (const [key, value] of Object.entries(vars)) {
-    const previous = process.env[key];
-    process.env[key] = value;
-    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
-  }
-  for (const trustRepo of [false, true]) {
-    if (trustRepo) git(repo, "config", "--global", "--add", "safe.directory", repo);
-    invalidateProjectCache();
-    const refused = await get(linked);
-    assert.equal(refused.status, 200);
-    const body = await refused.json();
-    assert.equal(body.isGit, false);
-    assert.equal(body.projectRoot, repo);
-    assert.ok(!("removedWorktree" in body));
-  }
+  await withEnv({ GIT_TEST_ASSUME_DIFFERENT_OWNER: "1", GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1" }, async () => {
+    for (const trustRepo of [false, true]) {
+      if (trustRepo) git(repo, "config", "--global", "--add", "safe.directory", repo);
+      invalidateProjectCache();
+      const refused = await get(linked);
+      assert.equal(refused.status, 200);
+      const body = await refused.json();
+      assert.equal(body.isGit, false);
+      assert.equal(body.projectRoot, repo);
+      assert.ok(!("removedWorktree" in body));
+    }
+  });
 });
 
 test("a missing descendant through an outward symlink is refused with 403", { skip: process.platform === "win32" }, async (t) => {
@@ -104,7 +94,5 @@ test("a missing descendant through an outward symlink is refused with 403", { sk
   await mkdir(outside);
   await symlink(outside, join(allowed, "escape"));
 
-  const res = await get(join(allowed, "escape", "missing-child"));
-  assert.equal(res.status, 403);
-  assert.deepEqual(await res.json(), { error: "Access denied" });
+  assert.deepEqual(await readJson(await get(join(allowed, "escape", "missing-child"))), [403, { error: "Access denied" }]);
 });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
+import { makeJiti, makeTempDir, jsonReq, readJson } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,15 +18,11 @@ after(() => {
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
 });
 
-function patchRequest(body) {
-  return jsonReq("/api/skills", "PATCH", body);
-}
+const patch = (body) => PATCH(jsonReq("/api/skills", "PATCH", body));
+const get = (cwd) => GET(jsonReq(`/api/skills?${new URLSearchParams({ cwd })}`, "GET"));
 
 test("PATCH /api/skills requires cwd", async () => {
-  const response = await PATCH(patchRequest({
-    filePath: "/tmp/SKILL.md",
-    disableModelInvocation: true,
-  }));
+  const response = await patch({ filePath: "/tmp/SKILL.md", disableModelInvocation: true });
   assert.equal(response.status, 400);
   assert.deepEqual(await response.json(), { error: "cwd required" });
 });
@@ -35,8 +31,7 @@ test("PATCH /api/skills toggles a loaded skill whose realpath is outside allowed
   const cwd = makeTempDir(t, "pi-web-skills-route-cwd-");
   allowFileRoot(cwd);
 
-  const realDir = await mkdtemp(join(tmpdir(), "pi-web-skills-route-real-"));
-  t.after(() => rm(realDir, { recursive: true, force: true }));
+  const realDir = makeTempDir(t, "pi-web-skills-route-real-");
   await writeFile(
     join(realDir, "SKILL.md"),
     "---\nname: linked-skill\ndescription: Demo skill\n---\nBody.\n",
@@ -46,25 +41,17 @@ test("PATCH /api/skills toggles a loaded skill whose realpath is outside allowed
   await mkdir(skillsDir, { recursive: true });
   await symlink(realDir, join(skillsDir, "linked-skill"));
 
-  const listed = await GET(new Request(`http://localhost/api/skills?cwd=${encodeURIComponent(cwd)}`));
+  const listed = await get(cwd);
   assert.equal(listed.status, 200);
   const skill = (await listed.json()).skills.find((item) => item.name === "linked-skill");
   assert.ok(skill, "expected GET to list the symlinked skill");
 
   const outsider = join(cwd, "not-a-skill.md");
   await writeFile(outsider, "nope\n");
-  const denied = await PATCH(patchRequest({
-    cwd,
-    filePath: outsider,
-    disableModelInvocation: true,
-  }));
+  const denied = await patch({ cwd, filePath: outsider, disableModelInvocation: true });
   assert.equal(denied.status, 403);
 
-  const toggled = await PATCH(patchRequest({
-    cwd,
-    filePath: skill.filePath,
-    disableModelInvocation: true,
-  }));
+  const toggled = await patch({ cwd, filePath: skill.filePath, disableModelInvocation: true });
   assert.equal(toggled.status, 200);
   assert.deepEqual(await toggled.json(), { success: true });
   assert.match(await readFile(join(realDir, "SKILL.md"), "utf8"), /disable-model-invocation: true/);
@@ -82,11 +69,11 @@ test("PATCH /api/skills refuses a skill shipped by a package and leaves its file
   await writeFile(join(testAgentDir, "settings.json"), JSON.stringify({ packages: [pkgDir] }));
   t.after(() => rm(join(testAgentDir, "settings.json"), { force: true }));
 
-  const listed = await GET(new Request(`http://localhost/api/skills?cwd=${encodeURIComponent(cwd)}`));
+  const listed = await get(cwd);
   const skill = (await listed.json()).skills.find((item) => item.name === "packaged-skill");
   assert.equal(skill?.sourceInfo.origin, "package");
 
-  const refused = await PATCH(patchRequest({ cwd, filePath: skill.filePath, disableModelInvocation: true }));
+  const refused = await patch({ cwd, filePath: skill.filePath, disableModelInvocation: true });
   assert.equal(refused.status, 409);
   assert.equal(await readFile(skillFile, "utf8"), original);
 });
@@ -100,20 +87,20 @@ test("a skill switched off globally stays listed and can be switched back on", a
   t.after(() => rm(dir, { recursive: true, force: true }));
   t.after(() => rm(join(testAgentDir, "settings.json"), { force: true }));
 
-  const list = async () => (await (await GET(new Request(`http://localhost/api/skills?cwd=${encodeURIComponent(cwd)}`))).json())
+  const list = async () => (await (await get(cwd)).json())
     .skills.find((item) => item.name === "switchable-skill");
   const before = await list();
   assert.equal(before.enabled, true);
   assert.equal(before.globalEnabled, true);
 
-  assert.equal((await PATCH(patchRequest({ cwd, filePath: before.filePath, enabled: false }))).status, 200);
+  assert.equal((await patch({ cwd, filePath: before.filePath, enabled: false })).status, 200);
   const off = await list();
   assert.ok(off, "a switched-off skill must still be listed");
   assert.equal(off.enabled, false);
   assert.equal(off.globalEnabled, false);
   assert.equal(off.description, "Demo");
 
-  assert.equal((await PATCH(patchRequest({ cwd, filePath: off.filePath, enabled: true }))).status, 200);
+  assert.equal((await patch({ cwd, filePath: off.filePath, enabled: true })).status, 200);
   assert.equal((await list()).globalEnabled, true);
 });
 
@@ -127,9 +114,7 @@ test("GET /api/skills?filePath= returns a loaded skill's text and refuses any ot
   await writeFile(join(skillDir, "SKILL.md"), text);
 
   const url = (filePath) => `http://localhost/api/skills?cwd=${encodeURIComponent(cwd)}&filePath=${encodeURIComponent(filePath)}`;
-  const ok = await GET(new Request(url(join(skillDir, "SKILL.md"))));
-  assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { content: text });
+  assert.deepEqual(await readJson(await GET(new Request(url(join(skillDir, "SKILL.md"))))), [200, { content: text }]);
 
   const outsider = join(cwd, "secret.md");
   await writeFile(outsider, "secret\n");
@@ -142,8 +127,7 @@ test("a package skill re-enabled by a project delta stays in its package's group
   const cwd = await mkdtemp(join(tmpdir(), "pi-web-skills-route-cwd-"));
   allowFileRoot(cwd);
   t.after(() => rm(cwd, { recursive: true, force: true }));
-  const pkgDir = await mkdtemp(join(tmpdir(), "pi-web-skills-route-pkg-"));
-  t.after(() => rm(pkgDir, { recursive: true, force: true }));
+  const pkgDir = makeTempDir(t, "pi-web-skills-route-pkg-");
   for (const name of ["kept-off", "turned-on"]) {
     await mkdir(join(pkgDir, "skills", name), { recursive: true });
     await writeFile(join(pkgDir, "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: d\n---\n`);
@@ -158,7 +142,7 @@ test("a package skill re-enabled by a project delta stays in its package's group
   }));
   trustProject(cwd, testAgentDir);
 
-  const skills = (await (await GET(new Request(`http://localhost/api/skills?cwd=${encodeURIComponent(cwd)}`))).json()).skills;
+  const skills = (await (await get(cwd)).json()).skills;
   const byName = Object.fromEntries(skills.map((skill) => [skill.name, skill]));
   assert.equal(byName["turned-on"].enabled, true);
   assert.equal(byName["kept-off"].enabled, false);

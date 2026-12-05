@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { makeJiti, jsonReq } from "../../lib/__fixtures__/test-helpers.mjs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { makeJiti, jsonReq, makeTempDir } from "../../lib/__fixtures__/test-helpers.mjs";
+import { rm } from "node:fs/promises";
 import test from "node:test";
 
 const jiti = makeJiti(import.meta.url, { moduleCache: false });
@@ -12,7 +10,7 @@ const newAgent = await jiti.import("./agent/new/route.ts");
 const terminal = await jiti.import("./terminal/route.ts");
 
 test("missing-cwd responses survive independently bundled routes", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-missing-cwd-"));
+  const cwd = makeTempDir(t, "pi-missing-cwd-");
   await rm(cwd, { recursive: true });
   const previous = globalThis.__piSessions;
   const previousRoots = globalThis.__piAllowedRootsCache;

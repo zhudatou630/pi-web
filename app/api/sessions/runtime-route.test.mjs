@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
+import { makeJiti, makeTempDir, jsonReq, readJson, withAgentDir, writeJsonl } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after } from "node:test";
@@ -22,62 +22,71 @@ const { GET: getSessionContext } = await jiti.import("./[id]/context/route.ts");
 const { GET: getRunningSessions } = await jiti.import("../agent/running/route.ts");
 const { GET: getSessionState } = await jiti.import("./[id]/state/route.ts");
 const { GET: getAgentState } = await jiti.import("../agent/[id]/route.ts");
-const {
-  cacheSessionPath,
-  openSessionForRead,
-  invalidateSessionPathCache,
-  invalidateSessionListCache,
-} = await jiti.import("../../../lib/session-reader.ts");
+const { cacheSessionPath, openSessionForRead, invalidateSessionPathCache, invalidateSessionListCache } = await jiti.import("@/lib/session-reader.ts");
 const { SessionManager } = await jiti.import("@earendil-works/pi-coding-agent");
+const params = (id) => ({ params: Promise.resolve({ id }) });
+const request = (id, suffix = "") => new Request(`http://localhost/api/sessions/${id}${suffix}`);
+const remove = (id) => deleteSession(new Request(request(id), { method: "DELETE" }), params(id));
+const header = (cwd, id, parentSession) => ({
+  type: "session", version: 3, id, timestamp: "2026-01-01T00:00:00.000Z", cwd, ...(parentSession ? { parentSession } : {}),
+});
+const metadata = (id, parentSessionId, parentSessionPath) => ({
+  type: "custom", customType: "pi-web:subagent", id, parentId: null, timestamp: "2026-01-01T00:00:00.000Z",
+  data: { version: 1, parentSessionId, parentSessionPath, profile: "Explore", description: "Inspect parser" },
+});
+function installRuntime(t, id, runtime, invalidate = false) {
+  const previous = globalThis.__piSessions;
+  globalThis.__piSessions = new Map([[id, runtime]]);
+  t.after(() => {
+    globalThis.__piSessions = previous;
+    if (invalidate) { invalidateSessionPathCache(id); invalidateSessionListCache(); }
+  });
+}
 
-test("list versions expose idle session creation, rename and deletion to other windows", async (t) => {
-  const dir = makeTempDir(t, "pi-web-list-sync-");
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = dir;
+test("list versions expose idle session creation, rename and deletion to other windows", () => withAgentDir(async (dir) => {
   invalidateSessionListCache();
   let sessionId;
-  t.after(() => {
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  try {
+    const list = async () => {
+      const response = await getSessionList(new Request("http://localhost/api/sessions"));
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const initial = await list();
+    assert.deepEqual(initial.sessions, []);
+
+    const manager = SessionManager.create(dir);
+    manager.appendMessage({ role: "user", content: "Cross-window search fixture", timestamp: Date.now() });
+    manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "Already finished" }], timestamp: Date.now() });
+    sessionId = manager.getSessionId();
+    invalidateSessionListCache();
+    const created = await list();
+    assert.ok(created.sessionListVersion > initial.sessionListVersion);
+    assert.equal(created.sessions[0].id, sessionId);
+    assert.deepEqual(created.runningSessionIds, []);
+
+    const context = { params: Promise.resolve({ id: sessionId }) };
+    const url = `http://localhost/api/sessions/${sessionId}`;
+    const renamed = await renameSession(jsonReq(url, "PATCH", { name: "Renamed elsewhere" }), context);
+    assert.equal(renamed.status, 200);
+    const poll = await (await getRunningSessions(new Request("http://localhost/api/agent/running"))).json();
+    assert.deepEqual(poll.runningSessionIds, []);
+    assert.ok(poll.sessionListVersion > created.sessionListVersion);
+    const updated = await list();
+    assert.equal(updated.sessionListVersion, poll.sessionListVersion);
+    assert.equal(updated.sessions[0].name, "Renamed elsewhere");
+    assert.equal((await list()).sessionListVersion, poll.sessionListVersion, "reads must not create a refresh loop");
+
+    assert.equal((await deleteSession(new Request(url, { method: "DELETE" }), context)).status, 200);
+    const deleted = await list();
+    assert.ok(deleted.sessionListVersion > updated.sessionListVersion);
+    assert.deepEqual(deleted.sessions, []);
+    assert.equal((await (await getRunningSessions(new Request("http://localhost/api/agent/running"))).json()).sessionListVersion, deleted.sessionListVersion);
+  } finally {
     if (sessionId) invalidateSessionPathCache(sessionId);
     invalidateSessionListCache();
-  });
-  const list = async () => {
-    const response = await getSessionList(new Request("http://localhost/api/sessions"));
-    assert.equal(response.status, 200);
-    return response.json();
-  };
-  const initial = await list();
-  assert.deepEqual(initial.sessions, []);
-
-  const manager = SessionManager.create(dir);
-  manager.appendMessage({ role: "user", content: "Cross-window search fixture", timestamp: Date.now() });
-  manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "Already finished" }], timestamp: Date.now() });
-  sessionId = manager.getSessionId();
-  invalidateSessionListCache();
-  const created = await list();
-  assert.ok(created.sessionListVersion > initial.sessionListVersion);
-  assert.equal(created.sessions[0].id, sessionId);
-  assert.deepEqual(created.runningSessionIds, []);
-
-  const context = { params: Promise.resolve({ id: sessionId }) };
-  const url = `http://localhost/api/sessions/${sessionId}`;
-  const renamed = await renameSession(jsonReq(url, "PATCH", { name: "Renamed elsewhere" }), context);
-  assert.equal(renamed.status, 200);
-  const poll = await (await getRunningSessions(new Request("http://localhost/api/agent/running"))).json();
-  assert.deepEqual(poll.runningSessionIds, []);
-  assert.ok(poll.sessionListVersion > created.sessionListVersion);
-  const updated = await list();
-  assert.equal(updated.sessionListVersion, poll.sessionListVersion);
-  assert.equal(updated.sessions[0].name, "Renamed elsewhere");
-  assert.equal((await list()).sessionListVersion, poll.sessionListVersion, "reads must not create a refresh loop");
-
-  assert.equal((await deleteSession(new Request(url, { method: "DELETE" }), context)).status, 200);
-  const deleted = await list();
-  assert.ok(deleted.sessionListVersion > updated.sessionListVersion);
-  assert.deepEqual(deleted.sessions, []);
-  assert.equal((await (await getRunningSessions(new Request("http://localhost/api/agent/running"))).json()).sessionListVersion, deleted.sessionListVersion);
-});
+  }
+}));
 
 test("forced cold detail reuses an unchanged parse and sees external appends", async () => {
   const manager = SessionManager.create(suiteAgentDir, suiteSessionsDir);
@@ -146,9 +155,7 @@ test("both state GET endpoints omit only the system prompt when explicitly opted
   t.after(() => { globalThis.__piSessions = registry; });
   for (const [route, path] of [[getAgentState, `/api/agent/${id}`], [getSessionState, `/api/sessions/${id}/state`]]) {
     const read = (query) => route(new Request(`http://localhost${path}${query}`), { params: Promise.resolve({ id }) });
-    const full = await read("");
-    assert.equal(full.status, 200);
-    assert.deepEqual(await full.json(), { running: true, state });
+    assert.deepEqual(await readJson(await read("")), [200, { running: true, state }]);
     const small = await read("?systemPrompt=0");
     assert.equal(small.status, 200);
     const text = await small.text();
@@ -168,55 +175,24 @@ test("deleting an intermediate subagent reparents both relation representations"
   const parentPath = join(dir, "parent.jsonl");
   const childPath = join(dir, "child.jsonl");
   const parentId = "delete-reparent-parent";
-  const header = (id, parentSession) => JSON.stringify({
-    type: "session",
-    version: 3,
-    id,
-    timestamp: "2026-01-01T00:00:00.000Z",
-    cwd: dir,
-    ...(parentSession ? { parentSession } : {}),
-  });
-  await writeFile(grandparentPath, `${header("delete-reparent-grandparent")}\n`);
-  await writeFile(parentPath, `${header(parentId, grandparentPath)}\n`);
-  await writeFile(childPath, [
-    header("delete-reparent-child", parentPath),
-    JSON.stringify({
-      type: "custom",
-      customType: "pi-web:subagent",
-      id: "meta",
-      parentId: null,
-      timestamp: "2026-01-01T00:00:00.000Z",
-      data: {
-        version: 1,
-        parentSessionId: parentId,
-        parentSessionPath: parentPath,
-        profile: "Explore",
-        description: "Inspect parser",
-      },
-    }),
-    "",
-  ].join("\n"));
+  writeJsonl(grandparentPath, [header(dir, "delete-reparent-grandparent")]);
+  writeJsonl(parentPath, [header(dir, parentId, grandparentPath)]);
+  writeJsonl(childPath, [header(dir, "delete-reparent-child", parentPath), metadata("meta", parentId, parentPath)]);
   cacheSessionPath(parentId, parentPath);
   t.after(async () => {
     invalidateSessionPathCache(parentId);
     await rm(dir, { recursive: true, force: true });
   });
 
-  const response = await deleteSession(
-    new Request(`http://localhost/api/sessions/${parentId}`, { method: "DELETE" }),
-    { params: Promise.resolve({ id: parentId }) },
-  );
+  const response = await remove(parentId);
 
   assert.equal(response.status, 200);
   await assert.rejects(readFile(parentPath), { code: "ENOENT" });
   const [childHeaderLine, childMetadataLine] = (await readFile(childPath, "utf8")).trim().split("\n");
   assert.equal(JSON.parse(childHeaderLine).parentSession, grandparentPath);
   assert.deepEqual(JSON.parse(childMetadataLine).data, {
-    version: 1,
-    parentSessionId: "delete-reparent-grandparent",
-    parentSessionPath: grandparentPath,
-    profile: "Explore",
-    description: "Inspect parser",
+    version: 1, parentSessionId: "delete-reparent-grandparent", parentSessionPath: grandparentPath,
+    profile: "Explore", description: "Inspect parser",
   });
 });
 
@@ -228,43 +204,20 @@ test("deleting a root session cascades its persisted subagent family", async (t)
   const forkPath = join(dir, "fork.jsonl");
   const forkSubagentPath = join(dir, "fork-subagent.jsonl");
   const rootId = "delete-subagent-root";
-  const header = (id, parentSession) => JSON.stringify({
-    type: "session",
-    version: 3,
-    id,
-    timestamp: "2026-01-01T00:00:00.000Z",
-    cwd: dir,
-    ...(parentSession ? { parentSession } : {}),
-  });
-  const metadata = (parentSessionId, parentSessionPath) => JSON.stringify({
-    type: "custom",
-    customType: "pi-web:subagent",
-    id: `meta-${parentSessionId}`,
-    parentId: null,
-    timestamp: "2026-01-01T00:00:00.000Z",
-    data: {
-      version: 1,
-      parentSessionId,
-      parentSessionPath,
-      profile: "Explore",
-      description: "Inspect parser",
-    },
-  });
-  await writeFile(rootPath, `${header(rootId)}\n`);
-  await writeFile(childPath, `${header("delete-subagent-child", rootPath)}\n${metadata(rootId, rootPath)}\n`);
-  await writeFile(nestedPath, `${header("delete-subagent-nested", childPath)}\n${metadata("delete-subagent-child", childPath)}\n`);
-  await writeFile(forkPath, `${header("delete-root-fork", rootPath)}\n`);
-  await writeFile(forkSubagentPath, `${header("delete-root-fork-subagent", forkPath)}\n${metadata("delete-root-fork", forkPath)}\n`);
+  writeJsonl(rootPath, [header(dir, rootId)]);
+  for (const [file, id, parentId, parentPath] of [
+    [childPath, "delete-subagent-child", rootId, rootPath],
+    [nestedPath, "delete-subagent-nested", "delete-subagent-child", childPath],
+    [forkSubagentPath, "delete-root-fork-subagent", "delete-root-fork", forkPath],
+  ]) writeJsonl(file, [header(dir, id, parentPath), metadata(`meta-${parentId}`, parentId, parentPath)]);
+  writeJsonl(forkPath, [header(dir, "delete-root-fork", rootPath)]);
   cacheSessionPath(rootId, rootPath);
   t.after(async () => {
     invalidateSessionPathCache(rootId);
     await rm(dir, { recursive: true, force: true });
   });
 
-  const response = await deleteSession(
-    new Request(`http://localhost/api/sessions/${rootId}`, { method: "DELETE" }),
-    { params: Promise.resolve({ id: rootId }) },
-  );
+  const response = await remove(rootId);
 
   assert.equal(response.status, 200);
   await Promise.all([
@@ -280,41 +233,22 @@ test("deleting a busy session returns conflict without touching its file", async
   const dir = await mkdtemp(join(suiteSessionsDir, "pi-web-delete-busy-"));
   const filePath = join(dir, "busy.jsonl");
   const id = "delete-busy-session";
-  await writeFile(filePath, `${JSON.stringify({
-    type: "session",
-    version: 3,
-    id,
-    timestamp: "2026-01-01T00:00:00.000Z",
-    cwd: dir,
-  })}\n`);
+  writeJsonl(filePath, [header(dir, id)]);
   cacheSessionPath(id, filePath);
-  const previousRegistry = globalThis.__piSessions;
-  globalThis.__piSessions = new Map([[id, { isBusyForFileMutation: () => true }]]);
-  t.after(async () => {
-    globalThis.__piSessions = previousRegistry;
-    invalidateSessionPathCache(id);
-    await rm(dir, { recursive: true, force: true });
-  });
+  installRuntime(t, id, { isBusyForFileMutation: () => true }, true);
+  t.after(() => rm(dir, { recursive: true, force: true }));
 
-  const response = await deleteSession(
-    new Request(`http://localhost/api/sessions/${id}`, { method: "DELETE" }),
-    { params: Promise.resolve({ id }) },
-  );
+  const response = await remove(id);
 
   assert.equal(response.status, 409);
   assert.match(await readFile(filePath, "utf8"), new RegExp(id));
 });
 
 test("live detail and state routes work without a persisted JSONL file", async (t) => {
-  const previousRegistry = globalThis.__piSessions;
   const id = "live-route-test";
   const timestamp = "2026-08-12T01:02:03.000Z";
   const entry = {
-    type: "message",
-    id: "u1",
-    parentId: null,
-    timestamp,
-    message: { role: "user", content: "hello live" },
+    type: "message", id: "u1", parentId: null, timestamp, message: { role: "user", content: "hello live" },
   };
   const sessionManager = {
     getHeader: () => ({ type: "session", id, cwd: "/tmp", timestamp }),
@@ -324,61 +258,32 @@ test("live detail and state routes work without a persisted JSONL file", async (
     getSessionName: () => undefined,
     getSessionFile: () => `/tmp/pi-web-live-route-not-persisted-${process.pid}.jsonl`,
   };
-  globalThis.__piSessions = new Map([[id, {
-    isAlive: () => true,
-    isRunning: () => true,
-    inner: { sessionManager },
-    sessionFile: sessionManager.getSessionFile(),
-    sessionId: id,
-    cwd: "/tmp",
+  installRuntime(t, id, {
+    isAlive: () => true, isRunning: () => true, inner: { sessionManager },
+    sessionFile: sessionManager.getSessionFile(), sessionId: id, cwd: "/tmp",
     send: async () => ({ isStreaming: true }),
-  }]]);
-  t.after(() => {
-    globalThis.__piSessions = previousRegistry;
   });
 
-  const routeContext = { params: Promise.resolve({ id }) };
-  const detailResponse = await getSessionDetail(
-    new Request(`http://localhost/api/sessions/${id}`),
-    routeContext,
-  );
-  const stateResponse = await getSessionState(
-    new Request(`http://localhost/api/sessions/${id}/state`),
-    routeContext,
-  );
+  const detailResponse = await getSessionDetail(request(id), params(id));
   const detail = await detailResponse.json();
-
   assert.equal(detailResponse.status, 200);
   assert.equal(detail.info.transient, true);
   assert.equal(detail.info.projectRoot, "/tmp");
   assert.equal(typeof detail.info.projectKey, "string");
   assert.deepEqual(detail.context.messages.map((message) => message.content), ["hello live"]);
-  assert.equal(stateResponse.status, 200);
-  assert.deepEqual(await stateResponse.json(), {
-    running: true,
-    state: { isStreaming: true },
-  });
+  assert.deepEqual(await readJson(await getSessionState(request(id, "/state"), params(id))), [200, { running: true, state: { isStreaming: true } }]);
 });
 
 test("deletes an unpersisted runtime session without a JSONL file", async (t) => {
-  const previousRegistry = globalThis.__piSessions;
   const id = "live-unpersisted-delete";
   let shutdowns = 0;
-  globalThis.__piSessions = new Map([[id, {
+  installRuntime(t, id, {
     sessionFile: join(suiteSessionsDir, `pi-web-unpersisted-${process.pid}.jsonl`),
     isBusyForFileMutation: () => false,
     shutdown: async () => { shutdowns += 1; },
-  }]]);
-  t.after(() => {
-    globalThis.__piSessions = previousRegistry;
-    invalidateSessionPathCache(id);
-    invalidateSessionListCache();
-  });
+  }, true);
 
-  const response = await deleteSession(
-    new Request(`http://localhost/api/sessions/${id}`, { method: "DELETE" }),
-    { params: Promise.resolve({ id }) },
-  );
+  const response = await remove(id);
 
   assert.equal(response.status, 200);
   assert.equal(shutdowns, 1);
@@ -387,35 +292,23 @@ test("deletes an unpersisted runtime session without a JSONL file", async (t) =>
 test("runtime-only deletion removes a transcript persisted during shutdown", async (t) => {
   const id = "saved-on-shutdown";
   const filePath = join(suiteSessionsDir, `${id}.jsonl`);
-  const previousRegistry = globalThis.__piSessions;
-  globalThis.__piSessions = new Map([[id, {
+  installRuntime(t, id, {
     sessionFile: filePath,
     isRunning: () => false,
     isBusyForFileMutation: () => false,
     shutdown: async () => writeFile(filePath, `${JSON.stringify({ type: "session", id, cwd: suiteSessionsDir })}\n`),
-  }]]);
-  t.after(() => {
-    globalThis.__piSessions = previousRegistry;
-    invalidateSessionPathCache(id);
-    invalidateSessionListCache();
-  });
-  const response = await deleteSession(new Request(`http://localhost/api/sessions/${id}`, { method: "DELETE" }),
-    { params: Promise.resolve({ id }) });
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true, deletedSessionIds: [id] });
+  }, true);
+  assert.deepEqual(await readJson(await remove(id)), [200, { ok: true, deletedSessionIds: [id] }]);
   await assert.rejects(readFile(filePath), { code: "ENOENT" });
 });
 
 test("a running runtime-only session cannot be deleted", async (t) => {
   const id = "running-unpersisted";
-  const previousRegistry = globalThis.__piSessions;
-  globalThis.__piSessions = new Map([[id, {
+  installRuntime(t, id, {
     isRunning: () => true,
     shutdown: async () => assert.fail("running session must not shut down"),
-  }]]);
-  t.after(() => { globalThis.__piSessions = previousRegistry; });
-  const response = await deleteSession(new Request(`http://localhost/api/sessions/${id}`, { method: "DELETE" }),
-    { params: Promise.resolve({ id }) });
+  });
+  const response = await remove(id);
   assert.equal(response.status, 409);
 });
 
@@ -430,10 +323,7 @@ test("does not treat a missing file as deleted when no runtime session exists", 
     await rm(dir, { recursive: true, force: true });
   });
 
-  const response = await deleteSession(
-    new Request(`http://localhost/api/sessions/${id}`, { method: "DELETE" }),
-    { params: Promise.resolve({ id }) },
-  );
+  const response = await remove(id);
 
   assert.equal(response.status, 404);
 });

@@ -300,6 +300,181 @@ function sameIdSet(current: Set<string>, ids: string[] | undefined): Set<string>
   return next.length === current.size && next.every((id) => current.has(id)) ? current : new Set(next);
 }
 
+const EMPTY_PROJECT_ACTIVITY = { running: 0, awaiting: 0, unread: 0, error: 0, keepalive: 0 };
+
+export function sumProjectActivity(items: Iterable<ProjectActivity | undefined>, includeRoutines = false): ProjectActivity {
+  const total: ProjectActivity = { ...EMPTY_PROJECT_ACTIVITY };
+  for (const item of items) {
+    if (!item) continue;
+    total.running += item.running;
+    total.awaiting += item.awaiting;
+    total.unread += item.unread;
+    total.error += item.error;
+    total.keepalive += item.keepalive;
+    if (includeRoutines && item.routines?.length) (total.routines ??= []).push(...item.routines);
+  }
+  return total;
+}
+
+type Ref<T> = { current: T };
+type Update<T> = (edit: (current: T) => T) => void;
+type Reload = () => Promise<void>;
+
+async function patchSidebar(body: unknown, path = "/api/sessions") {
+  const response = await fetch(path, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({})) as { error?: string };
+    throw new Error(data.error ?? `HTTP ${response.status}`);
+  }
+}
+
+export function enqueueProjectPatch(
+  previous: Promise<void>, body: unknown, settle: (failure: boolean) => void,
+  reload: Reload, reportError: (message: string) => void,
+) {
+  return previous.then(async () => {
+    let failure: string | null = null;
+    try { await patchSidebar(body); }
+    catch (error) { failure = error instanceof Error ? error.message : String(error); }
+    settle(failure !== null);
+    await reload();
+    if (failure) reportError(failure);
+  });
+}
+
+type RenameQueue = { promise: Promise<void>; confirmedName: string };
+
+export async function renameProjectAlias(
+  projectKey: string, name: string, confirmedName: string, queues: Map<string, RenameQueue>, pending: Ref<number>,
+  setNames: Update<ReadonlyMap<string, string>>, reload: Reload, reportError: (message: string) => void,
+) {
+  const queue = queues.get(projectKey) ?? { promise: Promise.resolve(), confirmedName };
+  queues.set(projectKey, queue);
+  const withName = (names: ReadonlyMap<string, string>, value: string) => {
+    const next = new Map(names);
+    if (value) next.set(projectKey, value);
+    else next.delete(projectKey);
+    return next;
+  };
+  pending.current += 1;
+  setNames((names) => withName(names, name));
+  const write = enqueueProjectPatch(queue.promise, { projectKey, name }, (failed) => {
+    if (!failed) queue.confirmedName = name;
+    // An older failure must not overwrite a newer optimistic submission.
+    else if (queue.promise === write) setNames((current) => withName(current, queue.confirmedName));
+    pending.current -= 1;
+  }, reload, reportError);
+  queue.promise = write;
+  await write;
+  if (queue.promise === write) queues.delete(projectKey);
+}
+
+export function groupSessionFamilies(allFamilies: readonly SessionFamily[]) {
+  const groups = new Map<string, SessionFamily[]>();
+  for (const family of allFamilies) {
+    const key = workspaceKeyOf(family.root);
+    const group = groups.get(key);
+    if (group) group.push(family);
+    else groups.set(key, [family]);
+  }
+  return groups;
+}
+
+export function projectsOnlyInArchive(allFamilies: readonly SessionFamily[], archivedFamilies: readonly SessionFamily[], selectedKey?: string) {
+  const archived = new Set(archivedFamilies);
+  const keys = new Set(archivedFamilies.map((family) => workspaceKeyOf(family.root)));
+  for (const family of allFamilies) if (!archived.has(family)) keys.delete(workspaceKeyOf(family.root));
+  keys.delete(selectedKey ?? "");
+  return keys;
+}
+
+export function workspaceVirtualIndices(workspaceRows: readonly WorkspaceRow[], listScrollTop: number, listViewportH: number, focusedSessionId: string | null, renamingProjectKey: string | null) {
+  return getSessionListIndices(
+    workspaceRows.length,
+    listScrollTop,
+    listViewportH,
+    workspaceRows.findIndex((row) => row.kind === "session" && row.family.root.id === focusedSessionId),
+    workspaceRows.findIndex((row) => row.kind === "workspace" && row.project.key === renamingProjectKey),
+  );
+}
+
+export function buildWorkspaceRows({
+  selectionProjectKey, familiesByProject, archiveView, archivedSessionIds,
+  expandedArchiveProjectKeys, defaultExpandedWorkspaceKeys, draggedProjectKey, expandedWorkspaceKeys,
+  pinnedSessionIds, runningSessionIds, activeSessionIds, unreadSessionIds,
+  erroredSessionIds, selectedProject, selectedSessionId, singleProject,
+  workspaceProjects, workspaceSessionLimits, sidebarProjectEntries, folderKeyByProject,
+}: {
+  selectionProjectKey: string | null;
+  familiesByProject: ReadonlyMap<string, SessionFamily[]>;
+  archiveView: boolean;
+  archivedSessionIds: Record<string, string>;
+  expandedArchiveProjectKeys: ReadonlySet<string>;
+  defaultExpandedWorkspaceKeys: ReadonlySet<string>;
+  draggedProjectKey: string | null;
+  expandedWorkspaceKeys: ReadonlySet<string> | null;
+  pinnedSessionIds: readonly string[];
+  runningSessionIds: ReadonlySet<string>;
+  activeSessionIds: ReadonlySet<string>;
+  unreadSessionIds: ReadonlySet<string>;
+  erroredSessionIds: ReadonlySet<string>;
+  selectedProject: ProjectSelection | undefined;
+  selectedSessionId: string | null | undefined;
+  singleProject: boolean;
+  workspaceProjects: ProjectSelection[];
+  workspaceSessionLimits: Record<string, number>;
+  sidebarProjectEntries: ReturnType<typeof groupSidebarProjects<ProjectSelection>>;
+  folderKeyByProject: ReadonlyMap<string, string>;
+}): WorkspaceRow[] {
+  const rows: WorkspaceRow[] = [];
+  const expanded = expandedWorkspaceKeys ?? defaultExpandedWorkspaceKeys;
+  const listedProjects = singleProject
+    ? workspaceProjects.filter((project) => project.key === (selectedProject ?? workspaceProjects[0])?.key)
+    : workspaceProjects;
+  const addProject = (project: ProjectSelection, folderKey?: string) => {
+    const projectFamilies = familiesByProject.get(project.key) ?? [];
+    // Pinned sessions live in their own section above the projects.
+    const selecting = selectionProjectKey === project.key;
+    const families = selecting ? selectionFamilies(projectFamilies, project.key, archiveView, archivedSessionIds, runningSessionIds) : projectFamilies.filter((family) => archiveView
+      ? isFamilyArchived(family, archivedSessionIds, runningSessionIds)
+      : !pinnedSessionIds.includes(family.root.id) && !isFamilyArchived(family, archivedSessionIds, runningSessionIds));
+    if (archiveView && families.length === 0) return;
+    rows.push({
+      kind: "workspace",
+      folderKey,
+      project,
+      cwd: families[0]?.root.cwd ?? project.root,
+    });
+    const open = archiveView ? expandedArchiveProjectKeys.has(project.key) : expanded.has(project.key);
+    if ((selecting || singleProject || open) && project.key !== draggedProjectKey) {
+      // The archive pages each project separately from the main list.
+      const limitKey = archiveView ? `archive:${project.key}` : project.key;
+      const limit = workspaceSessionLimits[limitKey] ?? WORKSPACE_SESSION_PREVIEW_LIMIT;
+      const forcedIds = new Set([...activeSessionIds, ...unreadSessionIds, ...erroredSessionIds]);
+      if (selectedSessionId) forcedIds.add(selectedSessionId);
+      const { visible: visibleFamilies, revealed, nextShown } = previewSessionFamilies(
+        families, selecting || singleProject ? Infinity : WORKSPACE_SESSION_PREVIEW_LIMIT,
+        Math.max(0, limit - WORKSPACE_SESSION_PREVIEW_LIMIT), forcedIds, WORKSPACE_SESSION_PAGE_SIZE,
+      );
+      rows.push(...visibleFamilies.map((family) => ({ kind: "session" as const, family, folderKey })));
+      const remaining = families.length - visibleFamilies.length;
+      if (remaining > 0) rows.push({ kind: "showMore", folderKey, limitKey, remaining, nextLimit: WORKSPACE_SESSION_PREVIEW_LIMIT + nextShown });
+      if (revealed > 0) rows.push({ kind: "showLess", folderKey, limitKey });
+    }
+  };
+  if (archiveView || singleProject) listedProjects.forEach((project) => addProject(project));
+  else for (const entry of sidebarProjectEntries) {
+    if (!entry.group) { addProject(entry.project); continue; }
+    const key = folderGroupRowKey(entry.group.key);
+    const open = expanded.has(key) || (selectionProjectKey !== null && folderKeyByProject.get(selectionProjectKey) === key);
+    rows.push({ kind: "folderGroup", group: entry.group, projects: entry.projects, open });
+    if (open) entry.projects.forEach((project) => addProject(project, key));
+  }
+  return rows;
+}
+
 export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectSession, onOpenSessionInNewTab, onSessionDragChange, onForkSession, forking = false, onNewSession, initialSessionId, skipInitialProjectSelection, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onShowFiles, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionMarkersChange, onSessionsChange, onPinnedSessionIdsChange, onProjectPathsChange, onProjectNamesChange, pinnedCwds, onUpdatePinnedCwds, onHomeDirChange, onWorktreeInfoChange, explorerReveal = null, readToggleRequest = null, revealRequest = null, onOpenSettings, onPrefetchSettings, sidebarToggle = null, newSessionOpen = false, routinesOpen = false, onToggleRoutines }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
@@ -315,7 +490,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const [renamingProjectKey, setRenamingProjectKey] = useState<string | null>(null);
   // A poll must not drop an optimistic rename the server has not confirmed yet.
   const pendingProjectRenames = useRef(0);
-  const projectRenameQueues = useRef(new Map<string, { promise: Promise<void>; confirmedName: string }>());
+  const projectRenameQueues = useRef(new Map<string, RenameQueue>());
   const pendingProjectOps = useRef<ProjectOrderUpdate[]>([]);
   const projectWriteQueue = useRef<Promise<void>>(Promise.resolve());
   const projectAddAttempt = useRef(new Set<string>());
@@ -578,89 +753,23 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const updateProjectOrder = useCallback((update: ProjectOrderUpdate) => {
     pendingProjectOps.current.push(update);
     setProjectOrder((current) => applyProjectOrderUpdate(current, update));
-    // Serialize this browser's intentions; other browsers still write relative operations under the shared lock.
-    projectWriteQueue.current = projectWriteQueue.current.then(async () => {
-      let failure: string | null = null;
-      try {
-        const response = await fetch("/api/sessions", {
-          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(update),
-        });
-        if (!response.ok) {
-          const data = await response.json().catch(() => ({})) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-      } catch (e) {
-        failure = e instanceof Error ? e.message : String(e);
-      }
-      pendingProjectOps.current.shift();
-      await loadSessions();
-      if (failure) setError(failure);
-    });
+    // Relative operations are serialized with project pins, even across a reload.
+    projectWriteQueue.current = enqueueProjectPatch(projectWriteQueue.current, update,
+      () => { pendingProjectOps.current.shift(); }, loadSessions, setError);
   }, [loadSessions]);
 
-  // Optimistic like the order and queued with it; a refused write rolls back on the reload.
   const setProjectPinned = useCallback((key: string, pinned: boolean) => {
     const op = { key, pinned };
     pendingProjectPins.current.push(op);
     setPinnedProjects((current) => applyProjectPin(current, key, pinned));
-    projectWriteQueue.current = projectWriteQueue.current.then(async () => {
-      let failure: string | null = null;
-      try {
-        const response = await fetch("/api/sessions", {
-          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectKey: key, pinned }),
-        });
-        if (!response.ok) {
-          const data = await response.json().catch(() => ({})) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-      } catch (e) {
-        failure = e instanceof Error ? e.message : String(e);
-      }
-      pendingProjectPins.current = pendingProjectPins.current.filter((item) => item !== op);
-      await loadSessions();
-      if (failure) setError(failure);
-    });
+    projectWriteQueue.current = enqueueProjectPatch(projectWriteQueue.current, { projectKey: key, pinned },
+      () => { pendingProjectPins.current = pendingProjectPins.current.filter((item) => item !== op); }, loadSessions, setError);
   }, [loadSessions]);
 
-  // Optimistic like the order: the header changes at once and rolls back if the server refuses.
-  const renameProject = useCallback(async (projectKey: string, name: string) => {
-    const queue = projectRenameQueues.current.get(projectKey) ?? {
-      promise: Promise.resolve(), confirmedName: projectNames.get(projectKey) ?? "",
-    };
-    projectRenameQueues.current.set(projectKey, queue);
-    const withName = (names: ReadonlyMap<string, string>, value: string) => {
-      const next = new Map(names);
-      if (value) next.set(projectKey, value);
-      else next.delete(projectKey);
-      return next;
-    };
-    pendingProjectRenames.current += 1;
-    setProjectNames((current) => withName(current, name));
-    const write = queue.promise.then(async () => {
-      let failure: string | null = null;
-      try {
-        const response = await fetch("/api/sessions", {
-          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ projectKey, name }),
-        });
-        if (!response.ok) {
-          const data = await response.json().catch(() => ({})) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        queue.confirmedName = name;
-      } catch (e) {
-        failure = e instanceof Error ? e.message : String(e);
-        // An older failure must not overwrite a newer optimistic submission.
-        if (queue.promise === write) setProjectNames((current) => withName(current, queue.confirmedName));
-      } finally {
-        pendingProjectRenames.current -= 1;
-      }
-      await loadSessions();
-      if (failure) setError(failure);
-      if (queue.promise === write) projectRenameQueues.current.delete(projectKey);
-    });
-    queue.promise = write;
-    await write;
-  }, [loadSessions, projectNames]);
+  const renameProject = useCallback((projectKey: string, name: string) => renameProjectAlias(
+    projectKey, name, projectNames.get(projectKey) ?? "", projectRenameQueues.current, pendingProjectRenames,
+    setProjectNames, loadSessions, setError,
+  ), [loadSessions, projectNames]);
 
   // The field opens on the visible name, so saving it unchanged is a no-op (an empty field clears the alias).
   const commitProjectRename = useCallback((projectKey: string, value: string, folderName: string) => {
@@ -691,15 +800,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     try {
       // The bulk route takes at most 500 ids per request.
       for (let start = 0; start < ids.length; start += 500) {
-        const response = await fetch(typeof target === "string" ? `/api/sessions/${encodeURIComponent(target)}` : "/api/sessions", {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(typeof target === "string" ? update : { ids: ids.slice(start, start + 500), ...update }),
-        });
-        if (!response.ok) {
-          const data = await response.json().catch(() => ({})) as { error?: string };
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
+        if (typeof target === "string") await patchSidebar(update, `/api/sessions/${encodeURIComponent(target)}`);
+        else await patchSidebar({ ids: ids.slice(start, start + 500), ...update });
       }
     } catch (e) {
       failure = e instanceof Error ? e.message : String(e);
@@ -1189,16 +1291,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     setDropdownOpen(false);
   }, []);
 
-  // Close dropdowns on outside click
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setDropdownOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, []);
+  useMenuDismiss(dropdownOpen, dropdownRef, useCallback(() => setDropdownOpen(false), []));
 
   // Clicking a session only moves Explorer when that session lives in a
   // different live worktree. Same checkout keeps the current folder so git
@@ -1372,13 +1465,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const archivedMemberIds = useMemo(() => new Set(archivedFamilies.flatMap((family) =>
     [family.root.id, ...family.subagents.map((session) => session.id)])), [archivedFamilies]);
   // A project whose every family is archived lives only in the archive, unless it is the current project.
-  const archivedOnlyProjectKeys = useMemo(() => {
-    const archived = new Set(archivedFamilies);
-    const keys = new Set(archivedFamilies.map((family) => workspaceKeyOf(family.root)));
-    for (const family of allFamilies) if (!archived.has(family)) keys.delete(workspaceKeyOf(family.root));
-    keys.delete(selectedProject?.key ?? "");
-    return keys;
-  }, [allFamilies, archivedFamilies, selectedProject]);
+  const archivedOnlyProjectKeys = useMemo(() => projectsOnlyInArchive(allFamilies, archivedFamilies, selectedProject?.key), [allFamilies, archivedFamilies, selectedProject?.key]);
   const menuProjects = useMemo(
     () => workspaceProjects.filter((project) => !archivedOnlyProjectKeys.has(project.key)),
     [archivedOnlyProjectKeys, workspaceProjects],
@@ -1420,27 +1507,14 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const projectActivity = useMemo(() => {
     const activity = getProjectActivity(listedSessions.filter((session) => !archivedMemberIds.has(session.id)), activeSessionIds, unreadSessionIds, awaitingInputSessionIds, cacheKeepaliveSessionIds, erroredSessionIds);
     for (const [key, routines] of Object.entries(routineProjects)) {
-      activity.set(key, { ...(activity.get(key) ?? { running: 0, awaiting: 0, unread: 0, error: 0, keepalive: 0 }), routines });
+      activity.set(key, { ...(activity.get(key) ?? EMPTY_PROJECT_ACTIVITY), routines });
     }
     return activity;
   }, [listedSessions, archivedMemberIds, activeSessionIds, unreadSessionIds, awaitingInputSessionIds, cacheKeepaliveSessionIds, erroredSessionIds, routineProjects]);
 
-  const otherProjectActivity = useMemo(() => {
-    let running = 0;
-    let awaiting = 0;
-    let unread = 0;
-    let error = 0;
-    let keepalive = 0;
-    for (const [key, activity] of projectActivity) {
-      if (key === selectedProject?.key) continue;
-      running += activity.running;
-      awaiting += activity.awaiting;
-      unread += activity.unread;
-      error += activity.error;
-      keepalive += activity.keepalive;
-    }
-    return { running, awaiting, unread, error, keepalive };
-  }, [projectActivity, selectedProject?.key]);
+  const otherProjectActivity = useMemo(() => sumProjectActivity(
+    [...projectActivity].flatMap(([key, activity]) => key === selectedProject?.key ? [] : [activity]),
+  ), [projectActivity, selectedProject?.key]);
 
   const selectionProjectKey = selection?.archiveView === archiveView ? selection.projectKey : null;
   const selectableFamilies = useMemo(() => selectionProjectKey ? selectionFamilies(allFamilies, selectionProjectKey, archiveView, archivedSessionIds, runningSessionIds) : [], [allFamilies, selectionProjectKey, archiveView, archivedSessionIds, runningSessionIds]);
@@ -1547,64 +1621,15 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     }
   }, [loadSessions, onSessionDeleted, t]);
 
-  const familiesByProject = useMemo(() => {
-    const groups = new Map<string, SessionFamily[]>();
-    for (const family of allFamilies) {
-      const key = workspaceKeyOf(family.root);
-      const group = groups.get(key);
-      if (group) group.push(family);
-      else groups.set(key, [family]);
-    }
-    return groups;
-  }, [allFamilies]);
+  const familiesByProject = useMemo(() => groupSessionFamilies(allFamilies), [allFamilies]);
 
-  const workspaceRows = useMemo<WorkspaceRow[]>(() => {
-    const rows: WorkspaceRow[] = [];
-    const expanded = expandedWorkspaceKeys ?? defaultExpandedWorkspaceKeys;
-    const listedProjects = singleProject
-      ? workspaceProjects.filter((project) => project.key === (selectedProject ?? workspaceProjects[0])?.key)
-      : workspaceProjects;
-    const addProject = (project: ProjectSelection, folderKey?: string) => {
-      const projectFamilies = familiesByProject.get(project.key) ?? [];
-      // Pinned sessions live in their own section above the projects.
-      const selecting = selectionProjectKey === project.key;
-      const families = selecting ? selectionFamilies(projectFamilies, project.key, archiveView, archivedSessionIds, runningSessionIds) : projectFamilies.filter((family) => archiveView
-        ? isFamilyArchived(family, archivedSessionIds, runningSessionIds)
-        : !pinnedSessionIds.includes(family.root.id) && !isFamilyArchived(family, archivedSessionIds, runningSessionIds));
-      if (archiveView && families.length === 0) return;
-      rows.push({
-        kind: "workspace",
-        folderKey,
-        project,
-        cwd: families[0]?.root.cwd ?? project.root,
-      });
-      const open = archiveView ? expandedArchiveProjectKeys.has(project.key) : expanded.has(project.key);
-      if ((selecting || singleProject || open) && project.key !== draggedProjectKey) {
-        // The archive pages each project separately from the main list.
-        const limitKey = archiveView ? `archive:${project.key}` : project.key;
-        const limit = workspaceSessionLimits[limitKey] ?? WORKSPACE_SESSION_PREVIEW_LIMIT;
-        const forcedIds = new Set([...activeSessionIds, ...unreadSessionIds, ...erroredSessionIds]);
-        if (selectedSessionId) forcedIds.add(selectedSessionId);
-        const { visible: visibleFamilies, revealed, nextShown } = previewSessionFamilies(
-          families, selecting || singleProject ? Infinity : WORKSPACE_SESSION_PREVIEW_LIMIT,
-          Math.max(0, limit - WORKSPACE_SESSION_PREVIEW_LIMIT), forcedIds, WORKSPACE_SESSION_PAGE_SIZE,
-        );
-        rows.push(...visibleFamilies.map((family) => ({ kind: "session" as const, family, folderKey })));
-        const remaining = families.length - visibleFamilies.length;
-        if (remaining > 0) rows.push({ kind: "showMore", folderKey, limitKey, remaining, nextLimit: WORKSPACE_SESSION_PREVIEW_LIMIT + nextShown });
-        if (revealed > 0) rows.push({ kind: "showLess", folderKey, limitKey });
-      }
-    };
-    if (archiveView || singleProject) listedProjects.forEach((project) => addProject(project));
-    else for (const entry of sidebarProjectEntries) {
-      if (!entry.group) { addProject(entry.project); continue; }
-      const key = folderGroupRowKey(entry.group.key);
-      const open = expanded.has(key) || (selectionProjectKey !== null && folderKeyByProject.get(selectionProjectKey) === key);
-      rows.push({ kind: "folderGroup", group: entry.group, projects: entry.projects, open });
-      if (open) entry.projects.forEach((project) => addProject(project, key));
-    }
-    return rows;
-  }, [selectionProjectKey, familiesByProject, archiveView, archivedSessionIds, expandedArchiveProjectKeys, defaultExpandedWorkspaceKeys, draggedProjectKey, expandedWorkspaceKeys, pinnedSessionIds, runningSessionIds, activeSessionIds, unreadSessionIds, erroredSessionIds, selectedProject, selectedSessionId, singleProject, workspaceProjects, workspaceSessionLimits, sidebarProjectEntries, folderKeyByProject]);
+  const workspaceRows = useMemo(() => buildWorkspaceRows({
+    selectionProjectKey, familiesByProject, archiveView, archivedSessionIds,
+    expandedArchiveProjectKeys, defaultExpandedWorkspaceKeys, draggedProjectKey, expandedWorkspaceKeys,
+    pinnedSessionIds, runningSessionIds, activeSessionIds, unreadSessionIds,
+    erroredSessionIds, selectedProject, selectedSessionId, singleProject,
+    workspaceProjects, workspaceSessionLimits, sidebarProjectEntries, folderKeyByProject,
+  }), [selectionProjectKey, familiesByProject, archiveView, archivedSessionIds, expandedArchiveProjectKeys, defaultExpandedWorkspaceKeys, draggedProjectKey, expandedWorkspaceKeys, pinnedSessionIds, runningSessionIds, activeSessionIds, unreadSessionIds, erroredSessionIds, selectedProject, selectedSessionId, singleProject, workspaceProjects, workspaceSessionLimits, sidebarProjectEntries, folderKeyByProject]);
 
   useLayoutEffect(() => {
     if (!selectionProjectKey || !listScrollRef.current) return;
@@ -1722,16 +1747,10 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     openRevealRef.current.done = true;
   }, [revealRequest, loading, sessionListVersion, selectionProjectKey, allFamilies, archivedMemberIds, archiveView, pinnedFamilies, pinnedOpen, projectsOpen, singleProject, selectedProject, expandedArchiveProjectKeys, expandedWorkspaceKeys, defaultExpandedWorkspaceKeys, workspaceRows, listViewportH, flatView, folderKeyByProject]);
 
-  const pinnedActivity = useMemo(() => [...getProjectActivity(
+  const pinnedActivity = useMemo(() => sumProjectActivity(getProjectActivity(
     pinnedFamilies.flatMap((family) => [family.root, ...family.subagents]),
     activeSessionIds, unreadSessionIds, awaitingInputSessionIds, cacheKeepaliveSessionIds, erroredSessionIds,
-  ).values()].reduce((total, activity) => ({
-    running: total.running + activity.running,
-    awaiting: total.awaiting + activity.awaiting,
-    unread: total.unread + activity.unread,
-    error: total.error + activity.error,
-    keepalive: total.keepalive + activity.keepalive,
-  }), { running: 0, awaiting: 0, unread: 0, error: 0, keepalive: 0 }), [pinnedFamilies, activeSessionIds, unreadSessionIds, awaitingInputSessionIds, cacheKeepaliveSessionIds, erroredSessionIds]);
+  ).values()), [pinnedFamilies, activeSessionIds, unreadSessionIds, awaitingInputSessionIds, cacheKeepaliveSessionIds, erroredSessionIds]);
 
   // By status or by time: every project's unpinned, unarchived families in titled sections
   // (docs/ui.md, Sidebar top row). Paged sections show more like a project.
@@ -1810,13 +1829,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   };
   const startNewSession = () => createSessionForCwd(selectedCwd ?? workspaceProjects[0]?.root ?? null);
 
-  const virtualIndices = getSessionListIndices(
-    workspaceRows.length,
-    listScrollTop,
-    listViewportH,
-    workspaceRows.findIndex((row) => row.kind === "session" && row.family.root.id === focusedSessionId),
-    workspaceRows.findIndex((row) => row.kind === "workspace" && row.project.key === renamingProjectKey),
-  );
+  const virtualIndices = workspaceVirtualIndices(workspaceRows, listScrollTop, listViewportH, focusedSessionId, renamingProjectKey);
 
   // A row's Mark as (un)read, also asked for by a phone's tab menu (`readToggleRequest`).
   const toggleFamilyRead = (family: SessionFamily) => {
@@ -2258,25 +2271,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       </div>
       )}
 
-      {deleteConfirm?.kind === "deleteFailed" && (
-        <div
-          className="project-context-menu menu-surface"
-          style={{
-            left: Math.min(deleteConfirm.x + 2, window.innerWidth - 232),
-            top: Math.min(deleteConfirm.y + 2, window.innerHeight - 148),
-          }}
-        >
-          <div role="alertdialog" aria-labelledby="delete-project-title" aria-describedby="delete-project-detail" className="project-confirm">
-            <div id="delete-project-title">{deleteConfirm.title}</div>
-            <div id="delete-project-detail">{deleteConfirm.detail}</div>
-            <div className="project-confirm-actions">
-              <button type="button" autoFocus onClick={() => setDeleteConfirm(null)}>{t("common.ok")}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {deleteConfirm && deleteConfirm.kind !== "deleteFailed" && (() => {
+      {deleteConfirm && (() => {
+        const failed = deleteConfirm.kind === "deleteFailed";
         const archiving = deleteConfirm.kind === "archiveProject";
         const project = deleteConfirm.kind === "archiveProject"
           ? workspaceProjects.find((item) => item.key === deleteConfirm.key)
@@ -2285,14 +2281,14 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           ? allSessions.find((item) => item.id === deleteConfirm.id)
           : null;
         const selecting = deleteConfirm.kind === "selection";
-        if (!project && !session && !selecting) return null;
+        if (!failed && !project && !session && !selecting) return null;
         const olderFamilies = project && archiving ? archiveOlderFamilies(project.key) : [];
         const count = olderFamilies.length;
-        const title = archiving
+        const title = failed ? deleteConfirm.title : archiving
           ? t("sidebar.archiveProjectConfirm", { count })
           : selecting ? t("sidebar.deleteProjectSessionsConfirm", { count: selectionSummary.ids.length })
           : t("sidebar.deleteSession");
-        const detail = archiving
+        const detail = failed ? deleteConfirm.detail : archiving
           ? t("sidebar.archiveProjectDetail")
           : selecting ? t("sidebar.deleteSelectedDetail")
           : session ? getSessionDisplayTitle(session) : null;
@@ -2307,20 +2303,20 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
             <div
               role="alertdialog"
               aria-labelledby="delete-project-title"
-              aria-describedby={detail ? "delete-project-detail" : undefined}
+              aria-describedby={failed || detail ? "delete-project-detail" : undefined}
               className="project-confirm"
             >
               <div id="delete-project-title">{title}</div>
-              {detail && <div id="delete-project-detail">{detail}</div>}
+              {(failed || detail) && <div id="delete-project-detail">{detail}</div>}
               <div className="project-confirm-actions">
-                <button type="button" autoFocus onClick={() => setDeleteConfirm(null)}>{t("sidebar.cancel")}</button>
-                <button type="button" className={archiving ? "is-primary" : "is-danger"} disabled={archiving && count === 0} onClick={() => {
+                <button type="button" autoFocus onClick={() => setDeleteConfirm(null)}>{t(failed ? "common.ok" : "sidebar.cancel")}</button>
+                {!failed && <button type="button" className={archiving ? "is-primary" : "is-danger"} disabled={archiving && count === 0} onClick={() => {
                   if (archiving) {
                     setDeleteConfirm(null);
                     void updateSessionSidebarState(olderFamilies.map((family) => family.root.id), { archived: true });
                   } else if (selecting) void deleteSelection(selectionSummary.ids, { x: deleteConfirm.x, y: deleteConfirm.y });
                   else if (session) void deleteSession({ id: session.id, x: deleteConfirm.x, y: deleteConfirm.y });
-                }}>{t(archiving ? "sidebar.archive" : "sidebar.delete")}</button>
+                }}>{t(archiving ? "sidebar.archive" : "sidebar.delete")}</button>}
               </div>
             </div>
           </div>
@@ -2383,18 +2379,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
               const row = workspaceRows[index];
               if (row.kind === "folderGroup") {
                 const key = folderGroupRowKey(row.group.key);
-                const activity = row.open ? undefined : row.projects.reduce<ProjectActivity>((total, project) => {
-                  const item = projectActivity.get(project.key);
-                  if (item) {
-                    total.running += item.running;
-                    total.awaiting += item.awaiting;
-                    total.unread += item.unread;
-                    total.error += item.error;
-                    total.keepalive += item.keepalive;
-                    if (item.routines?.length) (total.routines ??= []).push(...item.routines);
-                  }
-                  return total;
-                }, { running: 0, awaiting: 0, unread: 0, error: 0, keepalive: 0 });
+                const activity = row.open ? undefined : sumProjectActivity(row.projects.map((project) => projectActivity.get(project.key)), true);
                 return (
                   <button type="button" key={key} aria-expanded={row.open} title={row.group.root}
                     className={`workspace-list-row sidebar-folder-group${projectDrag.view ? " project-drag-row" : ""}`}
@@ -2582,10 +2567,18 @@ const RENAME_INPUT_STYLE: CSSProperties = {
   boxSizing: "border-box",
 };
 
-/** A project header turned into the session row's rename field: Enter or blur saves, Escape cancels. */
-function ProjectNameInput({ open, indent = 0, initial, onCommit, onCancel }: {
-  open: boolean;
-  indent?: number;
+function ProjectNameInput({ open, indent = 0, ...input }: Parameters<typeof InlineRenameInput>[0] & { open: boolean; indent?: number }) {
+  return (
+    // The row's drag gesture and context menu must not start from the field.
+    <div onPointerDown={(event) => event.stopPropagation()} onContextMenu={(event) => event.stopPropagation()}
+      style={{ display: "flex", alignItems: "center", gap: 4, flex: "1 1 auto", minWidth: 0, height: "100%", padding: `0 4px 0 ${5 + indent}px` }}>
+      <ProjectFolderIcon open={open} />
+      <InlineRenameInput {...input} />
+    </div>
+  );
+}
+
+export function InlineRenameInput({ initial, onCommit, onCancel }: {
   initial: string;
   onCommit: (value: string) => void;
   onCancel: () => void;
@@ -2594,36 +2587,22 @@ function ProjectNameInput({ open, indent = 0, initial, onCommit, onCancel }: {
   const [value, setValue] = useState(initial);
   const settled = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  // Select the whole name once mounted, as the session rename does.
-  useEffect(() => { inputRef.current?.select(); }, []);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => inputRef.current?.select());
+    return () => cancelAnimationFrame(frame);
+  }, []);
   const finish = (commit: boolean) => {
     if (settled.current) return;
     settled.current = true;
     if (commit) onCommit(value);
     else onCancel();
   };
-  return (
-    // The row's drag gesture and its context menu must not start from the field.
-    <div onPointerDown={(event) => event.stopPropagation()} onContextMenu={(event) => event.stopPropagation()}
-      style={{ display: "flex", alignItems: "center", gap: 4, flex: "1 1 auto", minWidth: 0, height: "100%", padding: `0 4px 0 ${5 + indent}px` }}>
-      <ProjectFolderIcon open={open} />
-      <input
-        ref={inputRef}
-        value={value}
-        onChange={(event) => setValue(event.target.value)}
-        onBlur={() => finish(true)}
-        onKeyDown={(event) => {
-          if (isImeComposing(event)) return;
-          if (event.key === "Enter") finish(true);
-          if (event.key === "Escape") { event.preventDefault(); finish(false); }
-        }}
-        autoFocus
-        aria-label={t("sidebar.rename")}
-        className="session-rename-input"
-        style={RENAME_INPUT_STYLE}
-      />
-    </div>
-  );
+  return <input ref={inputRef} value={value} onChange={(event) => setValue(event.target.value)} onBlur={() => finish(true)}
+    onKeyDown={(event) => {
+      if (isImeComposing(event)) return;
+      if (event.key === "Enter") finish(true);
+      if (event.key === "Escape") { event.preventDefault(); finish(false); }
+    }} autoFocus aria-label={t("sidebar.rename")} className="session-rename-input" style={RENAME_INPUT_STYLE} />;
 }
 
 // A folded group shows only its most urgent state, as the rows' dot: no counts, no second glyph.
@@ -2737,8 +2716,6 @@ export function SessionItem({
   ) : null;
   const [hovered, setHovered] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
   const isLongPressRef = useRef(false);
@@ -2795,15 +2772,6 @@ export function SessionItem({
     }
   }, []);
 
-  // Select the whole name once the rename input is mounted (startRename's
-  // immediate setTimeout can fire before the input exists).
-  useEffect(() => {
-    if (renaming) {
-      const id = requestAnimationFrame(() => inputRef.current?.select());
-      return () => cancelAnimationFrame(id);
-    }
-  }, [renaming]);
-
   // A stored first message may be an SDK-expanded <skill> block; collapse it
   // back to the compact /skill:name args command the user typed before using
   // it as the auto-name fallback, mirroring MessageView's rendering.
@@ -2813,11 +2781,10 @@ export function SessionItem({
   const startRename = useCallback((e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (session.transient) return;
-    setRenameValue(getSessionDisplayTitle(session));
     setRenaming(true);
   }, [session]);
 
-  const commitRename = useCallback(async () => {
+  const commitRename = useCallback(async (renameValue: string) => {
     const name = renameValue.trim();
     setRenaming(false);
     // No-op when unchanged: the fallback title (first message / id) isn't a
@@ -2835,7 +2802,7 @@ export function SessionItem({
     } catch {
       // ignore
     }
-  }, [renameValue, session.id, session.name, onRenamed, title]);
+  }, [session.id, session.name, onRenamed, title]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -2932,21 +2899,7 @@ export function SessionItem({
       }}
     >
       {renaming ? (
-        /* ── Rename: input fills the same row ── */
-        <input
-          ref={inputRef}
-          value={renameValue}
-          onChange={(e) => setRenameValue(e.target.value)}
-          onBlur={commitRename}
-          onKeyDown={(e) => {
-            if (isImeComposing(e)) return;
-            if (e.key === "Enter") commitRename();
-            if (e.key === "Escape") { e.preventDefault(); setRenaming(false); }
-          }}
-          autoFocus
-          className="session-rename-input"
-          style={RENAME_INPUT_STYLE}
-        />
+        <InlineRenameInput initial={title} onCommit={commitRename} onCancel={() => setRenaming(false)} />
       ) : (
         /* ── Normal view ── */
         <>

@@ -1,98 +1,124 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import test, { before, mock } from "node:test";
+import { setImmediate as turn } from "node:timers/promises";
+import React from "react";
+import ReactDOM from "react-dom";
+import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
+import * as hooks from "../hooks/__fixtures__/react-hook-shim.mjs";
 import { watchCloseRequest } from "../lib/close-watcher.ts";
-import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import test from "node:test";
-import ts from "typescript";
-import { jiti } from "../lib/__fixtures__/test-helpers.mjs";
-import vm, { Script } from "node:vm";
 import { newTerminalTab, restoreTerminalTabs } from "./terminal-tab-state.ts";
 
-// === AppShell.chat-tabs.test.mjs ===
-{
-const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
-const shellFile = ts.createSourceFile("AppShell.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const {
-  openSessionInNewTab, openSessionPreview, openDraftInTabs, closeChatTab, closeChatTabs,
-  switchSessionInPlace, promoteDraftToSession, mergeChatTabPanes,
-} = await jiti.import("@/lib/chat-tab-state.ts");
+const session = (id, cwd = "/repo", extra = {}) => ({ id, name: id, cwd, projectKey: cwd, modified: "2026-01-01", ...extra });
+const noop = () => {};
+const ref = (current) => ({ current });
+let shell, browser;
+before(async () => {
+  // Next's navigation module captures React hooks when first loaded.
+  for (const key of ["useState", "useRef", "useMemo", "useEffect", "useLayoutEffect", "useCallback"]) mock.method(React, key, hooks[key]);
+  mock.method(React, "useContext", (context) => {
+    if (context.displayName === "AppRouterContext") return browser.router;
+    if (context.displayName === "SearchParamsContext") return browser.search;
+    if (context.displayName) return null;
+    return { locale: "en", t: (key, params) => params?.error ?? key };
+  });
+  mock.method(React, "use", () => null);
+  mock.method(React, "useSyncExternalStore", (_sub, read, server) => read.name === "getMobileSnapshot" ? read() : server());
+  const css = registerHooks({ load: (url, context, next) => url.endsWith(".module.css")
+    ? { shortCircuit: true, format: "module", source: "export default {};" } : next(url, context) });
+  try { shell = await jitiJsx.import("@/components/AppShell.tsx"); } finally { css.deregister(); }
+});
 
-function shellCallback(name, scope) {
-  const find = (node) => {
-    if (ts.isVariableDeclaration(node) && node.name.getText(shellFile) === name) return node.initializer.arguments[0];
-    if (name === "pruneBranches" && ts.isCallExpression(node)
-      && node.expression.getText(shellFile) === "useEffect"
-      && node.arguments[1]?.getText(shellFile) === "[openSessionLeaseIds]") return node.arguments[0];
-    return ts.forEachChild(node, find);
-  };
-  const callback = find(shellFile);
-  assert.ok(callback, `missing AppShell callback: ${name}`);
-  const js = ts.transpileModule(`return (${callback.getText(shellFile)});`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  return new Function("scope", `with(scope) { ${js} }`)(scope);
+function* elements(node) {
+  if (Array.isArray(node)) for (const child of node) yield* elements(child);
+  else if (React.isValidElement(node)) { yield node; yield* elements(node.props.children); }
 }
+
+function renderShell(t, { mobile = false, search = "", raw = null, respond = () => Response.json({}) } = {}) {
+  const urls = [], alerts = [], requests = [], writes = [], frames = new Map();
+  let frameId = 0;
+  browser = { search: new URLSearchParams(search), router: { replace: (url) => urls.push(url) } };
+  const location = { pathname: "/pi/", search, origin: "http://localhost" };
+  const storage = new Map(raw ? [[workspaceKey, raw]] : []);
+  const window = Object.assign(new EventTarget(), { location, innerWidth: 1400, innerHeight: 900, setTimeout, clearTimeout,
+    matchMedia: (query) => Object.assign(new EventTarget(), { matches: query === "(max-width: 640px)" && mobile }),
+    sessionStorage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => { storage.set(key, value); writes.push(key); }, removeItem: (key) => storage.delete(key) },
+  });
+  const document = Object.assign(new EventTarget(), {
+    visibilityState: "visible", querySelector: () => null, querySelectorAll: () => [], hasFocus: () => true,
+    body: { append: noop }, documentElement: { style: { setProperty: noop, removeProperty: noop } },
+    createElement: (tag) => ({ children: [], append(...children) { this.children.push(...children); }, setAttribute: noop, addEventListener: noop,
+      querySelector: () => null, focus: noop, showModal() { if (tag === "dialog") alerts.push(this); } }),
+  });
+  const globals = { window, document, requestAnimationFrame: (fn) => { frames.set(++frameId, fn); return frameId; }, cancelAnimationFrame: (id) => frames.delete(id),
+    MutationObserver: class { observe() {} disconnect() {} }, ResizeObserver: class { observe() {} disconnect() {} },
+  };
+  Object.assign(globalThis, globals);
+  let view;
+  t.after(() => {
+    try { view?.unmount(); } finally { for (const key of Object.keys(globals)) delete globalThis[key]; }
+  });
+  t.mock.method(ReactDOM, "createPortal", (children) => children);
+  t.mock.method(globalThis, "fetch", async (url, options) => { requests.push([url, options]); return respond(url, options); });
+  view = hooks.renderHook(shell.AppShell);
+  const find = (predicate) => [...elements(view.result)].find(predicate)?.props;
+  const sidebar = () => find((node) => node.type.name === "SessionSidebar");
+  const tabs = (pane = "primary") => find((node) => node.type.name === "ChatTabBar" && (node.props.pane ?? "primary") === pane);
+  const chat = (id) => find((node) => node.props.onFilesChanged && (!id || node.props.session?.id === id));
+  const flush = view.flush;
+  const afterFrame = () => {
+    for (const [id, fn] of [...frames]) { if (frames.delete(id)) fn(); }
+    flush();
+  };
+  return { sidebar, tabs, chat, find, flush, requests, urls, alerts, storage, writes, window, afterFrame,
+    layout: (isMobile) => { mobile = isMobile; view.rerender(); },
+    catalog: (rows) => { sidebar().onSessionsChange(rows); flush(); },
+    select: (row) => { sidebar().onSelectSession(row); flush(); },
+  };
+}
+
+const { openSessionInNewTab, openSessionPreview, openDraftInTabs, closeChatTab, closeChatTabs,
+  switchSessionInPlace, promoteDraftToSession, mergeChatTabPanes } = await jiti.import("@/lib/chat-tab-state.ts");
+const { CHAT_WORKSPACE_STORAGE_KEY: workspaceKey } = await jiti.import("@/lib/chat-workspace-state.ts");
+const workspace = (tabs, activeId, splitId = null) => JSON.stringify({ version: 1, tabs: tabs.map((id) => ({ kind: "session", id, pane: id === splitId ? "secondary" : "primary" })), activeId, splitId });
 
 function branchCache() {
   const cache = new Map();
-  const scope = {
-    branchDataCacheRef: { current: cache }, previousBranchSessionIdsRef: { current: new Set() },
-    activeSessionIdRef: { current: null }, refreshBranchControls() {},
-  };
-  const report = shellCallback("handleBranchDataChange", scope);
-  return {
-    cache,
-    report: (id) => report(id, [{ id: `${id}-branch` }], `${id}-leaf`, () => {}),
-    commit(chatTabs, selectedSession = null) {
-      Object.assign(scope, { chatTabs, selectedSession });
-      scope.openSessionLeaseIds = shellCallback("openSessionLeaseIds", scope)();
-      shellCallback("pruneBranches", scope)();
-    },
+  let previous = new Set();
+  return { cache,
+    report: (id) => cache.set(id, { onLeafChange() {} }),
+    commit: (tabs, selected = null) => { previous = shell.pruneBranchCache(cache, previous, shell.sessionLeaseIds(tabs, selected?.id)); },
   };
 }
 
-const session = (id) => ({ id, name: id, cwd: "/repo" });
-
-test("a split drag previews both surfaces and commits only once, for its own pointer", () => {
-  const commits = [];
-  const aria = {};
+test("split drag previews both surfaces for its pointer, committing once even on lost capture", () => {
+  const commits = [], aria = {};
   const grid = { style: {}, getBoundingClientRect: () => ({ left: 100, width: 1000 }) };
   const header = { style: {} };
-  const scope = {
-    chatPanesContainerRef: { current: grid }, splitHeaderRef: { current: header },
-    splitHandleRef: { current: { setAttribute: (key, value) => { aria[key] = value; } } },
-    splitDragRef: { current: null }, getChatSplitRatioBounds: () => ({ min: 0.3, max: 0.7 }),
-    setChatSplitRatio: (ratio) => commits.push(ratio),
-  };
-  scope.updateChatSplitRatio = shellCallback("updateChatSplitRatio", scope);
-  const start = shellCallback("handleSplitResizeStart", scope);
-  const move = shellCallback("handleSplitResizeMove", scope);
-  const end = shellCallback("handleSplitResizeEnd", scope);
-  start({ pointerId: 1, clientX: 500, button: 0, isPrimary: true, preventDefault() {}, currentTarget: { setPointerCapture() {} } });
-  move({ pointerId: 1, clientX: 1100 });
-  move({ pointerId: 2, clientX: 200 });
-  end({ pointerId: 2 });
+  const drag = shell.createSplitDragHandlers(ref(grid), ref(header), ref({ setAttribute: (key, value) => { aria[key] = value; } }), (ratio) => commits.push(ratio));
+  drag.onPointerDown({ pointerId: 1, clientX: 500, button: 0, isPrimary: true, preventDefault: noop, currentTarget: { setPointerCapture: noop } });
+  drag.onPointerMove({ pointerId: 1, clientX: 1100 });
+  drag.onPointerMove({ pointerId: 2, clientX: 200 });
+  drag.onPointerUp({ pointerId: 2 });
   assert.deepEqual(commits, []);
-  assert.equal(grid.style.gridTemplateColumns, "70% 0 minmax(0, 1fr)");
-  assert.equal(header.style.width, "70%");
-  assert.equal(aria["aria-valuenow"], "70");
-  end({ pointerId: 1 });
-  end({ pointerId: 1 }); // lost capture follows pointerup/cancel
-  assert.deepEqual(commits, [0.7]);
-  assert.match(source, /onLostPointerCapture={handleSplitResizeEnd}/);
+  assert.equal(grid.style.gridTemplateColumns, "70.8% 0 minmax(0, 1fr)");
+  assert.equal(header.style.width, "70.8%");
+  assert.equal(aria["aria-valuenow"], "71");
+  drag.onLostPointerCapture({ pointerId: 1 });
+  drag.onPointerUp({ pointerId: 1 });
+  assert.deepEqual(commits, [0.708]);
 });
 
-test("only visited pane keys survive in the mounted set until their window closes", () => {
-  const mountedTabKeys = { current: new Set() };
-  const mount = shellCallback("trackMountedTab", { mountedTabKeys });
-  const closeA = mount({ dataset: { mountKey: "a" } });
-  const closeB = mount({ dataset: { mountKey: "b" } });
-  assert.deepEqual([...mountedTabKeys.current], ["a", "b"]);
-  closeB();
-  assert.deepEqual([...mountedTabKeys.current], ["a"]);
-  closeA();
-  assert.equal(mountedTabKeys.current.size, 0);
-  assert.ok(source.includes("if (!isCurrent && !mountedTabKeys.current.has(mountKey)) return null;"));
+test("only visited panes stay mounted until closed", () => {
+  const keys = new Set();
+  const mount = (key) => shell.trackMountedChatTab(keys, { dataset: { mountKey: key } });
+  assert.equal(shell.shouldMountChatTab(keys, "a", true), true);
+  assert.equal(shell.shouldMountChatTab(keys, "b", false), false);
+  const a = mount("a"), b = mount("b");
+  assert.deepEqual([...keys], ["a", "b"]);
+  assert.equal(shell.shouldMountChatTab(keys, "a", false), true);
+  b(); assert.deepEqual([...keys], ["a"]);
+  a(); assert.equal(keys.size, 0);
 });
 
 test("branch cache evicts closed sessions across tab removal paths, retaining hidden and split tabs", () => {
@@ -151,48 +177,7 @@ test("tab-less selected session is retained only while actually rendered", () =>
   h.commit([]);
   assert.equal(h.cache.size, 0);
 });
-}
 
-// === AppShell.explorer-refresh.test.mjs ===
-{
-const appShell = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
-
-test("chat file-change prop invokes the shared coalesced explorer refresh", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const file = ts.createSourceFile("AppShell.tsx", appShell, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  function find(node, predicate) {
-    if (predicate(node)) return node;
-    return ts.forEachChild(node, (child) => find(child, predicate));
-  }
-  function evaluate(node, scope) {
-    const js = ts.transpileModule(`return (${node.getText(file)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    return new Function(...Object.keys(scope), js)(...Object.values(scope));
-  }
-  const declaration = find(file, (node) => ts.isVariableDeclaration(node) && node.name.getText(file) === "requestExplorerRefresh");
-  const interval = find(file, (node) => ts.isVariableDeclaration(node) && node.name.getText(file) === "EXPLORER_REFRESH_MS");
-  let refreshKey = 0;
-  const requestExplorerRefresh = evaluate(declaration.initializer.arguments[0], {
-    explorerRefreshTimerRef: { current: null }, setTimeout,
-    EXPLORER_REFRESH_MS: evaluate(interval.initializer, {}),
-    setExplorerRefreshKey: (update) => { refreshKey = update(refreshKey); },
-  });
-  const chat = find(file, (node) => ts.isJsxSelfClosingElement(node) && node.tagName.getText(file) === "ChatWindow");
-  const prop = chat.attributes.properties.find((node) => ts.isJsxAttribute(node) && node.name.getText(file) === "onFilesChanged");
-  assert.ok(prop, "all chat panes need the file-change prop");
-  const onFilesChanged = evaluate(prop.initializer.expression, { requestExplorerRefresh });
-  assert.equal(onFilesChanged, requestExplorerRefresh);
-  onFilesChanged(); onFilesChanged(); requestExplorerRefresh();
-  assert.equal(refreshKey, 0);
-  t.mock.timers.tick(1000);
-  assert.equal(refreshKey, 1);
-  onFilesChanged();
-  t.mock.timers.tick(1000);
-  assert.equal(refreshKey, 2);
-});
-}
-
-// === AppShell.file-tabs.test.mjs ===
-{
 const { panelChangesScope, panelDockFor, panelViewCwd, panelDockToggleWidth, panelWorktreeFetchCwd, panelWorktreeInfo } = await jiti.import("@/lib/panel-dock.ts");
 
 const { sortFileTreeSiblings } = await jiti.import("@/lib/file-tree-sort.ts");
@@ -209,42 +194,32 @@ test("file tree sorts each sibling group naturally with directories first in bot
 
 test("an open file docks the project tree, a diff the changes list; none for other tabs or phones", () => {
   assert.deepEqual(panelDockFor({ filePath: "/a/x.ts", cwd: "/a" }, "/a", false), { view: "files", cwd: "/a" });
-  // Decided by how the tab was opened: a diff tab switched to Source keeps the changes list.
   assert.deepEqual(panelDockFor({ filePath: "/a/x.ts", cwd: "/a", initialDisplayMode: "diff" }, "/a", false), { view: "changes", cwd: "/a" });
   assert.equal(panelDockFor({ filePath: "/a/x.ts", cwd: "/a" }, "/a", true), null);
   assert.equal(panelDockFor({ cwd: "/a" }, "/a", false), null); // terminal / browser tab
   assert.equal(panelDockFor(null, "/a", false), null);
-  // A tab without a cwd of its own uses the session's; with neither there is nothing to show.
   assert.deepEqual(panelDockFor({ filePath: "/a/x.ts" }, "/b", false), { view: "files", cwd: "/b" });
   assert.equal(panelDockFor({ filePath: "/a/x.ts" }, null, false), null);
 });
 
 test("a docked column follows its file tab's project; full-size views follow the session's", () => {
-  // Projects A and B both have README.md. Tabs are window-wide: A's tab stays while a B session is active.
   const tabA = { filePath: "/work/a/README.md", cwd: "/work/a", initialDisplayMode: "diff" };
   const dock = panelDockFor(tabA, "/work/b", false);
-  // Beside A's diff: A's changes (status request and the diffs it opens), never B's same-named file.
   assert.equal(panelViewCwd("changes", dock, "/work/b"), "/work/a");
-  // The Files instance is not the docked one here: full size it shows the session's project.
   assert.equal(panelViewCwd("files", dock, "/work/b"), "/work/b");
   const treeDock = panelDockFor({ ...tabA, initialDisplayMode: undefined }, "/work/b", false);
   assert.equal(panelViewCwd("files", treeDock, "/work/b"), "/work/a");
-  // Collapsed column or no file tab: both views are the session's.
   assert.equal(panelViewCwd("changes", null, "/work/b"), "/work/b");
   assert.equal(panelViewCwd("files", null, "/work/b"), "/work/b");
 });
 
 test("a column docked for project A beside a B session shows A's uncommitted changes and A's worktrees", () => {
-  // B's last turn wrote these; Review left the full-size view on the turn scope.
   const turn = { cwd: "/work/b", files: ["/work/b/src/x.ts"] };
   const dock = panelDockFor({ filePath: "/work/a/README.md", cwd: "/work/a", initialDisplayMode: "diff" }, "/work/b", false);
   const changesCwd = panelViewCwd("changes", dock, "/work/b");
-  // No turn of A's session here: A's uncommitted list, and no turn scope to offer.
   assert.deepEqual(panelChangesScope(changesCwd, turn, "turn"), { scope: "uncommitted", turnFiles: null });
-  // Full size (same project) the remembered scope and the turn's files stay.
   assert.deepEqual(panelChangesScope("/work/b", turn, "turn"), { scope: "turn", turnFiles: turn.files });
 
-  // The sidebar holds B's worktrees; the column needs A's, fetched for it.
   const sidebar = { forCwd: "/work/b", currentWorktreePath: "/work/b", worktrees: [] };
   const fetchedA = { forCwd: "/work/a", epoch: 0, currentWorktreePath: "/work/a", worktrees: [{ path: "/work/a", branch: "main", isMain: true }, { path: "/work/a-wt", branch: "x", isMain: false }] };
   const filesCwd = panelViewCwd("files", panelDockFor({ filePath: "/work/a/README.md", cwd: "/work/a" }, "/work/b", false), "/work/b");
@@ -254,50 +229,34 @@ test("a column docked for project A beside a B session shows A's uncommitted cha
 });
 
 test("the sidebar browsing A while the focused chat is B: A's docked diff lists A's changes, not B's turn", () => {
-  // Chat tabs open: browsing A in the sidebar keeps the B chat, so the panel's cwd is A and the
-  // turn (from the B chat) is still B's.
   const panelCwd = "/work/a";
   const turn = { cwd: "/work/b", files: ["/work/b/src/x.ts"] };
   const dock = panelDockFor({ filePath: "/work/a/README.md", cwd: "/work/a", initialDisplayMode: "diff" }, panelCwd, false);
   const changesCwd = panelViewCwd("changes", dock, panelCwd);
   assert.equal(changesCwd, "/work/a");
-  // Not filtered to B's turn (which would empty A's list), and no menu that could write the scope.
   assert.deepEqual(panelChangesScope(changesCwd, turn, "turn"), { scope: "uncommitted", turnFiles: null });
-  // The full-size view at A is the same: B's turn is not A's.
   assert.deepEqual(panelChangesScope(panelCwd, turn, "turn"), { scope: "uncommitted", turnFiles: null });
-  // A chat at A (its own turn, even an empty one) offers the turn scope there.
   assert.deepEqual(panelChangesScope("/work/a", { cwd: "/work/a", files: [] }, "turn"), { scope: "turn", turnFiles: [] });
-  // No chat focused yet: no turn anywhere.
   assert.deepEqual(panelChangesScope("/work/a", { cwd: null, files: [] }, "turn"), { scope: "uncommitted", turnFiles: null });
 });
 
 test("another project's worktrees: only a success is kept, until worktrees change or a manual refresh", () => {
   const sidebar = { forCwd: "/work/b" };
-  // The sidebar's own cwd is never fetched here.
   assert.equal(panelWorktreeFetchCwd("/work/b", sidebar, null, 0), null);
-  // Nothing in hand (first show, or the last request failed and cached nothing): ask.
   assert.equal(panelWorktreeFetchCwd("/work/a", sidebar, null, 0), "/work/a");
-  // A success for A in this epoch: no request on the next show.
   assert.equal(panelWorktreeFetchCwd("/work/a", sidebar, { forCwd: "/work/a", epoch: 0 }, 0), null);
-  // A worktree created/removed in the app or a manual refresh bumps the epoch: ask again.
   assert.equal(panelWorktreeFetchCwd("/work/a", sidebar, { forCwd: "/work/a", epoch: 0 }, 1), "/work/a");
-  // Another project's answer is not A's.
   assert.equal(panelWorktreeFetchCwd("/work/a", sidebar, { forCwd: "/work/c", epoch: 1 }, 1), "/work/a");
 });
 
 test("showing the column on a narrow panel widens it by the column; hiding gives the width back", () => {
   assert.deepEqual(panelDockToggleWidth(true, 500, null, 600, 220), { width: 720, widenedFrom: 500 });
   assert.deepEqual(panelDockToggleWidth(false, 720, 500, 600, 220), { width: 500, widenedFrom: null });
-  // Wide enough already: no resize, and hiding then keeps the user's width.
   assert.deepEqual(panelDockToggleWidth(true, 700, null, 600, 220), { width: null, widenedFrom: null });
   assert.deepEqual(panelDockToggleWidth(false, 700, null, 600, 220), { width: null, widenedFrom: null });
-  // Resized by hand while widened: hiding keeps the user's width.
   assert.deepEqual(panelDockToggleWidth(false, 800, 500, 600, 220), { width: null, widenedFrom: null });
 });
-}
 
-// === AppShell.mobile-toolbar.test.mjs ===
-{
 test("Android Back closes the phone drawer and the full-screen file panel first, without history entries", () => {
   const watchers = [];
   class CloseWatcher { constructor() { this.onclose = null; this.destroyed = false; watchers.push(this); } destroy() { this.destroyed = true; } }
@@ -310,572 +269,7 @@ test("Android Back closes the phone drawer and the full-screen file panel first,
   // Browsers without CloseWatcher keep Back as navigation.
   assert.doesNotThrow(() => watchCloseRequest(() => {}, {})());
 });
-}
 
-// === AppShell.session-fork.test.mjs ===
-{
-const { openSessionInNewTab, pinSessionTab, chatTabPane } = await jiti.import("@/lib/chat-tab-state.ts");
-const shellText = readFileSync(new URL("./AppShell.tsx", import.meta.url), "utf8");
-const source = ts.createSourceFile("AppShell.tsx", shellText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const component = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "AppShell");
-const names = ["handleSessionForked", "handleSidebarFork", "handleForkSession"];
-const declarations = names.map((name) => {
-  const declaration = component.body.statements.filter(ts.isVariableStatement)
-    .flatMap((statement) => [...statement.declarationList.declarations])
-    .find((node) => node.name.getText(source) === name);
-  assert.ok(declaration?.initializer, `Missing callback: ${name}`);
-  return `const ${declaration.getText(source)};`;
-});
-const callbacks = new Script(ts.transpileModule(`(() => { ${declarations.join("\n")} return { ${names.join(", ")} }; })()`, {
-  compilerOptions: { target: ts.ScriptTarget.ES2020 },
-}).outputText);
-
-function setup(selectedId = "source") {
-  const events = [];
-  const session = { id: "source", name: "Plan", cwd: "/fixture" };
-  const forked = { ...session, id: "copy", name: "Fork: Plan · abcd", parentSessionId: "source" };
-  const chatTabsRef = { current: openSessionInNewTab([], session).tabs };
-  let resolveFetch;
-  const response = new Promise((resolve) => { resolveFetch = resolve; });
-  const bindings = {
-    useCallback: (callback) => callback,
-    selectedSession: session, chatTabsRef, isSplitActiveRef: { current: false },
-    activeSessionIdRef: { current: selectedId }, activeNewSessionDraftKeyRef: { current: null },
-    forkInFlightRef: { current: false }, branchActiveLeafId: "viewed-leaf",
-    openSessionInNewTab, pinSessionTab, chatTabPane,
-    getForkSessionName: () => forked.name,
-    translate: (key, params) => params?.error ?? (key === "session.forkNamePrefix" ? "Fork: " : key),
-    setChatTabs: (update) => { chatTabsRef.current = update(chatTabsRef.current); },
-    router: { replace: (url) => events.push(["navigate", url]) },
-    fetch: () => { events.push(["request"]); return response; },
-    sendAgentCommand: () => { events.push(["rpc"]); return response; },
-    confirm: (message) => { events.push(["error", message]); },
-  };
-  for (const name of ["setRefreshKey", "setSessionKey", "setNewSessionCwd", "setSelectedSession", "setSplitChatTabId", "setActiveChatTabId", "setActiveChatPane", "setSessionForking", "setHistoryExportError", "setHistoryMenuOpen"]) {
-    bindings[name] = (value) => events.push([name, value]);
-  }
-  return {
-    events, bindings, forked,
-    ...callbacks.runInNewContext(bindings),
-    succeed: () => resolveFetch({ ok: true, json: async () => ({ sessionId: "copy", session: forked }) }),
-    fail: () => resolveFetch({ ok: false, json: async () => ({ error: "Nothing to fork" }) }),
-  };
-}
-
-test("sidebar fork prevents duplicate submissions and never steals focus after navigation", async () => {
-  const s = setup();
-  const pending = s.handleSidebarFork(s.bindings.selectedSession);
-  await s.handleSidebarFork(s.bindings.selectedSession);
-  await s.handleForkSession(); // Both menus share the submission guard.
-  assert.equal(s.events.filter(([name]) => name === "request").length, 1);
-  assert.equal(s.events.filter(([name]) => name === "rpc").length, 0);
-  s.bindings.activeSessionIdRef.current = "other";
-  s.succeed();
-  await pending;
-  assert.ok(s.events.some(([name]) => name === "setRefreshKey"));
-  assert.equal(s.events.some(([name]) => name === "navigate" || name === "setSelectedSession"), false);
-  assert.deepEqual(Array.from(s.bindings.chatTabsRef.current, (tab) => tab.id), ["source", "copy"]);
-  assert.equal(s.bindings.forkInFlightRef.current, false);
-});
-
-test("forking an unselected sidebar row opens the named copy if the user stayed put", async () => {
-  const s = setup("other");
-  const pending = s.handleSidebarFork(s.bindings.selectedSession);
-  s.succeed();
-  await pending;
-  assert.equal(s.events.find(([name]) => name === "setSelectedSession")[1].name, s.forked.name);
-  assert.ok(s.events.some(([name, value]) => name === "navigate" && value === "?session=copy"));
-  assert.equal(s.bindings.chatTabsRef.current[0].id, "source");
-});
-
-test("sidebar refusal is visible and releases the guard", async () => {
-  const s = setup();
-  const pending = s.handleSidebarFork(s.bindings.selectedSession);
-  s.fail();
-  await pending;
-  assert.ok(s.events.some(([name, value]) => name === "error" && value === "Nothing to fork"));
-  assert.equal(s.bindings.forkInFlightRef.current, false);
-  assert.equal(s.bindings.chatTabsRef.current.length, 1);
-});
-}
-
-// === AppShell.session-opening.test.mjs ===
-{
-const tabState = await jiti.import("@/lib/chat-tab-state.ts");
-const source = ts.createSourceFile("AppShell.tsx", await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function find(node, predicate) {
-  if (predicate(node)) return node;
-  return ts.forEachChild(node, (child) => find(child, predicate));
-}
-function execute(node, scope) {
-  return new Script(ts.transpileModule(`(${node.getText(source)})`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2020 },
-  }).outputText).runInNewContext(scope);
-}
-function callback(name, scope) {
-  const declaration = find(source, (node) => ts.isVariableDeclaration(node) && node.name.getText(source) === name);
-  assert.ok(declaration, name);
-  return execute(declaration.initializer.arguments[0], scope);
-}
-function boundAction(component, prop, scope) {
-  const element = find(source, (node) => (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(source) === component);
-  const attribute = element.attributes.properties.find((attr) => ts.isJsxAttribute(attr) && attr.name.getText(source) === prop);
-  return execute(attribute.initializer.expression, scope);
-}
-
-for (const [component, prop, split] of [
-  ["SessionSidebar", "onOpenSessionInNewTab"],
-  ["AgentSessionPanel", "onOpenInNewTab"],
-].flatMap(([component, prop]) => [false, true].map((split) => [component, prop, split]))) {
-  test(`${component}.${prop} pins through full selection cleanup (${split ? "desktop split" : "mobile"})`, () => {
-    const session = { id: "target", name: "Target", cwd: "/new-project", projectKey: "/new-project" };
-    const primary = { id: "primary", cwd: "/old-project", projectKey: "/old-project" };
-    let tabs = tabState.openSessionInNewTab([], primary).tabs;
-    tabs = tabState.openSessionPreview(tabs, session, split ? "secondary" : "primary").tabs;
-    const result = {};
-    const scope = {
-      ...tabState,
-      selectedSession: primary, activeCwd: "/old-project", newSessionCwd: null,
-      activeFileTabId: "file:/old-project/code.ts", isMobile: !split,
-      activeNewSessionDraftKeyRef: { current: null }, activeProjectKeyRef: { current: "/old-project" },
-      chatTabsRef: { current: tabs }, isSplitActiveRef: { current: split }, activeChatPaneRef: { current: "primary" },
-      branchLeafChangeFnRef: { current: null }, suppressCwdBumpRef: { current: false },
-      workspaceKeyOf: (session) => session.cwd,
-      setChatTabs(update) { scope.chatTabsRef.current = update(scope.chatTabsRef.current); },
-      router: { replace(url) { result.url = url; } },
-      syncSessionMetadata(id) { result.metadata = id; },
-      rekeyDraft() { assert.fail("historical session selection must not rekey a draft"); },
-    };
-    for (const setter of ["SearchTarget", "FileTabs", "ActiveFileTabId", "RightPanelOpen", "ActiveTopPanel", "NewSessionCwd", "SelectedSession", "ActiveChatTabId", "SplitChatTabId", "ActiveChatPane", "SessionKey", "BranchTree", "BranchActiveLeafId", "SystemPrompt", "SystemTools", "SystemInfoLoading", "SidebarOpen", "MainView"]) {
-      scope[`set${setter}`] = (value) => { result[setter] = value; };
-    }
-    scope.handleSelectSession = callback("handleSelectSession", scope);
-    scope.handlePinSession = callback("handlePinSession", scope);
-    boundAction(component, prop, scope)(session);
-
-    assert.deepEqual(scope.chatTabsRef.current.map((tab) => tab.id), ["primary", "target"]);
-    assert.equal(scope.chatTabsRef.current[1].preview, false);
-    assert.equal(scope.chatTabsRef.current[1].pane, split ? "secondary" : "primary");
-    assert.equal(result.ActiveChatTabId, split ? undefined : "target", "do not change the other group's selection");
-    assert.equal(result.SplitChatTabId, split ? "target" : undefined);
-    assert.equal(result.ActiveChatPane, split ? "secondary" : "primary");
-    assert.equal(result.SelectedSession, session);
-    assert.equal(result.SearchTarget, null);
-    assert.equal(result.FileTabs, undefined);
-    assert.equal(result.ActiveFileTabId, undefined);
-    assert.equal(result.RightPanelOpen, undefined);
-    assert.equal(result.SidebarOpen, split ? undefined : false);
-    assert.equal(result.metadata, "target");
-    assert.equal(result.url, "?session=target");
-    assert.equal(result.MainView, "chat", "opening a session leaves the Routines view");
-  });
-}
-
-function catalogEffect(deps, scope) {
-  const effect = find(source, (node) => ts.isCallExpression(node) && node.expression.getText(source) === "useEffect"
-    && node.arguments[1]?.getText(source) === deps);
-  assert.ok(effect, `missing catalog effect: ${deps}`);
-  return execute(effect.arguments[0], scope);
-}
-
-test("switching tabs uses the existing catalog for the selected row only", () => {
-  const row = { id: "fork", name: "Fork title", projectKey: "/repo" };
-  let selected = { id: row.id, transient: true };
-  const select = catalogEffect("[selectedSessionId, sessionCatalog]", {
-    ...tabState, sessionCatalog: [row], selectedSessionId: row.id, Map: undefined,
-    setSelectedSession(update) { selected = update(selected); },
-    // No setChatTabs: switching focus must not synchronize background tabs.
-  });
-  select();
-  assert.deepEqual(selected, { ...row, transient: false });
-  const other = { id: "other" };
-  selected = other;
-  select();
-  assert.equal(selected, other, "a pending merge must not change the new selection");
-});
-
-test("a sidebar catalog change hydrates open tabs without moving focus", () => {
-  const created = { id: "created", cwd: "/repo/worktree", transient: true };
-  const fork = { ...created, id: "fork", name: "Source title", projectKey: "/known-root" };
-  const missing = { ...created, id: "not-listed" };
-  let tabs = tabState.openSessionInNewTab([], created).tabs;
-  tabs = tabState.openSessionInNewTab(tabs, fork, "secondary").tabs;
-  tabs = tabState.openSessionInNewTab(tabs, missing).tabs;
-  tabs = tabState.openSessionInNewTab(tabs, { ...created, id: "cwd-only" }).tabs;
-  const missingTab = tabs[2];
-  const sessionCatalog = [
-    { id: created.id, cwd: created.cwd, firstMessage: "First prompt", projectKey: "/repo" },
-    { id: fork.id, cwd: fork.cwd, name: "Fork title", relation: { kind: "side", parentSessionId: created.id } },
-    { id: "cwd-only", cwd: "/new-cwd" },
-  ];
-  const refresh = catalogEffect("[sessionCatalog]", {
-    ...tabState, sessionCatalog,
-    setChatTabs(update) { tabs = update(tabs); },
-  });
-  refresh();
-  assert.deepEqual(tabs.slice(0, 2).map((t) => [t.title, t.session.projectKey, t.session.transient]), [
-    ["First prompt", "/repo", false], ["Fork title", "/known-root", false],
-  ]);
-  assert.deepEqual(tabs.map((t) => t.projectKey), ["/repo", "/known-root", missing.cwd, "/new-cwd"]);
-  assert.equal(tabs[1].pane, "secondary");
-  assert.equal(tabs[1].session.relation, sessionCatalog[1].relation);
-  assert.equal(tabs[2], missingTab);
-  const hydrated = tabs;
-  refresh();
-  assert.equal(tabs, hydrated);
-});
-
-function familySwitchScope(tabs, primary, result) {
-  const scope = {
-    ...tabState,
-    selectedSession: primary, activeCwd: "/repo", newSessionCwd: null,
-    activeFileTabId: null, isMobile: false,
-    activeNewSessionDraftKeyRef: { current: null }, activeProjectKeyRef: { current: "/repo" },
-    chatTabsRef: { current: tabs }, isSplitActiveRef: { current: false }, activeChatPaneRef: { current: "primary" },
-    activeChatTabIdRef: { current: "primary" }, splitChatTabIdRef: { current: null },
-    branchLeafChangeFnRef: { current: null }, suppressCwdBumpRef: { current: false },
-    activeSessionIdRef: { current: primary.id },
-    handleSessionForked(...args) { result.besideArgs = args; },
-    closeTopPanel(restoreFocus) { result.closedTopPanel = restoreFocus; },
-    workspaceKeyOf: (item) => item.projectKey ?? item.cwd,
-    setChatTabs(update) { scope.chatTabsRef.current = update(scope.chatTabsRef.current); },
-    router: { replace(url) { result.url = url; } },
-    syncSessionMetadata(id) { result.metadata = id; },
-    rekeyDraft() { assert.fail("family switch must not rekey a draft"); },
-  };
-  for (const setter of ["SearchTarget", "FileTabs", "ActiveFileTabId", "RightPanelOpen", "ActiveTopPanel", "NewSessionCwd", "SelectedSession", "ActiveChatTabId", "SplitChatTabId", "ActiveChatPane", "SessionKey", "BranchTree", "BranchActiveLeafId", "SystemPrompt", "SystemTools", "SystemInfoLoading", "SidebarOpen", "MainView"]) {
-    scope[`set${setter}`] = (value) => { result[setter] = value; };
-  }
-  scope.handleSelectSession = callback("handleSelectSession", scope);
-  scope.handleSwitchFamilySession = callback("handleSwitchFamilySession", scope);
-  scope.handleSelectFamilySession = callback("handleSelectFamilySession", scope);
-  return scope;
-}
-
-test("AgentSessionPanel.onSelectSession opens a side chat beside the current chat, or focuses its open tab", () => {
-  const side = { id: "side", name: "Side: why", cwd: "/repo", projectKey: "/repo", relation: { kind: "side", parentSessionId: "primary" } };
-  const primary = { id: "primary", name: "Main", cwd: "/repo", projectKey: "/repo" };
-  const result = {};
-  const scope = familySwitchScope(tabState.openSessionInNewTab([], primary).tabs, primary, result);
-  boundAction("AgentSessionPanel", "onSelectSession", scope)(side);
-  assert.deepEqual(result.besideArgs, ["side", "primary", side, "primary", true]);
-  assert.equal(result.closedTopPanel, true, "a pick closes the panel and returns focus to its trigger");
-  assert.deepEqual(scope.chatTabsRef.current.map((tab) => tab.id), ["primary"], "the main chat keeps its tab");
-
-  const open = {};
-  const openScope = familySwitchScope(tabState.openSessionInNewTab(tabState.openSessionInNewTab([], primary).tabs, side).tabs, primary, open);
-  boundAction("AgentSessionPanel", "onSelectSession", openScope)(side);
-  assert.equal(open.besideArgs, undefined);
-  assert.equal(open.ActiveChatTabId, "side");
-});
-
-test("AgentSessionPanel.onSelectSession replaces the current tab in place", () => {
-  const session = { id: "child", name: "Child", cwd: "/repo", projectKey: "/repo" };
-  const primary = { id: "primary", name: "Main", cwd: "/repo", projectKey: "/repo" };
-  const tabs = tabState.openSessionInNewTab([], primary).tabs;
-  const result = {};
-  const scope = familySwitchScope(tabs, primary, result);
-  boundAction("AgentSessionPanel", "onSelectSession", scope)(session);
-
-  assert.deepEqual(scope.chatTabsRef.current.map((tab) => tab.id), ["child"]);
-  assert.equal(scope.chatTabsRef.current[0].title, "Child");
-  assert.equal(result.closedTopPanel, true);
-  assert.equal(scope.chatTabsRef.current[0].preview, undefined);
-  assert.equal(result.ActiveChatTabId, "child");
-  assert.equal(result.SelectedSession, session);
-  assert.equal(result.FileTabs, undefined);
-  assert.equal(result.metadata, "child");
-  assert.equal(result.url, "?session=child");
-});
-
-test("AgentSessionPanel.onSelectSession focuses an already-open tab without pinning it", () => {
-  const session = { id: "child", name: "Child", cwd: "/repo", projectKey: "/repo" };
-  const primary = { id: "primary", name: "Main", cwd: "/repo", projectKey: "/repo" };
-  let tabs = tabState.openSessionInNewTab([], primary).tabs;
-  tabs = tabState.openSessionPreview(tabs, session).tabs;
-  const result = {};
-  const scope = familySwitchScope(tabs, primary, result);
-  boundAction("AgentSessionPanel", "onSelectSession", scope)(session);
-
-  assert.deepEqual(scope.chatTabsRef.current.map((tab) => tab.id), ["primary", "child"]);
-  assert.equal(scope.chatTabsRef.current[1].preview, true);
-  assert.equal(result.ActiveChatTabId, "child");
-  assert.equal(result.SelectedSession, session);
-});
-
-test("does not close the file reader while a session identity is still unresolved", () => {
-  const session = { id: "target", name: "Target", cwd: "/repo/subdir", projectKey: "/repo" };
-  const primary = { id: "primary", cwd: "/repo/subdir", transient: true };
-  const result = {};
-  const tabs = tabState.openSessionInNewTab([], primary).tabs;
-  const scope = {
-    ...tabState,
-    selectedSession: primary,
-    activeCwd: "/repo/subdir",
-    newSessionCwd: null,
-    activeFileTabId: "file:/repo/README.md",
-    isMobile: false,
-    activeNewSessionDraftKeyRef: { current: null },
-    activeProjectKeyRef: { current: null },
-    chatTabsRef: { current: tabs },
-    isSplitActiveRef: { current: false },
-    activeChatPaneRef: { current: "primary" },
-    branchLeafChangeFnRef: { current: null },
-    suppressCwdBumpRef: { current: false },
-    workspaceKeyOf: (item) => item.projectKey ?? item.projectRoot ?? item.cwd,
-    setChatTabs(update) { scope.chatTabsRef.current = update(scope.chatTabsRef.current); },
-    router: { replace(url) { result.url = url; } },
-    syncSessionMetadata() {},
-    rekeyDraft() { assert.fail("historical session selection must not rekey a draft"); },
-  };
-  for (const setter of ["SearchTarget", "FileTabs", "ActiveFileTabId", "RightPanelOpen", "ActiveTopPanel", "NewSessionCwd", "SelectedSession", "ActiveChatTabId", "SplitChatTabId", "ActiveChatPane", "SessionKey", "BranchTree", "BranchActiveLeafId", "SystemPrompt", "SystemTools", "SystemInfoLoading", "SidebarOpen", "MainView"]) {
-    scope[`set${setter}`] = (value) => { result[setter] = value; };
-  }
-  scope.handleSelectSession = callback("handleSelectSession", scope);
-  scope.handlePinSession = callback("handlePinSession", scope);
-  scope.handlePinSession(session);
-
-  assert.equal(result.FileTabs, undefined);
-  assert.equal(result.ActiveFileTabId, undefined);
-  assert.equal(result.RightPanelOpen, undefined);
-  assert.equal(scope.activeProjectKeyRef.current, "/repo");
-});
-
-test("uses the focused session project instead of the sidebar project in split view", () => {
-  const session = { id: "target", name: "Target", cwd: "/repo/secondary", projectKey: "/repo/secondary" };
-  const primary = { id: "primary", cwd: "/repo/secondary", projectKey: "/repo/secondary" };
-  const result = {};
-  const tabs = tabState.openSessionInNewTab([], primary).tabs;
-  const scope = {
-    ...tabState,
-    selectedSession: primary,
-    activeCwd: "/repo/primary",
-    newSessionCwd: null,
-    activeFileTabId: "file:/repo/secondary/README.md",
-    isMobile: false,
-    activeNewSessionDraftKeyRef: { current: null },
-    activeProjectKeyRef: { current: "/repo/primary" },
-    chatTabsRef: { current: tabs },
-    isSplitActiveRef: { current: true },
-    activeChatPaneRef: { current: "secondary" },
-    branchLeafChangeFnRef: { current: null },
-    suppressCwdBumpRef: { current: false },
-    workspaceKeyOf: (item) => item.projectKey ?? item.projectRoot ?? item.cwd,
-    setChatTabs(update) { scope.chatTabsRef.current = update(scope.chatTabsRef.current); },
-    router: { replace(url) { result.url = url; } },
-    syncSessionMetadata() {},
-    rekeyDraft() { assert.fail("historical session selection must not rekey a draft"); },
-  };
-  for (const setter of ["SearchTarget", "FileTabs", "ActiveFileTabId", "RightPanelOpen", "ActiveTopPanel", "NewSessionCwd", "SelectedSession", "ActiveChatTabId", "SplitChatTabId", "ActiveChatPane", "SessionKey", "BranchTree", "BranchActiveLeafId", "SystemPrompt", "SystemTools", "SystemInfoLoading", "SidebarOpen", "MainView"]) {
-    scope[`set${setter}`] = (value) => { result[setter] = value; };
-  }
-  scope.handleSelectSession = callback("handleSelectSession", scope);
-  scope.handlePinSession = callback("handlePinSession", scope);
-  scope.handlePinSession(session);
-
-  assert.equal(result.FileTabs, undefined);
-  assert.equal(result.RightPanelOpen, undefined);
-  assert.equal(scope.activeProjectKeyRef.current, "/repo/secondary");
-});
-}
-
-// === AppShell.sidebar-breakpoint.test.mjs ===
-{
-const sourceText = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
-const source = ts.createSourceFile("AppShell.tsx", sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function find(predicate, node = source) {
-  if (predicate(node)) return node;
-  return ts.forEachChild(node, (child) => find(predicate, child));
-}
-const breakpoint = find((node) => ts.isCallExpression(node) && node.expression.getText(source) === "useEffect"
-  && node.arguments[0]?.getText(source).includes("setSidebarOpen(isMobile ? false : desktopSidebarOpenRef.current)"));
-const toggle = find((node) => ts.isVariableDeclaration(node) && node.name.getText(source) === "handleSidebarToggle");
-const compile = (callback) => new Script(ts.transpileModule(`(${callback.getText(source)})`, {
-  compilerOptions: { target: ts.ScriptTarget.ES2022 },
-}).outputText);
-
-test("mobile drawer actions preserve both open and collapsed desktop sidebar preferences", () => {
-  assert.match(sourceText, /desktopSidebarOpenRef = useRef\(true\)/);
-  for (const initialOpen of [true, false]) {
-    let sidebarOpen = initialOpen;
-    const context = {
-      isMobile: false,
-      desktopSidebarOpenRef: { current: initialOpen },
-      setSidebarOpen(value) { sidebarOpen = typeof value === "function" ? value(sidebarOpen) : value; },
-      setActiveTopPanel() {},
-    };
-    const resize = () => compile(breakpoint.arguments[0]).runInNewContext(context)();
-    const toggleSidebar = () => compile(toggle.initializer.arguments[0]).runInNewContext(context)();
-    context.isMobile = true;
-    resize();
-    assert.equal(sidebarOpen, false);
-    toggleSidebar();
-    assert.equal(sidebarOpen, true);
-    context.setSidebarOpen(false); // select a chat / dismiss mobile drawer
-    assert.equal(context.desktopSidebarOpenRef.current, initialOpen);
-    context.isMobile = false;
-    resize();
-    assert.equal(sidebarOpen, initialOpen);
-    toggleSidebar();
-    assert.equal(context.desktopSidebarOpenRef.current, !initialOpen);
-    context.isMobile = true;
-    resize();
-    context.isMobile = false;
-    resize();
-    assert.equal(sidebarOpen, !initialOpen);
-  }
-});
-}
-
-// === AppShell.stale-cwd.test.mjs ===
-{
-const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
-const { withoutCwdParameter } = await jiti.import("@/lib/initial-navigation.ts");
-const { missingCwdFromBody } = await jiti.import("@/lib/missing-cwd.ts");
-const helper = source.slice(source.indexOf("function forgetRequestedCwd("), source.indexOf("\nexport function AppShell()"));
-const compile = (code) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-
-function setup(search, bindings = {}) {
-  const replaced = [];
-  const context = vm.createContext({
-    window: { location: { pathname: "/pi/", search } },
-    router: { replace: (url, options) => replaced.push({ url, scroll: options.scroll }) },
-    withoutCwdParameter,
-    ...bindings,
-  });
-  vm.runInContext(compile(helper), context);
-  return { context, replaced };
-}
-
-test("forgetRequestedCwd drops only cwd and avoids replacing an unchanged URL", () => {
-  for (const [search, expected] of [
-    ["?cwd=%2Ftmp%2Fgone&sidebar=collapsed&cwd=other&theme=dark", "/pi/?sidebar=collapsed&theme=dark"],
-    ["?cwd=%2Ftmp%2Fgone", "/pi/"],
-    ["?sidebar=collapsed&theme=light%20blue", null],
-    ["", null],
-  ]) {
-    const { context, replaced } = setup(search);
-    vm.runInContext("forgetRequestedCwd(router)", context);
-    assert.deepEqual(replaced, expected ? [{ url: expected, scroll: false }] : []);
-  }
-});
-
-test("validation forgets only a typed missing folder, and ignores aborted requests", async () => {
-  const fetchStart = source.indexOf('fetch("/api/cwd/validate"');
-  const effect = source.slice(source.lastIndexOf("useEffect(", fetchStart), source.indexOf("\n  }, [", fetchStart) + 4);
-  assert.match(effect, /missing = missingCwdFromBody\(data\) !== null;/);
-  assert.match(effect, /if \(missing\) forgetRequestedCwd\(router\);/);
-  const run = compile(`${effect});`);
-  const missing = { status: 400, body: { reason: "cwd-missing", cwd: "/gone", error: "Directory does not exist" } };
-  for (const [response, abort, forgets] of [
-    [missing, false, true],
-    [missing, true, false],
-    [{ status: 400, body: { error: "EACCES", cwd: "/gone" } }, false, false],
-    [{ status: 500, body: { error: "Internal error" } }, false, false],
-    [null, false, false],
-  ]) {
-    const statuses = [];
-    const { context, replaced } = setup("?cwd=/gone&theme=dark", {
-      initialNavigation: { requestedCwd: "/gone" },
-      requestedCwdDismissed: false,
-      missingCwdFromBody,
-      AbortController,
-      setInitialCwdError: () => {},
-      setInitialCwdStatus: (status) => statuses.push(status),
-      useEffect: (callback) => { const cleanup = callback(); if (abort) cleanup(); },
-      fetch: async () => {
-        if (!response) throw new Error("network error");
-        return { ok: false, status: response.status, json: async () => response.body };
-      },
-    });
-    vm.runInContext(run, context);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(statuses, abort ? ["validating"] : ["validating", "error"]);
-    assert.deepEqual(replaced, forgets ? [{ url: "/pi/?theme=dark", scroll: false }] : []);
-  }
-});
-
-test("the recovery button dismisses the request and opens a fresh draft when the sidebar adopts a project", async () => {
-  const { openDraftInTabs } = await jiti.import("@/lib/chat-tab-state.ts");
-  const openRecoveryComposerRef = { current: false };
-  const updates = [];
-  const { context, replaced } = setup("?cwd=/gone&theme=dark", {
-    activeCwd: null,
-    sessionCatalog: [{ id: "s1", cwd: "/project" }],
-    projectPaths: ["/project"],
-    setRecoveryPickerOpen: () => { throw new Error("unexpected picker"); },
-    setRecoveryPickerError: () => {},
-    handleNewSession: () => { throw new Error("unexpected direct new session"); },
-    openRecoveryComposerRef,
-    setRequestedCwdDismissed: (dismissed) => updates.push(dismissed),
-    setInitialCwdError: (error) => updates.push(error),
-    setInitialCwdStatus: (status) => updates.push(status),
-    crypto: { randomUUID: () => "fresh" },
-    cwd: "/project",
-    setNewSessionDraftId: (id) => updates.push(id),
-    setNewSessionCwd: (cwd) => updates.push(cwd),
-    openDraftInTabs,
-    setChatTabs: (update) => updates.push(update([])[0].newSessionDraftKey),
-    setActiveChatTabId: (id) => updates.push(id),
-    translate: (key) => key,
-  });
-  const button = source.slice(source.indexOf('initialCwdStatus === "error" ? ('), source.indexOf('translate("workspace.startNewSession")'));
-  const click = button.match(/onClick=\{(\(\) => \{[\s\S]*?\n\s*\})\}/);
-  assert.ok(click, "recovery button has a click handler");
-  vm.runInContext(`(${click[1]})()`, context);
-  assert.deepEqual(updates, [true, null, "idle"]);
-  assert.deepEqual(replaced, [{ url: "/pi/?theme=dark", scroll: false }]);
-  assert.match(source, /skipInitialProjectSelection=\{!requestedCwdDismissed && initialNavigation\.requestedCwd !== null\}/);
-
-  const recovery = source.match(/if \(openRecoveryComposerRef\.current\) \{[\s\S]*?\n    \}/);
-  assert.ok(recovery, "cwd adoption has a recovery branch");
-  vm.runInContext(`(() => { ${recovery[0]} })()`, context);
-  assert.deepEqual(updates.slice(3), ["fresh", "/project", "new:fresh:/project", "draft:new:fresh:/project"]);
-  assert.equal(openRecoveryComposerRef.current, false);
-
-  // Fresh install with no sessions or projects: opens the directory picker instead of a blank screen.
-  let pickerOpened = false;
-  const fresh = setup("?cwd=/gone", {
-    activeCwd: null,
-    sessionCatalog: [],
-    projectPaths: [],
-    setRecoveryPickerOpen: (open) => { pickerOpened = open; },
-    setRecoveryPickerError: () => {},
-    setActiveCwd: () => {},
-    handleNewSession: () => {},
-    openRecoveryComposerRef: { current: false },
-    setRequestedCwdDismissed: () => { throw new Error("must not blank screen before picking"); },
-    setInitialCwdError: () => {},
-    setInitialCwdStatus: () => {},
-  });
-  vm.runInContext(`(${click[1]})()`, fresh.context);
-  assert.equal(pickerOpened, true);
-  assert.deepEqual(fresh.replaced, [{ url: "/pi/", scroll: false }]);
-
-  // Added folders with zero sessions: opens directly in the first folder without arming openRecoveryComposerRef.
-  const direct = [];
-  const addedRef = { current: false };
-  const addedOnly = setup("?cwd=/gone", {
-    activeCwd: null,
-    sessionCatalog: [],
-    projectPaths: ["/added-folder"],
-    setRecoveryPickerOpen: () => { throw new Error("unexpected picker"); },
-    setRecoveryPickerError: () => {},
-    setActiveCwd: (cwd) => direct.push(["active", cwd]),
-    handleNewSession: (_id, cwd) => direct.push(["new", cwd]),
-    openRecoveryComposerRef: addedRef,
-    setRequestedCwdDismissed: (v) => direct.push(["dismissed", v]),
-    setInitialCwdError: () => {},
-    setInitialCwdStatus: (s) => direct.push(["status", s]),
-  });
-  vm.runInContext(`(${click[1]})()`, addedOnly.context);
-  assert.equal(addedRef.current, false);
-  assert.deepEqual(direct, [["dismissed", true], ["status", "idle"], ["active", "/added-folder"], ["new", "/added-folder"]]);
-});
-}
-
-// === AppShell.terminal.test.mjs ===
-{
 test("restored workspace tabs retain terminal identity and never request a new shell", () => {
   const first = newTerminalTab("/repo/worktree-a");
   const second = newTerminalTab("/repo/worktree-b");
@@ -898,36 +292,210 @@ test("storage corruption cannot create invalid or duplicate terminal tabs", () =
   }));
   assert.deepEqual(saved, { tabs: [{ ...tab, restored: true }], activeId: null, open: false });
 });
+
+test("chat file changes and focus share one coalesced explorer refresh", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const h = renderShell(t);
+  h.select(session("a"));
+  h.sidebar().onShowFiles("/repo"); h.flush();
+  const refresh = () => h.find((node) => node.type.name === "FilesView").refreshKey;
+  h.chat().onFilesChanged(); h.chat().onFilesChanged(); h.window.dispatchEvent(new Event("focus"));
+  assert.equal(refresh(), 0);
+  t.mock.timers.tick(1000); h.flush(); assert.equal(refresh(), 1);
+  h.chat().onFilesChanged(); t.mock.timers.tick(1000); h.flush(); assert.equal(refresh(), 2);
+});
+
+test("mobile drawer dismissals don't change the remembered desktop sidebar", (t) => {
+  const h = renderShell(t);
+  const open = () => h.find((node) => node.props.id === "session-sidebar").className.includes("sidebar-open");
+  const toggle = () => {
+    const button = h.sidebar().sidebarToggle?.props ?? h.find((node) => node.type === "button" && node.props["aria-controls"] === "session-sidebar");
+    button.onClick(); h.flush();
+  };
+  assert.equal(open(), true);
+  for (const desktopOpen of [true, false]) {
+    assert.equal(open(), desktopOpen);
+    h.layout(true); assert.equal(open(), false);
+    toggle(); assert.equal(open(), true);
+    h.find((node) => node.props.className?.startsWith?.("sidebar-overlay-backdrop")).onClick(); h.flush();
+    h.layout(false); assert.equal(open(), desktopOpen);
+    toggle(); assert.equal(open(), !desktopOpen);
+  }
+});
+
+test("shell waits for successful catalog load before restoring and saving", (t) => {
+  const raw = workspace(["a"], "a"), a = session("a");
+  const h = renderShell(t, { raw });
+  assert.equal(h.sidebar().selectedSessionId, null);
+  assert.equal(h.writes.includes(workspaceKey), false);
+  assert.equal(h.storage.get(workspaceKey), raw);
+  h.catalog([a]);
+  assert.equal(h.sidebar().selectedSessionId, "a");
+  assert.equal(h.tabs().activeTabId, "a");
+  assert.equal(h.urls.at(-1), "?session=a");
+  assert.ok(h.writes.includes(workspaceKey));
+});
+
+for (const outcome of ["navigated", "stayed", "refused"]) {
+  test(`sidebar fork shares the header guard and handles ${outcome} without replacing the source`, async (t) => {
+    const response = Promise.withResolvers();
+    const h = renderShell(t, { respond: (url) => url.endsWith("/fork") ? response.promise : Response.json({}) });
+    const source = session("source"), other = session("other"), copy = session("copy", "/repo", { name: "Named copy" });
+    h.catalog([source, other]);
+    h.sidebar().onOpenSessionInNewTab(outcome === "stayed" ? other : source); h.flush();
+    const pending = h.sidebar().onForkSession(source); h.flush();
+    await h.sidebar().onForkSession(source);
+    h.find((node) => node.type.name === "SessionMenu").onForkSession();
+    assert.deepEqual(h.requests.filter(([url, opts]) => url.endsWith("/fork") || opts?.body?.includes("fork_branch")).map(([url]) => url), ["/api/sessions/source/fork"]);
+    if (outcome === "navigated") { h.sidebar().onOpenSessionInNewTab(other); h.flush(); }
+    const previousUrl = h.urls.at(-1), refreshKey = h.sidebar().refreshKey;
+    response.resolve(outcome === "refused" ? Response.json({ error: "Nothing to fork" }, { status: 409 }) : Response.json({ sessionId: copy.id, session: copy }));
+    await pending; h.flush();
+    assert.equal(h.sidebar().forking, false);
+    assert.equal(h.sidebar().selectedSessionId, outcome === "stayed" ? copy.id : outcome === "refused" ? source.id : other.id);
+    assert.equal(h.urls.at(-1), outcome === "stayed" ? "?session=copy" : previousUrl);
+    assert.equal(h.sidebar().refreshKey, refreshKey + Number(outcome !== "refused"));
+    assert.equal(h.tabs().tabs.some((tab) => tab.id === copy.id && tab.title === copy.name), outcome !== "refused");
+    assert.equal(h.tabs().tabs.some((tab) => tab.id === (outcome === "stayed" ? other.id : source.id)), true);
+    assert.equal(h.alerts.length, outcome === "refused" ? 1 : 0);
+    if (outcome === "refused") assert.equal(h.alerts[0].children[0].children[0].textContent, "Nothing to fork");
+  });
 }
 
-// === AppShell.workspace.test.mjs ===
-{
-const helpers = await jiti.import("@/lib/chat-workspace-state.ts");
-const text = readFileSync(new URL("./AppShell.tsx", import.meta.url), "utf8");
-const start = text.indexOf("  useEffect(() => {\n    if (chatWorkspaceRestored ||");
-const code = text.slice(start, text.indexOf("  const handleFocusPane =", start));
-const script = new Script(ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText);
-
-test("shell waits for successful catalog load before restoring and before saving", () => {
-  const selected = { id: "a", cwd: "/repo", name: "A" };
-  let raw = JSON.stringify({ version: 1, tabs: [{ kind: "session", id: "a" }], activeId: "a" });
-  const results = {};
-  const scope = { ...helpers, Set, catalogLoaded: false, draftTabsRestored: true, chatWorkspaceRestored: false,
-    initialNavigation: { sessionId: null, requestedCwd: null, routines: null }, sessionCatalog: [selected],
-    window: { sessionStorage: { getItem: () => raw, setItem: (_key, value) => { raw = value; } } },
-    chatTabs: [], chatTabsRef: { current: [] }, activeChatTabId: null, splitChatTabId: null, activeChatPane: "primary", chatSplitRatio: 0.5,
-    suppressCwdBumpRef: { current: false }, activeNewSessionDraftKeyRef: { current: null },
-    useEffect: (fn) => fn(), router: { replace: (url) => { results.url = url; } },
-  };
-  for (const name of ["ChatTabs", "ActiveChatTabId", "SplitChatTabId", "ActiveChatPane", "ChatSplitRatio", "SelectedSession", "NewSessionCwd", "ChatWorkspaceRestored"]) scope[`set${name}`] = (value) => { results[name] = value; };
-  script.runInNewContext(scope);
-  assert.equal(results.ChatTabs, undefined);
-  assert.equal(JSON.parse(raw).tabs.length, 1, "the initial empty UI must not overwrite storage");
-  scope.catalogLoaded = true;
-  script.runInNewContext(scope);
-  assert.equal(results.SelectedSession, selected);
-  assert.equal(results.ActiveChatTabId, "a");
-  assert.equal(results.url, "?session=a");
-  assert.equal(results.ChatWorkspaceRestored, true);
+test("catalog hydration updates only matching sessions and retains untouched tab objects", () => {
+  const a = session("created", "/repo/wt", { name: undefined, transient: true, projectKey: undefined });
+  const fork = session("fork", "/repo/wt", { name: "Source title", projectKey: "/known-root", transient: true });
+  const missing = { ...a, id: "missing" }, cwdOnly = { ...a, id: "cwd-only" };
+  const rows = [{ id: a.id, cwd: a.cwd, firstMessage: "First prompt", projectKey: "/repo" },
+    { id: fork.id, cwd: fork.cwd, name: "Fork title", relation: { kind: "side", parentSessionId: a.id } }, { id: cwdOnly.id, cwd: "/new-cwd" }];
+  const catalog = new Map(rows.map((row) => [row.id, row]));
+  const tabs = [a, fork, missing, cwdOnly].reduce((tabs, row) => openSessionInNewTab(tabs, row, row === fork ? "secondary" : "primary").tabs, []);
+  const next = shell.hydrateChatTabs(tabs, catalog);
+  assert.deepEqual(next.slice(0, 2).map((tab) => [tab.title, tab.session.projectKey, tab.session.transient]), [["First prompt", "/repo", false], ["Fork title", "/known-root", false]]);
+  assert.deepEqual(next.map((tab) => tab.projectKey), ["/repo", "/known-root", missing.cwd, "/new-cwd"]);
+  assert.equal(next[1].pane, "secondary");
+  assert.equal(next[1].session.relation, rows[1].relation);
+  assert.equal(next[2], tabs[2]);
+  assert.equal(shell.hydrateChatTabs(next, catalog), next);
+  assert.deepEqual(shell.hydrateSelectedSession({ id: fork.id, transient: true }, rows[1]), { ...rows[1], transient: false });
+  assert.equal(shell.hydrateSelectedSession(missing, rows[1]), missing);
 });
+
+for (const [response, abort, forgets] of [
+  [{ reason: "cwd-missing", cwd: "/gone", error: "Directory does not exist" }, false, true],
+  [{ reason: "cwd-missing", cwd: "/gone" }, true, false], [{ error: "EACCES", cwd: "/gone" }, false, false],
+  [{ error: "Internal error" }, false, false], [null, false, false],
+]) {
+  test(`requested cwd validation forgets only a live typed missing-folder failure (${response?.error ?? (abort ? "aborted" : "offline")})`, async (t) => {
+    t.mock.method(globalThis, "fetch", async () => {
+      if (!response) throw new Error("offline");
+      return Response.json(response, { status: response.error === "Internal error" ? 500 : 400 });
+    });
+    const controller = new AbortController(), urls = [], statuses = ["validating"];
+    const pending = shell.validateRequestedCwd("/gone", controller.signal, () => assert.fail("invalid cwd became ready"), (_error, missing) => {
+      statuses.push("error");
+      if (missing) shell.forgetRequestedCwd({ replace: (url, options) => urls.push([url, options.scroll]) }, { pathname: "/pi/", search: "?cwd=/gone&theme=dark" });
+    });
+    if (abort) controller.abort();
+    await pending;
+    assert.deepEqual(statuses, abort ? ["validating"] : ["validating", "error"]);
+    assert.deepEqual(urls, forgets ? [["/pi/?theme=dark", false]] : []);
+  });
+}
+
+test("forgetting a requested cwd retains every other parameter and skips unchanged URLs", () => {
+  for (const [search, expected] of [["?cwd=%2Ftmp%2Fgone&sidebar=collapsed&cwd=other&theme=dark", "/pi/?sidebar=collapsed&theme=dark"],
+    ["?cwd=%2Ftmp%2Fgone", "/pi/"], ["?theme=light%20blue", null], ["", null]]) {
+    const urls = [];
+    shell.forgetRequestedCwd({ replace: (url, opts) => urls.push([url, opts.scroll]) }, { search, pathname: "/pi/" });
+    assert.deepEqual(urls, expected ? [[expected, false]] : []);
+  }
+});
+
+for (const kind of ["adopt", "pick", "direct"]) {
+  test(`missing directory recovery can ${kind} a project`, async (t) => {
+    const h = renderShell(t, { search: "?cwd=/gone&theme=dark", respond: (url) => url === "/api/cwd/validate" ? Response.json({ reason: "cwd-missing", cwd: "/gone", error: "Gone" }, { status: 400 }) : Response.json({ trusted: true }) });
+    await turn(); h.flush();
+    assert.equal(h.sidebar().skipInitialProjectSelection, true);
+    h.catalog(kind === "adopt" ? [session("saved")] : []);
+    if (kind === "direct") { h.sidebar().onProjectPathsChange(["/added-folder"]); h.flush(); }
+    h.find((node) => node.props.children === "workspace.startNewSession").onClick(); h.flush();
+    assert.ok(h.urls.includes("/pi/?theme=dark"));
+    if (kind === "pick") {
+      assert.ok(h.find((node) => node.type.name === "DirectoryPicker"));
+      assert.equal(h.sidebar().skipInitialProjectSelection, true);
+    } else {
+      assert.equal(h.sidebar().skipInitialProjectSelection, false);
+      if (kind === "adopt") { h.sidebar().onCwdChange("/repo"); h.flush(); }
+      assert.match(h.tabs().activeTabId, /^draft:new:/);
+      assert.equal(h.tabs().tabs[0].newSessionCwd, kind === "direct" ? "/added-folder" : "/repo");
+    }
+  });
+}
+
+function openAgents(h) {
+  const rect = () => ({ top: 0, bottom: 40, left: 0, width: 1100, right: 1100 });
+  // The panel lays out against its mounted header and the trigger.
+  h.find((node) => node.type === "div" && node.props.style?.background === "var(--bg)" && node.props.style?.flexShrink === 0 && node.props.ref).ref.current = { getBoundingClientRect: rect };
+  h.find((node) => node.type.name === "AgentsTopBarButton").onToggle({ getBoundingClientRect: rect });
+  h.flush();
+  return h.find((node) => node.type.name === "AgentSessionPanel");
+}
+
+for (const mobile of [false, true]) for (const agents of [false, true]) {
+  test(`${agents ? "Agents" : "sidebar"} opens and pins the preview in its own pane (${mobile ? "phone" : "split"})`, (t) => {
+    const primary = session("primary", mobile ? "/new" : "/old", mobile ? { transient: true, projectKey: undefined } : {}), secondary = session("secondary", "/new");
+    const target = session("target", "/new", { relation: { kind: "subagent", parentSessionId: primary.id } });
+    const h = renderShell(t, { mobile, raw: mobile ? null : workspace([primary.id, secondary.id], primary.id, secondary.id) });
+    h.catalog([primary, secondary, target]);
+    if (mobile) { h.sidebar().onOpenSessionInNewTab(primary); h.flush(); }
+    else { h.tabs("secondary").onSelectTab(secondary.id); h.flush(); }
+    h.sidebar().onSelectSession(target, false, "entry", 1); h.flush();
+    assert.equal(h.chat(target.id).searchTarget.entryId, "entry");
+    const pane = mobile ? "primary" : "secondary";
+    assert.equal(h.tabs(pane).tabs.find((tab) => tab.id === target.id).preview, true);
+    const file = `${target.cwd}/README.md`;
+    h.chat(target.id).onOpenDiff(file, target.cwd); h.flush();
+    h.afterFrame(); h.afterFrame();
+    const fileTabs = () => h.find((node) => node.type.name === "TabBar");
+    assert.equal(fileTabs().activeTabId, `file:${file}`);
+    const panel = () => h.find((node) => node.props.id === "file-panel");
+    const panelBefore = panel().className;
+    // Select another pane first; the open targets the preview's pane, not the last focused pane.
+    h.tabs().onSelectTab(primary.id); h.flush();
+    if (!agents) { h.sidebar().onToggleRoutines(); h.flush(); assert.equal(h.sidebar().routinesOpen, true); }
+    const onOpen = agents ? openAgents(h).onOpenInNewTab : h.sidebar().onOpenSessionInNewTab;
+    onOpen(target); h.flush();
+    assert.equal(h.sidebar().routinesOpen, false);
+    assert.equal(h.sidebar().selectedSessionId, target.id);
+    assert.equal(h.tabs(pane).activeTabId, target.id);
+    assert.equal(h.tabs(pane).tabs.find((tab) => tab.id === target.id).preview, false);
+    if (!mobile) assert.equal(h.tabs().activeTabId, primary.id);
+    assert.equal(h.chat(target.id).searchTarget, null);
+    assert.equal(panel().className, panelBefore);
+    assert.equal(fileTabs().activeTabId, `file:${file}`);
+    assert.equal(h.urls.at(-1), "?session=target");
+  });
+}
+
+for (const mode of ["replace", "preview", "side", "open side"]) {
+  test(`Agents selection closes its panel and handles ${mode}`, (t) => {
+    const primary = session("main"), target = session("child", primary.cwd, { relation: { kind: mode.includes("side") ? "side" : "subagent", parentSessionId: primary.id } });
+    const h = renderShell(t);
+    h.catalog([primary, target]);
+    h.sidebar().onOpenSessionInNewTab(primary); h.flush();
+    if (mode === "preview") { h.select(target); h.tabs().onSelectTab(primary.id); h.flush(); }
+    if (mode === "open side") { h.sidebar().onOpenSessionInNewTab(target); h.tabs().onSelectTab(primary.id); h.flush(); }
+    openAgents(h).onSelectSession(target); h.flush();
+    assert.equal(h.find((node) => node.type.name === "AgentSessionPanel"), undefined);
+    assert.equal(h.sidebar().selectedSessionId, target.id);
+    assert.equal(h.urls.at(-1), "?session=child");
+    if (mode === "side") {
+      assert.deepEqual(h.tabs().tabs.map((tab) => tab.id), [primary.id]);
+      assert.equal(h.tabs("secondary").activeTabId, target.id);
+    } else {
+      assert.deepEqual(h.tabs().tabs.map((tab) => tab.id), mode === "replace" ? [target.id] : [primary.id, target.id]);
+      assert.equal(h.tabs().tabs.at(-1).preview, mode === "preview" ? true : undefined);
+    }
+  });
 }
