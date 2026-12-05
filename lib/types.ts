@@ -173,92 +173,40 @@ export interface RoutineApprovalCard {
   schedulerOn: boolean;
 }
 
-export type ExtensionUiRequest =
+type ExtensionUiRequestBase = {
+  type: "extension_ui_request";
+  id: string;
+};
+
+type ExtensionUiDialogFields = {
+  title: string;
+  timeout?: number;
+  expiresAt?: number;
+};
+
+type ExtensionUiDialog = ExtensionUiDialogFields & (
+  | { method: "select"; options: string[] }
   | {
-      type: "extension_ui_request";
-      id: string;
-      method: "select";
-      title: string;
-      options: string[];
-      timeout?: number;
-      expiresAt?: number;
-    }
-  | {
-      type: "extension_ui_request";
-      id: string;
       method: "confirm";
-      title: string;
       message: string;
       /** Pi Web's own confirmations render as a dedicated card instead of the generic dialog. */
       card?: RoutineApprovalCard;
-      timeout?: number;
-      expiresAt?: number;
     }
-  | {
-      type: "extension_ui_request";
-      id: string;
-      method: "input";
-      title: string;
-      placeholder?: string;
-      timeout?: number;
-      expiresAt?: number;
-    }
-  | {
-      type: "extension_ui_request";
-      id: string;
-      method: "editor";
-      title: string;
-      prefill?: string;
-      timeout?: number;
-      expiresAt?: number;
-    }
-  | {
-      type: "extension_ui_request";
-      id: string;
-      method: "notify";
-      message: string;
-      notifyType?: "info" | "warning" | "error";
-      messageKey?: "chat.extensionIssuesOmitted";
-    }
-  | {
-      type: "extension_ui_request";
-      id: string;
-      method: "setStatus";
-      statusKey: string;
-      statusText?: string;
-    }
-  | {
-      type: "extension_ui_request";
-      id: string;
-      method: "setWidget";
-      widgetKey: string;
-      widgetLines?: string[];
-      widgetPlacement?: "aboveEditor" | "belowEditor";
-    }
-  | {
-      type: "extension_ui_request";
-      id: string;
-      method: "setTitle";
-      title: string;
-    }
-  | {
-      type: "extension_ui_request";
-      id: string;
-      method: "set_editor_text";
-      text: string;
-    }
-  | {
-      type: "extension_ui_request";
-      id: string;
-      method: "custom";
-      lines: string[];
-      closed?: boolean;
-    };
+  | { method: "input"; placeholder?: string }
+  | { method: "editor"; prefill?: string }
+);
 
-export type BlockingExtensionUiRequest = Extract<
-  ExtensionUiRequest,
-  { method: "select" | "confirm" | "input" | "editor" | "custom" }
->;
+export type ExtensionUiRequest = ExtensionUiRequestBase & (
+  | ExtensionUiDialog
+  | { method: "notify"; message: string; notifyType?: "info" | "warning" | "error"; messageKey?: "chat.extensionIssuesOmitted" }
+  | { method: "setStatus"; statusKey: string; statusText?: string }
+  | { method: "setWidget"; widgetKey: string; widgetLines?: string[]; widgetPlacement?: "aboveEditor" | "belowEditor" }
+  | { method: "setTitle"; title: string }
+  | { method: "set_editor_text"; text: string }
+  | { method: "custom"; lines: string[]; closed?: boolean }
+);
+
+export type BlockingExtensionUiRequest = Extract<ExtensionUiRequest, { method: ExtensionUiDialog["method"] | "custom" }>;
 
 export type ExtensionUiResponse =
   | { type: "extension_ui_response"; id: string; value: string }

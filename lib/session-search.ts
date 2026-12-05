@@ -184,8 +184,8 @@ interface CandidateMeta {
   side: boolean;
   dedupeFork: boolean;
   displayTitle: string;
-  /** Empty when a fork merely carries its live parent's default forked title. */
-  searchableTitle: string;
+  /** Zero when a fork merely carries its live parent's default forked title. */
+  titleHitCount: number;
   basePending: RegExp[];
   contentMatchers: RegExp[];
   fullTitleMatch: boolean;
@@ -209,6 +209,7 @@ export async function searchSessionContents(
   const deadline = Date.now() + TIME_BUDGET_MS;
   const timeout = AbortSignal.timeout(TIME_BUDGET_MS);
   const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout;
+  const isExpired = () => signal.aborted || Date.now() >= deadline;
   const candidates = sessions
     .filter((session) => (
       !session.transient
@@ -256,9 +257,8 @@ export async function searchSessionContents(
     const matchedInTitle = displayTitle ? matchers.filter((m) => m.test(displayTitle)) : [];
     const ownTitleHit = matchedInTitle.length > 0
       && (!inheritedForkTitle || matchedInTitle.some((m) => !m.test(parentTitle)));
-    const searchableTitle = ownTitleHit ? displayTitle : "";
-    const titleHitCount = searchableTitle ? matchedInTitle.length : 0;
-    const basePending = matchers.filter((m) => !(searchableTitle && m.test(searchableTitle)) && !(projectText && m.test(projectText)));
+    const titleHitCount = ownTitleHit ? matchedInTitle.length : 0;
+    const basePending = matchers.filter((m) => !(ownTitleHit && matchedInTitle.includes(m)) && !(projectText && m.test(projectText)));
     const nonProject = matchers.filter((m) => !(projectText && m.test(projectText)));
     const contentMatchers = nonProject.length > 0 ? nonProject : matchers;
     const fullTitleMatch = titleHitCount > 0 && basePending.length === 0;
@@ -269,7 +269,7 @@ export async function searchSessionContents(
       side,
       dedupeFork,
       displayTitle,
-      searchableTitle,
+      titleHitCount,
       basePending,
       contentMatchers,
       fullTitleMatch,
@@ -300,9 +300,9 @@ export async function searchSessionContents(
 
   for (let index = 0; index < scoped.length; index++) {
     const meta = metas[index];
-    const { session, side, dedupeFork, displayTitle, searchableTitle, basePending, contentMatchers, fullTitleMatch } = meta;
+    const { session, side, dedupeFork, displayTitle, titleHitCount, basePending, contentMatchers, fullTitleMatch } = meta;
 
-    if (signal.aborted || Date.now() >= deadline) {
+    if (isExpired()) {
       response.truncated = true;
       break;
     }
@@ -332,7 +332,7 @@ export async function searchSessionContents(
     let abortedOrTimedOut = false;
 
     if (cached) {
-      if (signal.aborted || Date.now() >= deadline) {
+      if (isExpired()) {
         response.truncated = true;
         break;
       }
@@ -362,7 +362,7 @@ export async function searchSessionContents(
 
       try {
         for await (const line of lines) {
-          if (signal.aborted || Date.now() >= deadline) {
+          if (isExpired()) {
             canCache = false;
             abortedOrTimedOut = true;
             response.truncated = true;
@@ -451,14 +451,13 @@ export async function searchSessionContents(
       }
     }
 
-    const titleHitCount = searchableTitle ? matchers.filter((m) => m.test(searchableTitle)).length : 0;
     let activePending = basePending;
     let activeOwnHit = titleHitCount > 0;
     let bestActive: { message: SearchMessage; text: string; coversAllContent: boolean; contentHits: number } | undefined;
     let bestSelfContained: { message: SearchMessage; text: string } | undefined;
 
     for (const message of messages) {
-      if (signal.aborted || Date.now() >= deadline) {
+      if (isExpired()) {
         abortedOrTimedOut = true;
         response.truncated = true;
         break;
@@ -494,7 +493,7 @@ export async function searchSessionContents(
     }
 
     // A later boundary in the unread rest could still discard a side chat's match.
-    if (side && (bestActive || bestSelfContained) && (capped || abortedOrTimedOut || signal.aborted || Date.now() >= deadline)) {
+    if (side && (bestActive || bestSelfContained) && (capped || abortedOrTimedOut || isExpired())) {
       bestActive = undefined;
       bestSelfContained = undefined;
       response.truncated = true;
@@ -520,7 +519,7 @@ export async function searchSessionContents(
       }
     }
 
-    if (!found && side && ownText && fullTitleMatch && !abortedOrTimedOut && !signal.aborted && Date.now() < deadline) {
+    if (!found && side && ownText && fullTitleMatch && !abortedOrTimedOut && !isExpired()) {
       const hit = buildTitleHit(session, displayTitle, matchers);
       if (hit) hitsByIndex.set(index, { tier: 3, index, result: hit });
     }

@@ -449,28 +449,29 @@ function readSubagentMeta(value: unknown): ScanState["subagentMeta"] {
 }
 
 function readSubagentRelation(value: unknown): ScannedSubagentRelation | undefined {
-	if (!isRecord(value) || typeof value.parentSessionId !== "string" || typeof value.profile !== "string"
-		|| typeof value.description !== "string" || typeof value.status !== "string"
-		|| !SUBAGENT_STATUSES.has(value.status as SubagentSessionStatus)) return undefined;
-	const model = value.model !== undefined ? readModelRef(value.model) : undefined;
-	if (value.model !== undefined && !model) return undefined;
-	if (value.thinkingLevel !== undefined && typeof value.thinkingLevel !== "string") return undefined;
-	return {
-		parentSessionId: value.parentSessionId,
-		profile: value.profile,
-		description: value.description,
-		status: value.status as SubagentSessionStatus,
-		...(model ? { model } : {}),
-		...(typeof value.thinkingLevel === "string" ? { thinkingLevel: value.thinkingLevel } : {}),
-	};
+	if (!isRecord(value)) return undefined;
+	const meta = readSubagentMeta(value);
+	const { status, model: rawModel, thinkingLevel } = value;
+	const model = readModelRef(rawModel);
+	if (!meta || !isSubagentStatus(status) || (rawModel !== undefined && !model) || !isOptionalString(thinkingLevel)) return undefined;
+	return { ...meta, status, ...(model ? { model } : {}), ...(thinkingLevel === undefined ? {} : { thinkingLevel }) };
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+	return value === undefined || typeof value === "string";
+}
+
+function isSubagentStatus(value: unknown): value is SubagentSessionStatus {
+	return typeof value === "string" && SUBAGENT_STATUSES.has(value as SubagentSessionStatus);
 }
 
 function readResumePoint(value: unknown, size: number): ResumePoint | undefined {
 	if (!isRecord(value) || !isRecord(value.state)) return undefined;
 	const { offset, head, tail, state } = value;
 	const { header, name, messageCount, firstMessage, hasFirstMessage, lastActivityTime, lastError, subagentMeta, subagentStatus, lastModel, lastThinkingLevel, routineId, routineMode, routinePending, routineStarted, userReplied } = state;
-	const parsedMeta = subagentMeta !== undefined ? readSubagentMeta(subagentMeta) : undefined;
-	const parsedModel = lastModel !== undefined ? readModelRef(lastModel) : undefined;
+	const parsedMeta = readSubagentMeta(subagentMeta);
+	const parsedModel = readModelRef(lastModel);
+	const parsedError = readLastError(lastError);
 	if (
 		typeof offset !== "number" || !Number.isSafeInteger(offset) || offset <= 0 || offset > size ||
 		typeof head !== "string" || !/^[a-f0-9]{64}$/.test(head) ||
@@ -482,9 +483,9 @@ function readResumePoint(value: unknown, size: number): ResumePoint | undefined 
 		typeof messageCount !== "number" || !Number.isSafeInteger(messageCount) || messageCount < 0 ||
 		typeof firstMessage !== "string" || firstMessage.length > SESSION_FIRST_MESSAGE_PREVIEW_MAX_LENGTH || typeof hasFirstMessage !== "boolean" ||
 		(lastActivityTime !== undefined && (typeof lastActivityTime !== "number" || !Number.isFinite(lastActivityTime))) ||
-		(lastError !== undefined && !readLastError(lastError)) ||
+		(lastError !== undefined && !parsedError) ||
 		(subagentMeta !== undefined && !parsedMeta) ||
-		(subagentStatus !== undefined && (typeof subagentStatus !== "string" || !SUBAGENT_STATUSES.has(subagentStatus as SubagentSessionStatus))) ||
+		(subagentStatus !== undefined && !isSubagentStatus(subagentStatus)) ||
 		(lastModel !== undefined && !parsedModel) ||
 		(lastThinkingLevel !== undefined && typeof lastThinkingLevel !== "string") ||
 		(routineId !== undefined && typeof routineId !== "string") ||
@@ -492,13 +493,14 @@ function readResumePoint(value: unknown, size: number): ResumePoint | undefined 
 		[routinePending, routineStarted, userReplied].some((flag) => flag !== undefined && typeof flag !== "boolean")
 	) return undefined;
 	const flag = (value: unknown) => value as boolean | undefined; // checked just above
-	return { offset, head, tail, state: { header, name, messageCount, firstMessage, hasFirstMessage, lastActivityTime, ...(lastError !== undefined ? { lastError: readLastError(lastError) } : {}), ...(parsedMeta ? { subagentMeta: parsedMeta } : {}), ...(typeof subagentStatus === "string" ? { subagentStatus: subagentStatus as SubagentSessionStatus } : {}), ...(parsedModel ? { lastModel: parsedModel } : {}), ...(typeof lastThinkingLevel === "string" ? { lastThinkingLevel } : {}), routineId, routineMode, routinePending: flag(routinePending), routineStarted: flag(routineStarted), userReplied: flag(userReplied) } };
+	return { offset, head, tail, state: { header, name, messageCount, firstMessage, hasFirstMessage, lastActivityTime, ...(parsedError ? { lastError: parsedError } : {}), ...(parsedMeta ? { subagentMeta: parsedMeta } : {}), ...(subagentStatus === undefined ? {} : { subagentStatus }), ...(parsedModel ? { lastModel: parsedModel } : {}), ...(typeof lastThinkingLevel === "string" ? { lastThinkingLevel } : {}), routineId, routineMode, routinePending: flag(routinePending), routineStarted: flag(routineStarted), userReplied: flag(userReplied) } };
 }
 
 function readLastError(value: unknown): (SessionLastError & { entryId?: string }) | undefined {
-	return isRecord(value) && typeof value.at === "number" && Number.isFinite(value.at) && typeof value.message === "string"
-		&& (value.entryId === undefined || typeof value.entryId === "string")
-		? { at: value.at, message: truncateStatusReason(value.message), ...(typeof value.entryId === "string" ? { entryId: value.entryId } : {}) } : undefined;
+	if (!isRecord(value)) return undefined;
+	const { at, message, entryId } = value;
+	if (typeof at !== "number" || !Number.isFinite(at) || typeof message !== "string" || !isOptionalString(entryId)) return undefined;
+	return { at, message: truncateStatusReason(message), ...(entryId === undefined ? {} : { entryId }) };
 }
 
 function loadPersistedIndex(path: string): void {
@@ -514,6 +516,8 @@ function loadPersistedIndex(path: string): void {
 		for (const [pathKey, entry] of Object.entries(parsed.entries)) {
 			if (!isRecord(entry) || !isRecord(entry.fp) || !isRecord(entry.info)) continue;
 			const { fp, info } = entry;
+			const lastError = readLastError(info.lastError);
+			const subagentRelation = readSubagentRelation(info.subagentRelation);
 			if (
 				typeof fp.size !== "number" || !Number.isSafeInteger(fp.size) || fp.size < 0 ||
 				typeof fp.mtimeMs !== "number" || !Number.isFinite(fp.mtimeMs) ||
@@ -528,8 +532,8 @@ function loadPersistedIndex(path: string): void {
 				(info.sideParentSessionId !== undefined && typeof info.sideParentSessionId !== "string") ||
 				(info.routineId !== undefined && typeof info.routineId !== "string") ||
 				(info.routineRunOnly !== undefined && typeof info.routineRunOnly !== "boolean") ||
-				(info.lastError !== undefined && !readLastError(info.lastError)) ||
-				(info.subagentRelation !== undefined && !readSubagentRelation(info.subagentRelation)) ||
+				(info.lastError !== undefined && !lastError) ||
+				(info.subagentRelation !== undefined && !subagentRelation) ||
 				typeof info.messageCount !== "number" || !Number.isSafeInteger(info.messageCount) || info.messageCount < 0 ||
 				typeof info.created !== "string" || typeof info.modified !== "string"
 			) continue;
@@ -538,7 +542,6 @@ function loadPersistedIndex(path: string): void {
 			if (!Number.isFinite(created.getTime()) || !Number.isFinite(modified.getTime())) continue;
 			const resume = readResumePoint(entry.resume, fp.size);
 			if (entry.resume !== undefined && !resume) continue;
-			const subagentRelation = info.subagentRelation !== undefined ? readSubagentRelation(info.subagentRelation) : undefined;
 			const loadedInfo: ScannedSessionInfo = {
 				path: pathKey,
 				id: info.id,
@@ -548,7 +551,7 @@ function loadPersistedIndex(path: string): void {
 				...(typeof info.sideParentSessionId === "string" ? { sideParentSessionId: info.sideParentSessionId } : {}),
 				...(typeof info.routineId === "string" ? { routineId: info.routineId } : {}),
 				...(info.routineRunOnly === true ? { routineRunOnly: true } : {}),
-				...(info.lastError !== undefined ? { lastError: readLastError(info.lastError) } : {}),
+				...(lastError ? { lastError } : {}),
 				...(subagentRelation ? { subagentRelation } : {}),
 				firstMessage: info.firstMessage,
 				messageCount: info.messageCount,

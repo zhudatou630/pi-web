@@ -147,6 +147,13 @@ export function describeRoutineChanges(before: RoutineInput, after: RoutineInput
 const localTime = (iso: string | null) => (iso ? new Date(iso).toLocaleString("sv-SE").slice(0, 16) : "-");
 const serverNow = () => `${localTime(new Date().toISOString())} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`;
 
+function routineFailure(action: "created" | "updated", message: string) {
+  return {
+    content: [{ type: "text" as const, text: `Not ${action}: ${message}\nServer time now: ${serverNow()}.` }],
+    details: action === "created" ? { created: false } : { updated: false },
+  };
+}
+
 function runsIn(routine: Routine, chatId: string): string {
   if (routine.target.kind === "new_session") return "a new chat each run";
   if (!routine.target.sessionId) return "a chat its first run creates";
@@ -236,10 +243,7 @@ export function createRoutineToolExtension(
         }),
         async execute(_toolCallId, params, signal, _onUpdate, ctx) {
           const now = new Date();
-          const fail = (message: string) => ({
-            content: [{ type: "text" as const, text: `Not created: ${message}\nServer time now: ${new Date().toLocaleString("sv-SE").slice(0, 16)} (${Intl.DateTimeFormat().resolvedOptions().timeZone}).` }],
-            details: { created: false },
-          });
+          const fail = (message: string) => routineFailure("created", message);
           if (!enabledNow()) return fail(OFF);
           let input: RoutineInput;
           try {
@@ -315,10 +319,7 @@ export function createRoutineToolExtension(
             if (given.id && mine.length === 0) return text(`No routine ${given.id} in this project.`);
             return text(describeRoutines(mine, ctx.sessionManager.getSessionId(), new Date(), Boolean(given.id)));
           }
-          const fail = (message: string) => ({
-            content: [{ type: "text" as const, text: `Not updated: ${message}\nServer time now: ${serverNow()}.` }],
-            details: { updated: false },
-          });
+          const fail = (message: string) => routineFailure("updated", message);
           if (!enabledNow()) return fail(OFF);
           if (!given.id) return fail("give the id of the routine to change; call without fields to list them.");
           // A routine run is unattended work: a read-only chat must not rewrite one without approval.

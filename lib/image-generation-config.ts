@@ -145,17 +145,19 @@ function knownKeys(value: Record<string, unknown>, allowed: string[], name: stri
   if (unknown) throw new Error(`${name}.${unknown} is not supported`);
 }
 
+const OPTION_FIELDS = [["size", "sizes"], ["resolution", "resolutions"], ["quality", "qualities"]] as const;
+const CAPABILITY_KEYS = OPTION_FIELDS.map(([, key]) => key);
+
 function readCapabilities(value: unknown, name: string): ImageCapabilities {
   if (value === undefined) return {};
   const values = record(value, name);
-  knownKeys(values, ["editing", "sizes", "resolutions", "qualities"], name);
+  knownKeys(values, ["editing", ...CAPABILITY_KEYS], name);
   if (values.editing !== undefined && typeof values.editing !== "boolean") throw new Error(`${name}.editing must be a boolean`);
-  return {
-    ...(values.editing === undefined ? {} : { editing: values.editing }),
-    ...(values.sizes === undefined ? {} : { sizes: stringList(values.sizes, `${name}.sizes`) }),
-    ...(values.resolutions === undefined ? {} : { resolutions: stringList(values.resolutions, `${name}.resolutions`) }),
-    ...(values.qualities === undefined ? {} : { qualities: stringList(values.qualities, `${name}.qualities`) }),
-  };
+  const capabilities: ImageCapabilities = values.editing === undefined ? {} : { editing: values.editing };
+  for (const key of CAPABILITY_KEYS) {
+    if (values[key] !== undefined) capabilities[key] = stringList(values[key], `${name}.${key}`);
+  }
+  return capabilities;
 }
 
 function readConnection(id: string, value: unknown, source: string, extraKeys: string[] = []): ImageConnection {
@@ -166,15 +168,17 @@ function readConnection(id: string, value: unknown, source: string, extraKeys: s
   let defaults: ImageConnection["defaults"];
   if (values.defaults !== undefined) {
     const configured = record(values.defaults, `${name}.defaults`);
-    knownKeys(configured, ["size", "resolution", "quality"], `${name}.defaults`);
-    defaults = {
-      ...(configured.size === undefined ? {} : { size: text(configured.size, `${name}.defaults.size`) }),
-      ...(configured.resolution === undefined ? {} : { resolution: text(configured.resolution, `${name}.defaults.resolution`) }),
-      ...(configured.quality === undefined ? {} : { quality: text(configured.quality, `${name}.defaults.quality`) }),
-    };
-    if (defaults.size && !capabilities.sizes?.includes(defaults.size)) throw new Error(`${name}.defaults.size is not declared in capabilities.sizes`);
-    if (defaults.resolution && !capabilities.resolutions?.includes(defaults.resolution)) throw new Error(`${name}.defaults.resolution is not declared in capabilities.resolutions`);
-    if (defaults.quality && !capabilities.qualities?.includes(defaults.quality)) throw new Error(`${name}.defaults.quality is not declared in capabilities.qualities`);
+    knownKeys(configured, OPTION_FIELDS.map(([key]) => key), `${name}.defaults`);
+    defaults = {};
+    for (const [key] of OPTION_FIELDS) {
+      if (configured[key] !== undefined) defaults[key] = text(configured[key], `${name}.defaults.${key}`);
+    }
+    for (const [key, capability] of OPTION_FIELDS) {
+      const fallback = defaults[key];
+      if (fallback && !capabilities[capability]?.includes(fallback)) {
+        throw new Error(`${name}.defaults.${key} is not declared in capabilities.${capability}`);
+      }
+    }
   }
   return {
     id,
@@ -183,19 +187,6 @@ function readConnection(id: string, value: unknown, source: string, extraKeys: s
     model: text(values.model, `${name}.model`),
     capabilities,
     ...(defaults && Object.keys(defaults).length ? { defaults } : {}),
-  };
-}
-
-function copyBuiltin(connection: ImageConnection): ImageConnection {
-  return {
-    ...connection,
-    capabilities: {
-      ...connection.capabilities,
-      ...(connection.capabilities.sizes ? { sizes: [...connection.capabilities.sizes] } : {}),
-      ...(connection.capabilities.resolutions ? { resolutions: [...connection.capabilities.resolutions] } : {}),
-      ...(connection.capabilities.qualities ? { qualities: [...connection.capabilities.qualities] } : {}),
-    },
-    ...(connection.defaults ? { defaults: { ...connection.defaults } } : {}),
   };
 }
 
@@ -242,8 +233,7 @@ function hasLiveConnection(snapshot: ImageSettingsSnapshot): boolean {
 function resolveDefaultConnection(snapshot: ImageSettingsSnapshot, preferred?: string): string {
   const live = liveConnectionIds(snapshot);
   if (preferred && live.includes(preferred)) return preferred;
-  if (live.includes(snapshot.defaultConnection)) return snapshot.defaultConnection;
-  return live[0] ?? DEFAULT_IMAGE_CONNECTION_ID;
+  return pickDefaultConnection(live, snapshot.defaultConnection, DEFAULT_IMAGE_CONNECTION_ID);
 }
 
 function readLegacyImageConfig(agentDir: string): { defaultConnection: string; connections: Record<string, ImageConnection> } {
@@ -406,7 +396,7 @@ export function resolveImageConfig(agentDir: string, projectRoot?: string): Imag
   const connections: Record<string, ImageConnection> = {};
   for (const connection of BUILTIN_IMAGE_CONNECTIONS) {
     if (snapshot.builtinEnabled[connection.id]) {
-      connections[connection.id] = { ...copyBuiltin(connection), label: connectionLabel(snapshot, connection) };
+      connections[connection.id] = { ...structuredClone(connection), label: connectionLabel(snapshot, connection) };
     }
   }
   for (const [id, connection] of Object.entries(snapshot.custom)) {
@@ -420,46 +410,38 @@ export function resolveImageConfig(agentDir: string, projectRoot?: string): Imag
   };
 }
 
+function pickDefaultConnection(ids: readonly string[], preferred: string, fallback = ""): string {
+  return ids.includes(preferred) ? preferred : ids[0] ?? fallback;
+}
+
 export function imageConfigView(config: ImageConfig): ImageConfigView {
   const connections = Object.values(config.connections);
-  const defaultConnection = connections.some((connection) => connection.id === config.defaultConnection)
-    ? config.defaultConnection
-    : connections[0]?.id ?? "";
-  return { defaultConnection, connections };
+  return { defaultConnection: pickDefaultConnection(connections.map(({ id }) => id), config.defaultConnection), connections };
 }
 
 export function imagePopupView(config: ImageConfig, hasAuth: (provider: string) => boolean): ImageConfigView {
-  const view = imageConfigView(config);
-  const connections = view.connections.filter((connection) => hasAuth(connection.provider));
-  const defaultConnection = connections.some((connection) => connection.id === view.defaultConnection)
-    ? view.defaultConnection
-    : connections[0]?.id ?? "";
-  return { defaultConnection, connections };
+  const { defaultConnection, connections } = imageConfigView(config);
+  const signedIn = connections.filter(({ provider }) => hasAuth(provider));
+  return { defaultConnection: pickDefaultConnection(signedIn.map(({ id }) => id), defaultConnection), connections: signedIn };
 }
 
 export function imageSettingsView(snapshot: ImageSettingsSnapshot, hasAuth: (provider: string) => boolean): ImageSettingsView {
+  const view = (connection: ImageConnection, kind: ImageSettingConnectionView["kind"]): ImageSettingConnectionView => {
+    const { id, provider, model } = connection;
+    const builtin = kind === "builtin";
+    return {
+      id, provider, model, kind,
+      label: builtin ? connectionLabel(snapshot, connection) : connection.label,
+      enabled: builtin ? snapshot.builtinEnabled[id] === true : snapshot.customEnabled[id] !== false,
+      signedIn: hasAuth(provider),
+    };
+  };
   return {
     enabled: snapshot.enabled,
     defaultConnection: snapshot.defaultConnection,
     connections: [
-      ...BUILTIN_IMAGE_CONNECTIONS.map((connection) => ({
-        id: connection.id,
-        label: connectionLabel(snapshot, connection),
-        provider: connection.provider,
-        model: connection.model,
-        enabled: snapshot.builtinEnabled[connection.id] === true,
-        signedIn: hasAuth(connection.provider),
-        kind: "builtin" as const,
-      })),
-      ...Object.values(snapshot.custom).map((connection) => ({
-        id: connection.id,
-        label: connection.label,
-        provider: connection.provider,
-        model: connection.model,
-        enabled: snapshot.customEnabled[connection.id] !== false,
-        signedIn: hasAuth(connection.provider),
-        kind: "custom" as const,
-      })),
+      ...BUILTIN_IMAGE_CONNECTIONS.map((connection) => view(connection, "builtin")),
+      ...Object.values(snapshot.custom).map((connection) => view(connection, "custom")),
     ],
   };
 }
@@ -570,7 +552,7 @@ function customImageConnection(id: string, label: string, provider: string, mode
   const templateId = model.startsWith("grok-imagine") ? "grok-imagine" : model.startsWith("gemini-") ? "banana-2" : "chatgpt-flare";
   const template = BUILTIN_IMAGE_CONNECTIONS.find((connection) => connection.id === templateId);
   if (!template) throw new Error("Missing built-in image template");
-  return { ...copyBuiltin(template), id, label, provider, model };
+  return { ...structuredClone(template), id, label, provider, model };
 }
 
 function allocateImageConnectionId(label: string, snapshot: ImageSettingsSnapshot): string {

@@ -180,10 +180,11 @@ function validPrice(entry: ModelCatalogEntry): entry is ModelCatalogEntry & {
 function modeValue<T>(
   values: readonly T[],
   total: number,
-  keyFor: (value: T) => string,
+  keyFor: (value: T) => string | number,
+  minShare = CONSENSUS_MIN_SHARE,
 ): T | undefined {
   if (values.length === 0 || total <= 0) return undefined;
-  const groups = new Map<string, { value: T; count: number }>();
+  const groups = new Map<string | number, { value: T; count: number }>();
   for (const value of values) {
     const key = keyFor(value);
     const current = groups.get(key);
@@ -192,18 +193,9 @@ function modeValue<T>(
   }
   const ranked = [...groups.values()].sort((a, b) => b.count - a.count);
   const winner = ranked[0];
-  if (!winner || winner.count / total < CONSENSUS_MIN_SHARE) return undefined;
+  if (!winner || winner.count / total < minShare) return undefined;
   if (ranked[1]?.count === winner.count) return undefined;
   return winner.value;
-}
-
-function modeNumber(values: readonly number[]): number | undefined {
-  if (values.length === 0) return undefined;
-  const groups = new Map<number, number>();
-  for (const value of values) groups.set(value, (groups.get(value) ?? 0) + 1);
-  const ranked = [...groups.entries()].sort((a, b) => b[1] - a[1]);
-  if (!ranked[0] || ranked[1]?.[1] === ranked[0][1]) return undefined;
-  return ranked[0][0];
 }
 
 function metadataFromEntry(entry: ModelCatalogEntry): ModelCatalogPreset {
@@ -302,16 +294,17 @@ function consensusPrice(entries: readonly ModelCatalogEntry[]): ModelCatalogPric
     };
   }
 
-  const cacheRead = modeNumber(winner.map((entry) => entry.cost.cacheRead ?? 0)) ?? 0;
-  const cacheWrite = modeNumber(winner.map((entry) => entry.cost.cacheWrite ?? 0)) ?? 0;
+  // Map's numeric keys canonicalize negative zero; preserve that for tied-group values too.
+  const cachePrice = (key: "cacheRead" | "cacheWrite") =>
+    modeValue(winner.map((entry) => (entry.cost[key] ?? 0) + 0), winner.length, (value) => value, 0) ?? 0;
   return {
     status: "reliable",
     method: "consensus",
     cost: {
       input: winner[0].cost.input,
       output: winner[0].cost.output,
-      cacheRead,
-      cacheWrite,
+      cacheRead: cachePrice("cacheRead"),
+      cacheWrite: cachePrice("cacheWrite"),
     },
     support: winner.length,
     total: priced.length,
