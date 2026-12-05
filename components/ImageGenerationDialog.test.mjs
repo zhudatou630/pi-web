@@ -118,6 +118,11 @@ test("a source image turns the direct dialog into an edit on editing connections
   assert.match(edit, /class="chat-input-image-remove"/);
   assert.doesNotMatch(edit, />Painter</);
 
+  const secondEditor = { ...editor, id: "second-editor", label: "Second Editor" };
+  const editWithPicker = renderWith([painter, editor, secondEditor], [source]);
+  assert.match(editWithPicker, /aria-label="Connection"/);
+  assert.doesNotMatch(editWithPicker, />Painter</);
+
   assert.doesNotMatch(edit, />1</);
   assert.doesNotMatch(renderWith([painter], [source]), /Add source image|Remove source image|Edit image/);
 

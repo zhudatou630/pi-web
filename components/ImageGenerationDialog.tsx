@@ -201,8 +201,7 @@ export function ImageGenerationDialog({ config, edit, editPreviewUrl, initialSou
               </>
             ) : null}
             {showConnection ? (
-              <CompactSelect value={connectionId} label={t("image.connection")} onChange={setConnectionId} options={config.connections.map((item) => ({ value: item.id, label: item.label }))}>
-                </CompactSelect>
+              <CompactSelect value={connectionId} label={t("image.connection")} onChange={setConnectionId} options={connections.map((item) => ({ value: item.id, label: item.label }))} />
             ) : null}
             {sizeChoices.length ? (
               <CompactSelect value={size} label={t("image.aspect")} onChange={setSize} options={sizeChoices.map((value) => ({ value, label: ratioLabel(t, value) }))}>
