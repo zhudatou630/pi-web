@@ -1,226 +1,34 @@
-.minimap {
-  position: fixed;
-  /* Below chat dialogs and global modals. No space reserved beside the prose. */
-  z-index: 15;
-  width: 20px;
-}
-
-.trigger {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  padding: 3px 0;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  cursor: pointer;
-  transition: background var(--motion-fast);
-}
-
-.trigger:hover,
-.trigger[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--text) 6%, transparent);
-}
-
-.tickWindow {
-  position: relative;
-  display: block;
-  width: 16px;
-  flex-shrink: 0;
-  overflow: hidden;
-}
-
-.tape {
-  position: absolute;
-  inset: 0 0 auto;
-  display: block;
-  transition: transform var(--motion-slow) var(--ease-out);
-}
-
-.marker {
-  position: absolute;
-  left: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 12px;
-}
-
-.marker::before {
-  content: "";
-  width: 10px;
-  height: 1.5px;
-  border-radius: 1px;
-  background: color-mix(in srgb, var(--text) 18%, transparent);
-  transition: width var(--motion-fast), background-color var(--motion-fast);
-}
-
-.marker[data-active="true"]::before {
-  width: 15px;
-  height: 2px;
-  background: var(--accent);
-}
-
-.trigger:hover .marker::before {
-  background: var(--text-dim);
-}
-
-.trigger:hover .marker[data-scrub="true"]::before {
-  width: 15px;
-  background: var(--text-muted);
-}
-
-.trigger:hover .marker[data-active="true"]::before {
-  background: var(--accent);
-}
-
+.minimap { position: fixed; z-index: 15; width: 20px; }
+.trigger { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 18px; padding: 3px 0; border: 0; border-radius: 9px; background: transparent; cursor: pointer; transition: background var(--motion-fast); }
+.trigger:hover, .trigger[aria-expanded="true"] { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.tickWindow { position: relative; display: block; width: 16px; flex-shrink: 0; overflow: hidden; }
+.tape { position: absolute; inset: 0 0 auto; display: block; transition: transform var(--motion-slow) var(--ease-out); }
+.marker { position: absolute; left: 0; display: flex; align-items: center; justify-content: center; width: 16px; height: 12px; }
+.marker::before { content: ""; width: 10px; height: 1.5px; border-radius: 1px; background: color-mix(in srgb, var(--text) 18%, transparent); transition: width var(--motion-fast), background-color var(--motion-fast); }
+.marker[data-active="true"]::before { width: 15px; height: 2px; background: var(--accent); }
+.trigger:hover .marker::before { background: var(--text-dim); }
+.trigger:hover .marker[data-scrub="true"]::before { width: 15px; background: var(--text-muted); }
+.trigger:hover .marker[data-active="true"]::before { background: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
-  .tape {
-    transition: none;
-  }
+  .tape { transition: none; }
 }
-
-.trigger:focus-visible {
-  outline: 1px solid var(--text-muted);
-  outline-offset: 1px;
-}
-
-.panel {
-  position: absolute;
-  right: 100%;
-  top: 50%;
-  box-sizing: border-box;
-  padding-right: 6px;
-  transform: translateY(-50%);
-  pointer-events: auto;
-}
-
-.menu {
-  display: flex;
-  flex-direction: column;
-  padding: 4px;
-  border: 1px solid var(--border);
-  border-radius: var(--ui-radius-lg);
-  background: var(--bg-elevated);
-  box-shadow: var(--ui-shadow-popover);
-  color: var(--text);
-  font-family: inherit;
-  overflow: hidden;
-  animation: minimapFadeIn var(--motion-fast) var(--ease-out);
-}
-
+.trigger:focus-visible { outline: 1px solid var(--text-muted); outline-offset: 1px; }
+.panel { position: absolute; right: 100%; top: 50%; box-sizing: border-box; padding-right: 6px; transform: translateY(-50%); pointer-events: auto; }
+.menu { display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--border); border-radius: var(--ui-radius-lg); background: var(--bg-elevated); box-shadow: var(--ui-shadow-popover); color: var(--text); font-family: inherit; overflow: hidden; animation: minimapFadeIn var(--motion-fast) var(--ease-out); }
 @keyframes minimapFadeIn {
-  from {
-    opacity: 0;
-    transform: scale(0.98) translateX(2px);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1) translateX(0);
-  }
+  from { opacity: 0; transform: scale(0.98) translateX(2px); }
+  to { opacity: 1; transform: scale(1) translateX(0); }
 }
-
-.list {
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  overflow-anchor: none;
-  scrollbar-width: none; /* Hide scrollbar for clean outline look */
-}
-
-.list::-webkit-scrollbar {
-  display: none;
-}
-
-.track {
-  position: relative;
-  width: 100%;
-}
-
-.row {
-  position: absolute;
-  left: 0;
-  display: flex;
-  align-items: center;
-  width: 100%;
-  height: var(--ui-row-height);
-  box-sizing: border-box;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--ui-radius-md);
-  background: transparent;
-  color: var(--text);
-  font-family: inherit;
-  font-size: 12px;
-  line-height: var(--ui-row-height);
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--motion-fast), color var(--motion-fast);
-}
-
-.rowText {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row:hover,
-.row[data-scrub="true"] {
-  background: var(--bg-hover);
-}
-
-/* An outline has no checks: the reading position keeps its tint. */
-.row[aria-current="location"] {
-  background: var(--bg-selected);
-}
-
-.row:focus-visible {
-  outline: 1px solid var(--text-muted);
-  outline-offset: -1px;
-}
-
-.status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 26px;
-  padding: 0 8px;
-  border-top: 1px solid var(--border);
-  color: var(--text-dim);
-  font-size: 11px;
-}
-
-.status span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.status button {
-  flex-shrink: 0;
-  padding: 0 3px;
-  border: 0;
-  border-radius: 2px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.status button:focus-visible {
-  outline: 1px solid var(--text-muted);
-  outline-offset: 2px;
-}
-
-/* The rail is positioned one frame after layout, so it would trail a dragged panel edge. */
-:global(html[data-panel-resizing]) .minimap {
-  visibility: hidden;
-}
+.list { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; scrollbar-width: none; }
+.list::-webkit-scrollbar { display: none; }
+.track { position: relative; width: 100%; }
+.row { position: absolute; left: 0; display: flex; align-items: center; width: 100%; height: var(--ui-row-height); box-sizing: border-box; padding: 0 10px; border: 0; border-radius: var(--ui-radius-md); background: transparent; color: var(--text); font-family: inherit; font-size: 12px; line-height: var(--ui-row-height); text-align: left; white-space: nowrap; cursor: pointer; transition: background var(--motion-fast), color var(--motion-fast); }
+.rowText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row:hover, .row[data-scrub="true"] { background: var(--bg-hover); }
+.row[aria-current="location"] { background: var(--bg-selected); }
+.row:focus-visible { outline: 1px solid var(--text-muted); outline-offset: -1px; }
+.status { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 11px; }
+.status span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status button { flex-shrink: 0; padding: 0 3px; border: 0; border-radius: 2px; background: transparent; color: var(--text); font: inherit; text-decoration: underline; cursor: pointer; }
+.status button:focus-visible { outline: 1px solid var(--text-muted); outline-offset: 2px; }
+:global(html[data-panel-resizing]) .minimap { visibility: hidden; }
