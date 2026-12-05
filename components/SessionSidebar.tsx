@@ -46,9 +46,26 @@ const SESSION_LIST_ITEM_HEIGHT = 32;
 const MENU_ROW_HEIGHT = 26;
 const WORKSPACE_SESSION_PREVIEW_LIMIT = 6;
 const WORKSPACE_SESSION_PAGE_SIZE = 20;
+const FILTER_MENU_GAP = 4;
+const FILTER_MENU_MARGIN = 8;
 const TIME_BUCKET_TITLE: Record<TimeBucket, MessageKey> = {
   today: "sidebar.groupToday", yesterday: "sidebar.groupYesterday", week: "sidebar.groupLast7Days", month: "sidebar.groupLast30Days", older: "sidebar.groupOlder",
 };
+
+/**
+ * Places the sidebar filter menu below its trigger, right-aligned when space allows and
+ * clamped inside the viewport when the sidebar is narrow (allowing the menu to extend right
+ * over the main pane rather than clipping past the left edge).
+ */
+export function placeSidebarFilterMenu({ anchor, width, viewportWidth }: {
+  anchor: { right: number; bottom: number };
+  width: number;
+  viewportWidth: number;
+}): { top: number; left: number } {
+  const top = anchor.bottom + FILTER_MENU_GAP;
+  const left = Math.max(FILTER_MENU_MARGIN, Math.min(anchor.right - width, viewportWidth - width - FILTER_MENU_MARGIN));
+  return { top, left };
+}
 
 export function sessionRevealScrollTop(index: number, scrollTop: number, viewportHeight: number): number {
   const top = index * SESSION_LIST_ITEM_HEIGHT;
@@ -537,7 +554,38 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const flatView = grouping !== "project" && !archiveView;
   const [filterOpen, setFilterOpen] = useState(false);
   const filterMenuRef = useRef<HTMLDivElement>(null);
-  useMenuDismiss(filterOpen, filterMenuRef, useCallback(() => setFilterOpen(false), []));
+  const filterPortalRef = useRef<HTMLDivElement>(null);
+  const filterOpenedByKeyboardRef = useRef(false);
+  const closeFilter = useCallback(() => setFilterOpen(false), []);
+  useMenuDismiss(filterOpen, filterMenuRef, closeFilter, filterPortalRef);
+  useLayoutEffect(() => {
+    if (!filterOpen) return;
+    const update = () => {
+      const anchor = filterMenuRef.current?.getBoundingClientRect();
+      const menu = filterPortalRef.current;
+      if (!anchor || !menu) return;
+      const { top, left } = placeSidebarFilterMenu({
+        anchor,
+        width: menu.offsetWidth,
+        viewportWidth: window.innerWidth,
+      });
+      menu.style.top = `${top}px`;
+      menu.style.left = `${left}px`;
+      menu.style.maxHeight = `calc(100dvh - ${top + FILTER_MENU_MARGIN}px)`;
+    };
+    update();
+    // Portaled at the end of <body>, so move focus into the menu to keep Tab navigation working.
+    // Keyboard open lands on the first enabled item; pointer open focuses the surface without tinting an item.
+    const menu = filterPortalRef.current;
+    if (menu) {
+      const target = filterOpenedByKeyboardRef.current
+        ? menu.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? menu
+        : menu;
+      target.focus?.({ preventScroll: true });
+    }
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [filterOpen]);
   useEffect(() => {
     if (explorerReveal) setSelectedCwd(explorerReveal.cwd);
   }, [explorerReveal]);
@@ -1945,7 +1993,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
               if (menu) menu.style.top = `${Math.max(4, Math.min(projectMenu.y + 2, window.innerHeight - menu.offsetHeight - 4))}px`;
             }}
             style={{
-              left: Math.min(projectMenu.x + 2, window.innerWidth - 168),
+              left: Math.max(8, Math.min(projectMenu.x + 2, window.innerWidth - 168)),
               top: projectMenu.y + 2,
               maxHeight: "calc(100dvh - 8px)",
               overflowY: "auto",
@@ -2033,7 +2081,10 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           <button
             type="button"
             className="sidebar-top-icon"
-            onClick={() => setFilterOpen((open) => !open)}
+            onClick={(event) => {
+              filterOpenedByKeyboardRef.current = event?.detail === 0;
+              setFilterOpen((open) => !open);
+            }}
             title={t("sidebar.filterMenu")}
             aria-label={t("sidebar.filterMenu")}
             aria-haspopup="menu"
@@ -2041,8 +2092,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           >
             <Icon size={16}><path d="M3 6h18M6.5 12h11M10 18h4" /></Icon>
           </button>
-          {filterOpen && (
-            <div role="menu" aria-label={t("sidebar.filterMenu")} className="menu-surface sidebar-filter-menu">
+          {filterOpen && createPortal(
+            <div ref={filterPortalRef} tabIndex={-1} role="menu" aria-label={t("sidebar.filterMenu")} className="menu-surface sidebar-filter-menu">
               <div className="menu-surface-label">{t("sidebar.groupBy")}</div>
               {([["project", "sidebar.groupByProject"], ["status", "sidebar.groupByStatus"], ["time", "sidebar.groupByTime"]] as const).map(([value, label]) => (
                 <button key={value} type="button" role="menuitemradio" aria-checked={grouping === value} onClick={() => chooseGrouping(value)}>
@@ -2106,7 +2157,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
               >
                 {t("sidebar.markAllRead")}
               </button>
-            </div>
+            </div>,
+            document.body,
           )}
         </div>
         {/* Settings ends the toolbar row: a tool like search and filter, no footer row for it. */}
@@ -2296,8 +2348,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           <div
             className="project-context-menu menu-surface"
             style={{
-              left: Math.min(deleteConfirm.x + 2, window.innerWidth - 232),
-              top: Math.min(deleteConfirm.y + 2, window.innerHeight - 148),
+              left: Math.max(8, Math.min(deleteConfirm.x + 2, window.innerWidth - 232)),
+              top: Math.max(8, Math.min(deleteConfirm.y + 2, window.innerHeight - 148)),
             }}
           >
             <div

@@ -15,9 +15,11 @@ for (const name of ["useState", "useRef", "useMemo", "useEffect", "useLayoutEffe
   const original = React[name];
   mock.method(React, name, (...args) => shallow ? shallowHooks[name](...args) : original(...args));
 }
+const portalBridge = { createPortal: ReactDOM.createPortal };
+mock.method(ReactDOM, "createPortal", (...args) => portalBridge.createPortal(...args));
 
 const { SessionSidebar, SessionItem, SessionActivitySummary, InlineRenameInput, getSessionListIndices, sessionRevealScrollTop,
-  buildWorkspaceRows, groupSessionFamilies, projectsOnlyInArchive, workspaceVirtualIndices, sumProjectActivity,
+  placeSidebarFilterMenu, buildWorkspaceRows, groupSessionFamilies, projectsOnlyInArchive, workspaceVirtualIndices, sumProjectActivity,
   enqueueProjectPatch, renameProjectAlias } = await jitiJsx.import("@/components/SessionSidebar.tsx");
 const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
 const { UNREAD_SESSIONS_STORAGE_KEY: unreadKey } = await jiti.import("@/lib/unread-state.ts");
@@ -55,7 +57,7 @@ function renderSidebar(t, options = {}) {
   t.after(() => {
     try { view?.unmount(); } finally { for (const key of Object.keys(globals)) delete globalThis[key]; }
   });
-  t.mock.method(ReactDOM, "createPortal", (children) => children);
+  const portal = t.mock.method(portalBridge, "createPortal", (children) => children);
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const request = { url, method: init?.method ?? "GET", body: init?.body && JSON.parse(init.body) };
     requests.push(request);
@@ -84,7 +86,7 @@ function renderSidebar(t, options = {}) {
     document.dispatchEvent(new Event("visibilitychange"));
     await settled();
   };
-  return { requests, writes, notices, closed, storage, localStorage, window, document, nodes, find, label, action, openMenu, archive, row, project, select,
+  return { requests, writes, notices, closed, storage, localStorage, window, document, portal, nodes, find, label, action, openMenu, archive, row, project, select,
     rerender, settled, poll, flush: view.flush, get markers() { return markers; }, updateList: () => rerender({ refreshKey: ++version }),
   };
 }
@@ -184,7 +186,7 @@ test("session menu orders normal archive and manual-read actions, toggles labels
   const previousDocument = globalThis.document;
   globalThis.window = { innerWidth: 1000, innerHeight: 800 };
   globalThis.document = { body: {} };
-  const portal = t.mock.method(ReactDOM, "createPortal", (children, container) => {
+  const portal = t.mock.method(portalBridge, "createPortal", (children, container) => {
     assert.equal(container, globalThis.document.body);
     return children;
   });
@@ -751,4 +753,60 @@ test("bulk archive optimistically clears selected family pins and sends one PATC
   options.list = { archivedSessionIds: { a: "2026-02-01", b: "2026-02-01" } };
   patch.resolve(Response.json({})); await h.settled();
   assert.equal(h.find((node) => node.props.role === "toolbar"), undefined);
+});
+
+test("placeSidebarFilterMenu aligns right when room allows and clamps inside narrow sidebars", () => {
+  assert.deepEqual(placeSidebarFilterMenu({ anchor: { right: 227, bottom: 33 }, width: 180, viewportWidth: 1280 }), { top: 37, left: 47 });
+  assert.deepEqual(placeSidebarFilterMenu({ anchor: { right: 147, bottom: 33 }, width: 180, viewportWidth: 1280 }), { top: 37, left: 8 });
+  assert.deepEqual(placeSidebarFilterMenu({ anchor: { right: 147, bottom: 33 }, width: 220, viewportWidth: 1280 }), { top: 37, left: 8 });
+  assert.deepEqual(placeSidebarFilterMenu({ anchor: { right: 310, bottom: 33 }, width: 180, viewportWidth: 260 }), { top: 37, left: 72 });
+});
+
+test("sidebar filter menu portals to body, updates on resize, manages focus, and selection delete confirm clamps on a narrow sidebar", async (t) => {
+  const h = renderSidebar(t, { sessions: [session("a"), session("b")] });
+  await h.settled();
+  h.portal.mock.resetCalls();
+  h.label("sidebar.filterMenu").onClick({ detail: 1 }); h.flush();
+  const filterPortal = h.portal.mock.calls.find(({ arguments: [children] }) => children?.props?.className?.includes("sidebar-filter-menu"));
+  assert.ok(filterPortal);
+  assert.equal(filterPortal.arguments[1], h.document.body);
+  assert.equal(filterPortal.arguments[0].props.tabIndex, -1);
+
+  // Attach mock DOM elements to the trigger and portaled menu refs and verify resize clamping + focus.
+  let anchorRect = { right: 147, bottom: 33 };
+  const focused = [];
+  const firstItem = { focus: (opts) => focused.push(["item", opts]) };
+  const filterWrapper = h.nodes((node) => node.props.className === "sidebar-filter")[0];
+  const menuEl = {
+    offsetWidth: 196,
+    style: {},
+    focus: (opts) => focused.push(["menu", opts]),
+    querySelector: () => firstItem,
+  };
+  filterWrapper.ref.current = { getBoundingClientRect: () => anchorRect };
+  filterPortal.arguments[0].ref.current = menuEl;
+  h.window.dispatchEvent(new Event("resize"));
+  assert.equal(menuEl.style.left, "8px");
+  assert.equal(menuEl.style.top, "37px");
+  assert.equal(menuEl.style.maxHeight, "calc(100dvh - 45px)");
+
+  anchorRect = { right: 227, bottom: 33 };
+  h.window.dispatchEvent(new Event("resize"));
+  assert.equal(menuEl.style.left, "31px");
+
+  // Reopen by keyboard vs pointer to check initial focus placement.
+  h.label("sidebar.filterMenu").onClick({ detail: 1 }); h.flush();
+  h.label("sidebar.filterMenu").onClick({ detail: 0 }); h.flush();
+  assert.deepEqual(focused.at(-1), ["item", { preventScroll: true }]);
+  h.label("sidebar.filterMenu").onClick({ detail: 1 }); h.flush();
+  h.label("sidebar.filterMenu").onClick({ detail: 1 }); h.flush();
+  assert.deepEqual(focused.at(-1), ["menu", { preventScroll: true }]);
+
+  // Narrow sidebar selection bar: Delete sits left of 150px, so confirm must clamp left >= 8.
+  h.select("/p");
+  h.label("sidebar.selectAllSessions").onChange(); h.flush();
+  h.action("sidebar.delete").onClick({ currentTarget: { getBoundingClientRect: () => ({ right: 140, bottom: 18 }) } }); h.flush();
+  const confirmSurface = h.find((node) => node.props.className === "project-context-menu menu-surface");
+  assert.equal(confirmSurface.style.left, 8);
+  assert.ok(confirmSurface.style.top >= 8);
 });

@@ -390,7 +390,7 @@ div:first-child > .notes-group { margin-top: 0; }
 .sidebar-top-icon svg { display: block; }
 .sidebar-nav-item:hover, .sidebar-nav-item[aria-current="page"], .sidebar-nav-item[aria-pressed="true"], .sidebar-top-icon:hover, .sidebar-top-icon[aria-pressed="true"], .sidebar-top-icon[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
 .sidebar-filter { position: relative; display: flex; }
-.sidebar-filter-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 100; min-width: 180px; }
+.sidebar-filter-menu { position: fixed; z-index: 520; min-width: 180px; overflow-y: auto; outline: none; }
 .sidebar-section-label.is-static { cursor: default; }
 .sidebar-list-scroll .sidebar-section-row { padding-inline: 0; }
 .session-row-time { flex: none; min-width: 22px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
