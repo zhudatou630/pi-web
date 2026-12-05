@@ -14,3 +14,14 @@ export async function readJsonOrThrow<T>(response: Pick<Response, "ok" | "status
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return data;
 }
+
+export async function requestJson<T>(url: string, method = "GET", body?: unknown, validate?: (data: T) => boolean): Promise<T> {
+  const response = await fetch(url, {
+    method,
+    cache: "no-store",
+    ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  const data = await readJsonOrThrow<T>(response);
+  if (validate && !validate(data)) throw new Error(`HTTP ${response.status}`);
+  return data;
+}

@@ -1,15 +1,21 @@
 "use client";
 
+import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { useUpdateCheck } from "@/hooks/useUpdateCheck";
+import { requestJson } from "@/lib/fetch-json";
+import { useCachedResource } from "@/hooks/useCachedResource";
 import type { MessageKey } from "@/lib/i18n/types";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { PluginPackageInfo, PluginResourceInfo, PluginStandaloneExtensionInfo, PluginUpdateResult, PluginsResponse } from "@/lib/api-types";
 import { isImeComposing } from "@/lib/ime";
 import { useI18n } from "@/hooks/useI18n";
-import { getJson, peekJson, settingsUrls } from "@/lib/settings-cache";
+import { settingsUrls } from "@/lib/settings-cache";
 import { ProjectOverrideTag } from "./ProjectOverride";
 import { SettingsScopeRow } from "./SettingsScope";
 import { ReloadNotice } from "./ReloadNotice";
 import {
+  shortenPath,
+  SettingsMessage,
   ConfigButton,
   ConfigPanelShell,
   ConfigStatusDot,
@@ -23,7 +29,7 @@ import {
   SettingsProperties,
   SettingsProperty,
   SettingsRow,
-  SettingsSegmented,
+  InstallScopeRow,
 } from "./SettingsUi";
 
 const SCOPE_KEYS: Record<PluginScope, MessageKey> = {
@@ -33,10 +39,6 @@ const SCOPE_KEYS: Record<PluginScope, MessageKey> = {
 
 type PluginScope = PluginPackageInfo["scope"];
 type PluginAction = "install" | "remove" | "update" | "disable" | "enable";
-
-function shortenPath(path: string): string {
-  return path.replace(/^\/(?:Users|home)\/[^/]+/, "~");
-}
 
 function normalizePluginSourceInput(value: string): string {
   const match = value.trim().match(/^\$?\s*pi\s+install\s+(\S+)\s*$/);
@@ -223,23 +225,8 @@ function AddPluginPanel({
             {busy ? t("i18n.installing") : t("i18n.install")}
           </ConfigButton>
         </div>
-        <SettingsRow label={t("skills.installTo")}>
-          <SettingsSegmented
-            label={t("skills.installTo")}
-            value={scope}
-            onChange={onScopeChange}
-            options={[
-              { value: "global", label: t("skills.scope.global") },
-              {
-                value: "project",
-                label: t("skills.scope.project"),
-                disabled: !projectResourcesLoaded,
-                title: projectResourcesLoaded ? undefined : t("trust.projectScopeUnavailable"),
-              },
-            ]}
-          />
-        </SettingsRow>
-        {actionError && <p role="alert" className="settings-row-message is-error is-pre">{actionError}</p>}
+        <InstallScopeRow value={scope} onChange={onScopeChange} projectResourcesLoaded={projectResourcesLoaded} />
+        {actionError && <SettingsMessage multiline>{actionError}</SettingsMessage>}
       </SettingsGroup>
 
       <SettingsGroup title={t("plugins.examples")}>
@@ -342,9 +329,9 @@ function PackageDetail({
                   : t("i18n.check")}
           </ConfigButton>
         </SettingsRow>
-        {updateError && <p role="alert" className="settings-row-message is-error">{updateError}</p>}
+        {updateError && <SettingsMessage>{updateError}</SettingsMessage>}
         {actionMessage && <p role="status" className="settings-row-message is-success">{actionMessage}</p>}
-        {actionError && <p role="alert" className="settings-row-message is-error">{actionError}</p>}
+        {actionError && <SettingsMessage>{actionError}</SettingsMessage>}
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.details")}>
@@ -403,7 +390,7 @@ function StandaloneExtensionDetail({ extension, busyKey, actionError, actionMess
           <ProjectOverrideTag value={extension.projectOverride} />
         </SettingsScopeRow>
         {actionMessage && <p role="status" className="settings-row-message is-success">{actionMessage}</p>}
-        {actionError && <p role="alert" className="settings-row-message is-error">{actionError}</p>}
+        {actionError && <SettingsMessage>{actionError}</SettingsMessage>}
       </SettingsGroup>
       <SettingsGroup title={t("settings.details")}>
         <SettingsProperties>
@@ -420,39 +407,27 @@ function StandaloneExtensionDetail({ extension, busyKey, actionError, actionMess
 export function PluginsConfig({
   cwd,
   sessionId,
-  onClose,
   onReloaded,
   onChanged,
-  embedded = false,
 }: {
   cwd: string;
   sessionId: string | null;
-  onClose: () => void;
   onReloaded?: () => void;
   /** A package change altered what the Project page shows. */
   onChanged?: () => void;
-  embedded?: boolean;
 }) {
   const { t } = useI18n();
-  // The last reply paints at once; the mount load then revalidates it.
-  const [data, setData] = useState<PluginsResponse | null>(() => {
-    const reply = peekJson<PluginsResponse & { error?: string }>(settingsUrls.plugins(cwd));
-    return reply?.ok && !reply.data.error ? reply.data : null;
-  });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { data, setData, loading, error, reload } = useCachedResource<PluginsResponse>(settingsUrls.plugins(cwd), { loadingOnReload: true });
   const [selected, setSelected] = useState<string | null>(null);
   const [view, setView] = useState<"list" | "detail" | "add">("list");
   const [installSource, setInstallSource] = useState("");
   const [installScope, setInstallScope] = useState<PluginScope>("global");
-  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
-  const [updateStatuses, setUpdateStatuses] = useState<Record<string, PluginUpdateResult>>({});
-  const [checkingUpdates, setCheckingUpdates] = useState<Set<string>>(new Set());
-  const [checkingAll, setCheckingAll] = useState(false);
-  const [updateError, setUpdateError] = useState<string | null>(null);
-  const [updatingAll, setUpdatingAll] = useState(false);
+  const { busy: busyKey, run } = useAsyncAction<string>(setActionError);
+  const { busy: bulkKey, run: runBulk } = useAsyncAction(setActionError);
+  const updatingAll = bulkKey !== null;
+  const { statuses: updateStatuses, setStatuses: setUpdateStatuses, checking: checkingUpdates, checkingAll, error: updateError, setError: setUpdateError, check } = useUpdateCheck<PluginUpdateResult>("/api/plugins/check", cwd, packageKey);
   const [reloadNeeded, setReloadNeeded] = useState(false);
 
   const packages = useMemo(() => data?.packages ?? [], [data?.packages]);
@@ -467,195 +442,55 @@ export function PluginsConfig({
       .filter((group) => group.packages.length > 0);
   }, [packages]);
 
-  const loadPlugins = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await getJson<PluginsResponse & { error?: string }>(settingsUrls.plugins(cwd));
-      const next = res.data;
-      if (!res.ok || next.error) throw new Error(next.error ?? `HTTP ${res.status}`);
-      setData(next);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [cwd]);
+  const checkForUpdates = (pkg?: PluginPackageInfo) => check(
+    (pkg ? [pkg] : packages.filter((item) => item.canCheckForUpdates)).map(packageKey),
+    pkg && { source: pkg.source, scope: pkg.scope },
+  );
 
-  useEffect(() => {
-    setUpdateStatuses({});
-    setUpdateError(null);
-    void loadPlugins();
-  }, [cwd]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const checkForUpdates = useCallback(async (pkg?: PluginPackageInfo) => {
-    const targets = pkg ? [pkg] : packages.filter((item) => item.canCheckForUpdates);
-    const keys = targets.map(packageKey);
-    if (keys.length === 0) return;
-
-    setUpdateError(null);
-    setCheckingUpdates((current) => new Set([...current, ...keys]));
-    if (!pkg) setCheckingAll(true);
-    try {
-      const res = await fetch("/api/plugins/check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          cwd,
-          source: pkg?.source,
-          scope: pkg?.scope,
-        }),
-      });
-      const data = (await res.json()) as {
-        updates?: PluginUpdateResult[];
-        error?: string;
-      };
-      if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
-      setUpdateStatuses((current) => {
-        const next = { ...current };
-        for (const update of data.updates ?? []) {
-          next[packageKey(update)] = update;
-        }
-        return next;
-      });
-    } catch (err) {
-      setUpdateError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setCheckingUpdates((current) => {
-        const next = new Set(current);
-        for (const key of keys) next.delete(key);
-        return next;
-      });
-      if (!pkg) setCheckingAll(false);
-    }
-  }, [cwd, packages]);
-
-  const updateAllPluginsAction = useCallback(async () => {
-    setUpdatingAll(true);
-    setActionError(null);
+  const post = (body: Record<string, unknown>, after?: (data: PluginsResponse) => void) => async () => {
     setActionMessage(null);
+    const next = await requestJson<PluginsResponse>("/api/plugins", "POST", { ...body, cwd });
+    setData(next);
+    onChanged?.();
+    after?.(next);
+    setReloadNeeded(true);
+  };
+
+  const updateAllPluginsAction = () => {
     setUpdateError(null);
-    try {
-      const res = await fetch("/api/plugins", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "update", cwd }),
-      });
-      const next = (await res.json()) as PluginsResponse & { error?: string };
-      if (!res.ok || next.error) throw new Error(next.error ?? `HTTP ${res.status}`);
-      setData(next);
-      onChanged?.();
+    return runBulk(true, post({ action: "update" }, () => {
       setUpdateStatuses({});
       setActionMessage(t("i18n.packagesUpdated"));
-      setReloadNeeded(true);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setUpdatingAll(false);
-    }
-  }, [cwd, onChanged, t]);
+    }));
+  };
 
-  const runAction = useCallback(async (action: PluginAction, pkg: PluginPackageInfo) => {
+  const runAction = (action: PluginAction, pkg: PluginPackageInfo) => {
     const key = packageKey(pkg);
-    setBusyKey(`${action}:${key}`);
-    setActionError(null);
-    setActionMessage(null);
-    try {
-      const res = await fetch("/api/plugins", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, source: pkg.source, scope: pkg.scope, cwd }),
-      });
-      const next = (await res.json()) as PluginsResponse & { error?: string };
-      if (!res.ok || next.error) throw new Error(next.error ?? `HTTP ${res.status}`);
-      setData(next);
-      onChanged?.();
-      setReloadNeeded(true);
-      if (action === "remove") {
-        setSelected(null);
-        setView("list");
-        setActionMessage(t("plugins.message.removed"));
-        setUpdateStatuses((current) => {
-          const nextStatuses = { ...current };
-          delete nextStatuses[key];
-          return nextStatuses;
-        });
-      } else {
-        const messages: Record<Exclude<PluginAction, "remove">, string> = {
-          install: t("plugins.message.installed"),
-          update: t("plugins.message.updated"),
-          disable: t("plugins.message.disabled"),
-          enable: t("plugins.message.enabled"),
-        };
-        setActionMessage(messages[action]);
-        if (action === "update") {
-          setUpdateStatuses((current) => {
-            const nextStatuses = { ...current };
-            delete nextStatuses[key];
-            return nextStatuses;
-          });
-        }
-      }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyKey(null);
-    }
-  }, [cwd, onChanged, t]);
+    return run(`${action}:${key}`, post({ action, source: pkg.source, scope: pkg.scope }, () => {
+      if (action === "remove") { setSelected(null); setView("list"); }
+      if (action === "remove" || action === "update") setUpdateStatuses((current) => { const next = { ...current }; delete next[key]; return next; });
+      const messages = { install: "installed", update: "updated", disable: "disabled", enable: "enabled", remove: "removed" } as const;
+      setActionMessage(t(`plugins.message.${messages[action]}`));
+    }));
+  };
 
-  const toggleResource = useCallback(async (resource: PluginResourceInfo) => {
-    setBusyKey(`resource:${resource.path}`);
-    setActionError(null);
-    setActionMessage(null);
-    try {
-      const action = resource.globalEnabled ? "disable-resource" : "enable-resource";
-      const res = await fetch("/api/plugins", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, kind: resource.kind, path: resource.path, cwd }),
-      });
-      const next = (await res.json()) as PluginsResponse & { error?: string };
-      if (!res.ok || next.error) throw new Error(next.error ?? `HTTP ${res.status}`);
-      setData(next);
-      onChanged?.();
-      setReloadNeeded(true);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyKey(null);
-    }
-  }, [cwd, onChanged]);
+  const toggleResource = (resource: PluginResourceInfo) => run(`resource:${resource.path}`, post({
+    action: resource.globalEnabled ? "disable-resource" : "enable-resource", kind: resource.kind, path: resource.path,
+  }));
 
-  const installPlugin = useCallback(async () => {
+  const installPlugin = async () => {
     const source = normalizePluginSourceInput(installSource).trim();
     if (!source) return;
     setInstallSource(source);
-    const key = `${installScope}\0${source}`;
-    setBusyKey(`install:${key}`);
-    setActionError(null);
-    setActionMessage(null);
-    try {
-      const res = await fetch("/api/plugins", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "install", source, scope: installScope, cwd }),
-      });
-      const next = (await res.json()) as PluginsResponse & { error?: string };
-      if (!res.ok || next.error) throw new Error(next.error ?? `HTTP ${res.status}`);
-      setData(next);
-      onChanged?.();
+    const key = packageKey({ source, scope: installScope });
+    await run(`install:${key}`, post({ action: "install", source, scope: installScope }, (next) => {
       const installed = findInstalledPackage(next.packages, source, installScope);
       setSelected(installed ? packageKey(installed) : key);
       setView("detail");
       setInstallSource("");
       setActionMessage(t("plugins.message.installed"));
-      setReloadNeeded(true);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyKey(null);
-    }
-  }, [cwd, installScope, installSource, onChanged, t]);
+    }));
+  };
 
   const addBusy = busyKey?.startsWith("install:") ?? false;
   const availableUpdateCount = Object.values(updateStatuses).filter(
@@ -667,7 +502,7 @@ export function PluginsConfig({
   const openItem = (key: string) => { setSelected(key); setActionError(null); setActionMessage(null); setView("detail"); };
 
   return (
-    <ConfigPanelShell embedded={embedded} title={t("common.plugins")} subtitle={shortenPath(cwd)} closeLabel={t("i18n.close")} onClose={onClose}>
+    <ConfigPanelShell title={t("common.plugins")}>
       {reloadNeeded && <ReloadNotice sessionId={sessionId} onReloaded={onReloaded} onDone={() => setReloadNeeded(false)} />}
       <div className="settings-scroll">
         <div key={loading && !data ? "loading" : view} className="settings-page">
@@ -722,7 +557,7 @@ export function PluginsConfig({
                   </span>
                 )}
                 <span className="settings-toolbar-spacer" />
-                <ConfigButton size="small" variant="ghost" onClick={() => void loadPlugins()} disabled={toolbarBusy}>
+                <ConfigButton size="small" variant="ghost" onClick={() => void reload().catch(() => {})} disabled={toolbarBusy}>
                   {t("i18n.refresh")}
                 </ConfigButton>
                 {hasCheckablePackages && (
@@ -751,11 +586,11 @@ export function PluginsConfig({
                 </details>
               ) : null}
               {actionMessage && <p role="status" className="settings-row-message is-success">{actionMessage}</p>}
-              {(actionError || updateError) && <p role="alert" className="settings-row-message is-error is-pre">{actionError || updateError}</p>}
+              {(actionError || updateError) && <SettingsMessage multiline>{actionError || updateError}</SettingsMessage>}
               {loading && !data ? (
                 <SettingsLoading label={t("i18n.loading")} />
               ) : error ? (
-                <p role="alert" className="settings-row-message is-error">{error}</p>
+                <SettingsMessage>{error}</SettingsMessage>
               ) : packages.length === 0 && standaloneExtensions.length === 0 ? (
                 <p className="settings-row-message">{t("plugins.empty")}</p>
               ) : (

@@ -12,9 +12,13 @@ interface Props {
   translate: Translate;
 }
 
+export function visibleToolDefinitions(tools: ToolEntry[] | null) {
+  return tools?.filter((tool) => tool.active && !tool.declarationHidden) ?? null;
+}
+
 /** Selection state shared by the dialog header (phone back/title) and the panel body. */
 function useToolBrowser(tools: ToolEntry[] | null) {
-  const activeTools = useMemo(() => tools?.filter((tool) => tool.active && !tool.declarationHidden) ?? null, [tools]);
+  const activeTools = useMemo(() => visibleToolDefinitions(tools), [tools]);
   const [selectedToolName, setSelectedToolName] = useState<string | null>(null);
   // Phone only: the list and one tool's details are two pushed panes, like the settings sheet.
   const [pane, setPane] = useState<"list" | "detail">("list");
@@ -148,7 +152,7 @@ function EmptyState({ children }: { children: string }) {
   return <div className="tool-definitions-empty">{children}</div>;
 }
 
-function ToolDefinitionsPanel({ loading, translate, browser }: Omit<Props, "tools"> & { browser: ToolBrowser }) {
+export function ToolDefinitionsPanel({ loading, translate, browser }: Omit<Props, "tools"> & { browser: ToolBrowser }) {
   const { activeTools, selectedTool } = browser;
   const fields = selectedTool ? getToolParameterFields(selectedTool.parameters) : [];
 
@@ -258,25 +262,12 @@ function ToolDefinitionsPanel({ loading, translate, browser }: Omit<Props, "tool
           overflow: hidden;
         }
         .tool-definitions-sidebar,
-        .tool-definition-detail {
-          display: flex;
-          min-width: 0;
-          min-height: 0;
-          flex-direction: column;
-        }
+        .tool-definition-detail { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
         /* One surface with the detail pane (as the settings nav): only the rule divides them. */
-        .tool-definitions-sidebar {
-          border-right: 1px solid var(--border);
-        }
+        .tool-definitions-sidebar { border-right: 1px solid var(--border); }
         .tool-definitions-list,
-        .tool-definition-scroll {
-          min-height: 0;
-          flex: 1;
-          overflow: auto;
-        }
-        .tool-definitions-list {
-          padding: 10px;
-        }
+        .tool-definition-scroll { min-height: 0; flex: 1; overflow: auto; }
+        .tool-definitions-list { padding: 10px; }
         /* Selection language of the settings nav: flat fill, no lift. The name stays --text so it leads each row. */
         .tool-definitions-item {
           display: flex;
@@ -294,38 +285,18 @@ function ToolDefinitionsPanel({ loading, translate, browser }: Omit<Props, "tool
           text-align: left;
           transition: background-color var(--motion-fast);
         }
-        .tool-definitions-item:not(.selected):hover {
-          background: var(--bg-hover);
-        }
-        .tool-definitions-item.selected {
-          background: var(--bg-selected);
-        }
+        .tool-definitions-item:not(.selected):hover { background: var(--bg-hover); }
+        .tool-definitions-item.selected { background: var(--bg-selected); }
         .tool-definitions-name,
-        .tool-definitions-summary {
-          max-width: 100%;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-        .tool-definitions-name {
-          color: var(--text);
-          font-size: 13px;
-          line-height: 1.4;
-        }
-        .tool-definitions-summary {
-          margin-top: 2px;
-          color: var(--text-dim);
-          font-size: 11px;
-        }
+        .tool-definitions-summary { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .tool-definitions-name { color: var(--text); font-size: 13px; line-height: 1.4; }
+        .tool-definitions-summary { margin-top: 2px; color: var(--text-dim); font-size: 11px; }
         /* Switching tools swaps the whole pane, so it only eases in: no travel, and it never dips to
            transparent (a blank flash on every click reads as flicker). */
         @keyframes tool-definition-in {
           from { opacity: 0.4; }
         }
-        .tool-definition-scroll {
-          padding: 16px 20px 22px;
-          animation: tool-definition-in var(--motion-fast) var(--ease-out);
-        }
+        .tool-definition-scroll { padding: 16px 20px 22px; animation: tool-definition-in var(--motion-fast) var(--ease-out); }
         .tool-definition-title {
           margin: 0 0 10px;
           color: var(--text);
@@ -334,9 +305,7 @@ function ToolDefinitionsPanel({ loading, translate, browser }: Omit<Props, "tool
           line-height: 1.4;
           overflow-wrap: anywhere;
         }
-        .tool-definition-section + .tool-definition-section {
-          margin-top: 20px;
-        }
+        .tool-definition-section + .tool-definition-section { margin-top: 20px; }
         .tool-definition-section-label {
           display: flex;
           align-items: center;
@@ -362,9 +331,7 @@ function ToolDefinitionsPanel({ loading, translate, browser }: Omit<Props, "tool
           font-size: 12px;
           line-height: 1.5;
         }
-        .tool-definition-field + .tool-definition-field {
-          border-top: 1px solid var(--border);
-        }
+        .tool-definition-field + .tool-definition-field { border-top: 1px solid var(--border); }
         .tool-definition-field-name {
           display: flex;
           min-width: 0;
@@ -372,36 +339,15 @@ function ToolDefinitionsPanel({ loading, translate, browser }: Omit<Props, "tool
           gap: 2px;
           color: var(--text);
         }
-        .tool-definition-field-label {
-          overflow-wrap: anywhere;
-        }
-        .tool-definition-field-name span:not(.tool-definition-field-label) {
-          color: var(--text-dim);
-          font-size: 10px;
-        }
+        .tool-definition-field-label { overflow-wrap: anywhere; }
+        .tool-definition-field-name span:not(.tool-definition-field-label) { color: var(--text-dim); font-size: 10px; }
         /* Required reads by tier, not by color: the dialog keeps accent for nothing at rest. */
-        .tool-definition-field-name span.required {
-          color: var(--text);
-        }
-        .tool-definition-field-value {
-          min-width: 0;
-          color: var(--text);
-          overflow-wrap: anywhere;
-        }
-        .tool-definition-type {
-          margin-bottom: 2px;
-          color: var(--text-dim);
-          font-size: 11px;
-        }
-        .tool-definition-meta {
-          margin-top: 4px;
-          color: var(--text-dim);
-          font-size: 11px;
-        }
-        .tool-definition-no-parameters {
-          color: var(--text-dim);
-          font-size: 12px;
-        }
+        .tool-definition-field-name span.required { color: var(--text); }
+        .tool-definition-field-value { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+        .tool-definition-type, .tool-definition-meta { color: var(--text-dim); font-size: 11px; }
+        .tool-definition-type { margin-bottom: 2px; }
+        .tool-definition-meta { margin-top: 4px; }
+        .tool-definition-no-parameters { color: var(--text-dim); font-size: 12px; }
         .tool-definition-guidelines {
           margin: 0;
           padding-left: 18px;
@@ -410,35 +356,18 @@ function ToolDefinitionsPanel({ loading, translate, browser }: Omit<Props, "tool
           font-size: 12px;
           line-height: 1.6;
         }
-        .tool-definitions-empty {
-          padding: 14px 12px;
-          color: var(--text-dim);
-          font-size: 12px;
-          overflow-wrap: anywhere;
-        }
-        .tool-definitions-chevron {
-          display: none;
-        }
+        .tool-definitions-empty { padding: 14px 12px; color: var(--text-dim); font-size: 12px; overflow-wrap: anywhere; }
+        .tool-definitions-chevron { display: none; }
         /* Phone: full-screen sheet with push navigation, like the settings sheet.
            The list comes first; a tool opens as its own pane with a back button in the header. */
         @media (max-width: 640px) {
-          .tool-definitions-panel {
-            grid-template-columns: minmax(0, 1fr);
-          }
+          .tool-definitions-panel { grid-template-columns: minmax(0, 1fr); }
           .tool-definitions-panel[data-pane="list"] .tool-definition-detail,
-          .tool-definitions-panel[data-pane="detail"] .tool-definitions-sidebar {
-            display: none;
-          }
+          .tool-definitions-panel[data-pane="detail"] .tool-definitions-sidebar { display: none; }
           /* Same motion as the settings sheet: the pane that appears replays menu-surface-in. */
-          .tool-definitions-panel[data-pane="list"][data-returned] .tool-definitions-sidebar {
-            animation: menu-surface-in var(--motion-fast) var(--ease-out);
-          }
-          .tool-definitions-sidebar {
-            border-right: 0;
-          }
-          .tool-definitions-list {
-            padding: 4px 16px 24px;
-          }
+          .tool-definitions-panel[data-pane="list"][data-returned] .tool-definitions-sidebar { animation: menu-surface-in var(--motion-fast) var(--ease-out); }
+          .tool-definitions-sidebar { border-right: 0; }
+          .tool-definitions-list { padding: 4px 16px 24px; }
           .tool-definitions-item {
             display: grid;
             grid-template-columns: minmax(0, 1fr) auto;
@@ -448,40 +377,19 @@ function ToolDefinitionsPanel({ loading, translate, browser }: Omit<Props, "tool
             padding: 8px 4px;
             border-radius: 0;
           }
-          .tool-definitions-item + .tool-definitions-item {
-            box-shadow: inset 0 1px 0 var(--border);
-          }
+          .tool-definitions-item + .tool-definitions-item { box-shadow: inset 0 1px 0 var(--border); }
           .tool-definitions-item.selected,
-          .tool-definitions-item:not(.selected):hover {
-            background: transparent;
-          }
+          .tool-definitions-item:not(.selected):hover { background: transparent; }
           .tool-definitions-name,
-          .tool-definitions-summary {
-            grid-column: 1;
-          }
-          .tool-definitions-chevron {
-            display: block;
-            grid-column: 2;
-            grid-row: 1 / span 2;
-            color: var(--text-dim);
-          }
-          .tool-definition-scroll {
-            padding: 16px 16px 32px;
-            animation: menu-surface-in var(--motion-fast) var(--ease-out);
-          }
-          .tool-definition-title {
-            display: none;
-          }
-          .tool-definition-field {
-            grid-template-columns: minmax(80px, 0.7fr) minmax(0, 1.3fr);
-            gap: 10px;
-          }
+          .tool-definitions-summary { grid-column: 1; }
+          .tool-definitions-chevron { display: block; grid-column: 2; grid-row: 1 / span 2; color: var(--text-dim); }
+          .tool-definition-scroll { padding: 16px 16px 32px; animation: menu-surface-in var(--motion-fast) var(--ease-out); }
+          .tool-definition-title { display: none; }
+          .tool-definition-field { grid-template-columns: minmax(80px, 0.7fr) minmax(0, 1.3fr); gap: 10px; }
         }
         @media (max-width: 640px) and (prefers-reduced-motion: reduce) {
           .tool-definitions-panel[data-pane="list"][data-returned] .tool-definitions-sidebar,
-          .tool-definition-scroll {
-            animation-name: menu-surface-fade;
-          }
+          .tool-definition-scroll { animation-name: menu-surface-fade; }
         }
       `}</style>
     </div>

@@ -1,5 +1,8 @@
 "use client";
 
+import { requestJson } from "@/lib/fetch-json";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { errorMessage } from "@/lib/errors";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -21,6 +24,7 @@ import { THINKING_LEVELS, THINKING_LEVEL_LABELS } from "@/lib/thinking-levels";
 import { clampThinkingLevelTo } from "@/lib/thinking-level";
 import { exactToolPreset, getToolNamesForPreset } from "@/lib/tool-presets";
 import {
+  shortenPath,
   ConfigButton,
   ConfigSwitch,
   SettingsLoading,
@@ -28,7 +32,7 @@ import {
 } from "./SettingsUi";
 import { ModelSelector } from "./ModelSelector";
 import { Select } from "./Select";
-import { shortenPath, useModelOptions } from "./AgentEditor";
+import { useModelOptions } from "./AgentEditor";
 import { NewSessionCwdControl } from "./ChatWindow";
 import { RoutineSchedulePicker, scheduleDraftProblem } from "./RoutineSchedulePicker";
 import { RoutineOverview } from "./RoutineOverview";
@@ -149,15 +153,10 @@ function bodyFromDraft(draft: Draft, timeZone: string) {
   };
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...init,
-    headers: init?.body ? { "Content-Type": "application/json" } : undefined,
-    cache: "no-store",
-  });
-  const data = await response.json().catch(() => ({})) as T & { error?: string };
-  if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-  return data;
+function useConfirmDiscard() {
+  const { t } = useI18n();
+  const confirm = useConfirm();
+  return useCallback(() => confirm(t("routines.discardConfirm"), { danger: true, confirmLabel: t("common.discard"), cancelLabel: t("common.keepEditing") }), [confirm, t]);
 }
 
 /** One-line schedule summary for the routine cards. */
@@ -210,13 +209,13 @@ export function RoutinesView({ active, cwd, projectPaths, projectNameByRoot, wor
   onOpenSession: (sessionId: string) => void;
 }) {
   const { t, locale } = useI18n();
-  const confirm = useConfirm();
+  const confirmDiscard = useConfirmDiscard();
   const scheduleText = useScheduleText();
   const [data, setData] = useState<RoutinesResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** detail id null = creating a new routine */
   const [page, setPage] = useState<Page>({ kind: "list" });
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const { busy: busyId, run } = useAsyncAction<string>(setError);
   const dirtyRef = useRef(false);
   const setDirty = useCallback((dirty: boolean) => { dirtyRef.current = dirty; }, []);
   const timeZone = data?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -226,7 +225,7 @@ export function RoutinesView({ active, cwd, projectPaths, projectNameByRoot, wor
       setData(await requestJson<RoutinesResponse>("/api/routines"));
       setError(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorMessage(cause));
     }
   }, []);
 
@@ -242,47 +241,28 @@ export function RoutinesView({ active, cwd, projectPaths, projectNameByRoot, wor
   const selected = page.kind === "detail" && page.id ? routines.find((routine) => routine.id === page.id) ?? null : null;
   const showDetail = page.kind === "detail" && (page.id === null || selected !== null);
 
-  const runNow = async (routine: Routine) => {
-    setBusyId(routine.id);
-    setError(null);
-    try {
-      await requestJson(`/api/routines/${routine.id}/run`, { method: "POST" });
-      await refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const runNow = (routine: Routine) => run(routine.id, async () => {
+    await requestJson(`/api/routines/${routine.id}/run`, "POST");
+    await refresh();
+  });
 
-  const setEnabled = async (routine: Routine, enabled: boolean) => {
-    setBusyId(routine.id);
-    setError(null);
-    try {
-      await requestJson(`/api/routines/${routine.id}`, {
-        method: "PATCH",
-        // The stored definition as is: a round trip through the form must not touch the schedule.
-        body: JSON.stringify({ name: routine.name, prompt: routine.prompt, enabled, timeoutMinutes: routine.timeoutMinutes, schedule: routine.schedule, target: routine.target }),
-      });
-      await refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const setEnabled = (routine: Routine, enabled: boolean) => run(routine.id, async () => {
+    const { name, prompt, timeoutMinutes, schedule, target } = routine;
+    await requestJson(`/api/routines/${routine.id}`, "PATCH", { name, prompt, enabled, timeoutMinutes, schedule, target });
+    await refresh();
+  });
 
   // Errors reach the memory editor, which keeps the text being edited.
   const saveMemory = async (routine: Routine, memory: string) => {
-    await requestJson(`/api/routines/${routine.id}/memory`, { method: "PUT", body: JSON.stringify({ memory }) });
+    await requestJson(`/api/routines/${routine.id}/memory`, "PUT", { memory });
     await refresh();
   };
 
-  const discardEdits = async () => {
-    if (dirtyRef.current && !await confirm(t("routines.discardConfirm"), { danger: true, confirmLabel: t("common.discard"), cancelLabel: t("common.keepEditing") })) return false;
+  const discardEdits = useCallback(async () => {
+    if (dirtyRef.current && !await confirmDiscard()) return false;
     setDirty(false);
     return true;
-  };
+  }, [confirmDiscard, setDirty]);
 
   const backToList = async () => {
     if (await discardEdits()) setPage({ kind: "list" });
@@ -299,11 +279,9 @@ export function RoutinesView({ active, cwd, projectPaths, projectNameByRoot, wor
     if (!openRequest || handledOpenRef.current === openRequest) return;
     handledOpenRef.current = openRequest;
     void (async () => {
-      if (dirtyRef.current && !await confirm(t("routines.discardConfirm"), { danger: true, confirmLabel: t("common.discard"), cancelLabel: t("common.keepEditing") })) return;
-      setDirty(false);
-      setPage({ kind: "detail", id: openRequest.id });
+      if (await discardEdits()) setPage({ kind: "detail", id: openRequest.id });
     })();
-  }, [openRequest, confirm, setDirty, t]);
+  }, [openRequest, discardEdits]);
 
   // Only a routine's page has a trail; on the list the page's own title says "Routines".
   const breadcrumb = showDetail && (
@@ -435,6 +413,7 @@ function RoutineDetail({ routine, timeZone, defaultCwd, projectPaths, projectNam
   // An existing routine opens as an overview; the pencil (or a new routine) shows the form.
   const [editing, setEditing] = useState(routine === null);
   const confirm = useConfirm();
+  const confirmDiscard = useConfirmDiscard();
   const [initial, setInitial] = useState<Draft>(() => routine ? draftFromRoutine(routine) : {
     name: "",
     prompt: "",
@@ -450,8 +429,9 @@ function RoutineDetail({ routine, timeZone, defaultCwd, projectPaths, projectNam
     enabled: true,
   });
   const [draft, setDraft] = useState<Draft>(initial);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { busy: saveKey, run: runSave } = useAsyncAction(setError);
+  const saving = saveKey !== null;
   const models = useModelOptions(draft.cwd || defaultCwd);
   const modelOptions = useMemo(() => models.options.map((model) => ({ provider: model.provider, modelId: model.id, name: model.name, modelOrder: model.modelOrder })), [models.options]);
   // Like the chat composer, always show the concrete model and thinking level a run will use.
@@ -549,41 +529,33 @@ function RoutineDetail({ routine, timeZone, defaultCwd, projectPaths, projectNam
     return () => controller.abort();
   }, [draft.cwd]);
 
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      // The server keeps a chat bound since this form loaded (RoutineStore.update).
-      const body = JSON.stringify(bodyFromDraft({ ...draft, enabled: routine?.enabled ?? draft.enabled }, timeZone));
-      const { routine: saved } = routine
-        ? await requestJson<{ routine: Routine }>(`/api/routines/${routine.id}`, { method: "PATCH", body })
-        : await requestJson<{ routine: Routine }>("/api/routines", { method: "POST", body });
-      const next = draftFromRoutine(saved);
-      setSyncedAt(saved.updatedAt);
-      setInitial(next);
-      setDraft(next);
-      setEditing(false);
-      onSaved(saved);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
-  };
+  const save = () => runSave(true, async () => {
+    // The server keeps a chat bound since this form loaded (RoutineStore.update).
+    const body = bodyFromDraft({ ...draft, enabled: routine?.enabled ?? draft.enabled }, timeZone);
+    const { routine: saved } = routine
+      ? await requestJson<{ routine: Routine }>(`/api/routines/${routine.id}`, "PATCH", body)
+      : await requestJson<{ routine: Routine }>("/api/routines", "POST", body);
+    const next = draftFromRoutine(saved);
+    setSyncedAt(saved.updatedAt);
+    setInitial(next);
+    setDraft(next);
+    setEditing(false);
+    onSaved(saved);
+  });
 
   const remove = async () => {
     if (!routine || !await confirm(t("routines.deleteConfirm", { name: routine.name }), { danger: true, confirmLabel: t("i18n.delete") })) return;
     try {
-      await requestJson(`/api/routines/${routine.id}`, { method: "DELETE" });
+      await requestJson(`/api/routines/${routine.id}`, "DELETE");
       onDeleted();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorMessage(cause));
     }
   };
 
   // Same check as a new chat's picker: the server resolves and validates the directory.
   const changeCwd = async (path: string) => {
-    const { cwd: resolved } = await requestJson<{ cwd: string }>("/api/cwd/validate", { method: "POST", body: JSON.stringify({ cwd: path }) });
+    const { cwd: resolved } = await requestJson<{ cwd: string }>("/api/cwd/validate", "POST", { cwd: path });
     // Another project's chat cannot be continued here.
     setDraft((current) => ({ ...current, cwd: resolved, sessionId: current.cwd === resolved ? current.sessionId : null }));
   };
@@ -598,7 +570,7 @@ function RoutineDetail({ routine, timeZone, defaultCwd, projectPaths, projectNam
   // Leaving the form: an existing routine goes back to its overview, a new one to the list.
   const cancelEdit = async () => {
     if (!routine) return onCancel();
-    if (dirty && !await confirm(t("routines.discardConfirm"), { danger: true, confirmLabel: t("common.discard"), cancelLabel: t("common.keepEditing") })) return;
+    if (dirty && !await confirmDiscard()) return;
     setDraft(initial);
     setError(null);
     setEditing(false);
@@ -616,7 +588,7 @@ function RoutineDetail({ routine, timeZone, defaultCwd, projectPaths, projectNam
         busy={busy}
         error={shownError}
         onEdit={() => void (async () => {
-          if (memoryDirty && !await confirm(t("routines.discardConfirm"), { danger: true, confirmLabel: t("common.discard"), cancelLabel: t("common.keepEditing") })) return;
+          if (memoryDirty && !await confirmDiscard()) return;
           setEditing(true);
         })()}
         onDelete={() => void remove()}

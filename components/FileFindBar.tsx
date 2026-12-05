@@ -74,11 +74,7 @@ function matchingRanges({ nodes, starts, text, lower: haystack }: ReturnType<typ
   return ranges;
 }
 
-export function findTextRanges(root: HTMLElement, query: string, limit = MAX_MATCHES): Range[] {
-  return query ? matchingRanges(indexText(root), query.toLocaleLowerCase(), limit) : [];
-}
-
-function createFindCache() {
+export function createFindCache() {
   let root: HTMLElement | null = null;
   let index: ReturnType<typeof indexText> | null = null;
   let observer: MutationObserver | null = null;

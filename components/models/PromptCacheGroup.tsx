@@ -1,5 +1,6 @@
 "use client";
 
+import { errorMessage } from "@/lib/errors";
 import { useEffect, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { readJsonOrThrow } from "@/lib/fetch-json";
@@ -24,7 +25,7 @@ export function PromptCacheGroup() {
         if (data.anthropicTtl) setTtl(data.anthropicTtl);
         else setError(`HTTP ${response.status}`);
       })
-      .catch((cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause)); });
+      .catch((cause) => { if (!cancelled) setError(errorMessage(cause)); });
     return () => { cancelled = true; };
   }, []);
 
@@ -41,7 +42,7 @@ export function PromptCacheGroup() {
       if (!data.anthropicTtl) throw new Error(`HTTP ${response.status}`);
       setTtl(data.anthropicTtl);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorMessage(cause));
     } finally {
       setSaving(false);
     }

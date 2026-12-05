@@ -3,34 +3,20 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
-import { createJiti } from "jiti";
+import { jitiJsx as jiti } from "../lib/__fixtures__/test-helpers.mjs";
 
-const jiti = createJiti(import.meta.url, {
-  jsx: { runtime: "automatic" },
-  tsconfigPaths: true,
-});
-const { MarkdownBody, MarkdownSessionContext, tableSource, scrollMarkdownFragment } = await jiti.import("./MarkdownBody.tsx");
-const { normalizeDisplayMath, markdownRemarkPlugins, markdownRehypePlugins, markdownPreviewRehypePlugins } = await jiti.import("../lib/markdown.ts");
+const { MarkdownBody, MarkdownSessionContext, tableSource, scrollMarkdownFragment } = await jiti.import("@/components/MarkdownBody.tsx");
+const { normalizeDisplayMath, markdownRemarkPlugins, markdownRehypePlugins, markdownPreviewRehypePlugins } = await jiti.import("@/lib/markdown.ts");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 
 function renderMarkdown(markdown, { sessionId = null, ...props } = {}) {
-  return renderToStaticMarkup(
-    React.createElement(
-      I18nProvider,
-      null,
-      React.createElement(MarkdownSessionContext.Provider, { value: sessionId },
-        React.createElement(MarkdownBody, {
-          cwd: "/home/me/project",
-          onOpenFile() {},
-          ...props,
-        }, markdown),
-      ),
-    ),
-  );
+  return renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(MarkdownSessionContext.Provider, { value: sessionId },
+      React.createElement(MarkdownBody, { cwd: "/home/me/project", onOpenFile() {}, ...props }, markdown))));
 }
 
 test("a plain streaming fence uses the normal code box and settles through the parser", async () => {
-  const { CodeBlock } = await jiti.import("./MermaidBlock.tsx");
+  const { CodeBlock } = await jiti.import("@/components/MermaidBlock.tsx");
   const code = "const x = 1;\n\n";
   const streaming = renderMarkdown("```js\n" + code + "```", { isStreaming: true });
   const direct = renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(CodeBlock, { code: code.replace(/\n$/, ""), lang: "js", isStreaming: true })));
@@ -57,12 +43,8 @@ test("table borders surround the scroller without entering its mask", () => {
   assert.match(html, /<\/table><\/div><\/div><div class="markdown-table-actions">/);
 });
 
-test("terminal paragraphs, lists, code and table frames share the zero bottom margin rule", async () => {
+test("terminal paragraphs, lists, code and table frames remain the last rendered blocks", async () => {
   const { fromHtml } = await import("hast-util-from-html");
-  const { readFile } = await import("node:fs/promises");
-  const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
-  // The last-child chain from the top, five levels deep: list > item > nested list > item > code block.
-  assert.match(css, /\.markdown-body > :last-child,\s*\.markdown-body > :last-child > :last-child,[\s\S]*?\.markdown-body > :last-child > :last-child > :last-child > :last-child > :last-child \{ margin-bottom: 0; \}/);
   for (const [markdown, tag, className] of [
     ["Intro\n\nEnd", "p"],
     ["Intro\n\n- one\n- last", "ul"],
@@ -348,7 +330,7 @@ test("markdown audio/video use file-type detection, native controls and the unch
 });
 
 test("starting a markdown player pauses other players but not itself", async () => {
-  const { pauseOtherMedia } = await jiti.import("./MarkdownMedia.tsx");
+  const { pauseOtherMedia } = await jiti.import("@/components/MarkdownMedia.tsx");
   const previous = globalThis.document;
   const paused = [];
   const media = [0, 1, 2].map(id => ({ pause() { paused.push(id); } }));

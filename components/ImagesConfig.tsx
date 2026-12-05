@@ -1,19 +1,22 @@
 "use client";
 
+import { requestJson } from "@/lib/fetch-json";
+import { useCachedResource } from "@/hooks/useCachedResource";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
 import type { Translate } from "@/lib/i18n/types";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { isImeComposing } from "@/lib/ime";
 import { Select } from "./Select";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
-import { getJson, peekJson, settingsUrls } from "@/lib/settings-cache";
+import { settingsUrls } from "@/lib/settings-cache";
 import { IMAGE_CUSTOM_MODEL_PRESETS } from "@/lib/image-generation";
 import type {
   ImageGenerationSettingsConnection,
   ImageGenerationSettingsProvider,
   ImageGenerationSettingsResponse,
 } from "@/lib/api-types";
-import { ConfigButton, ConfigSwitch, CountedTitle, SettingsGroup, SettingsLoading, SettingsRow } from "./SettingsUi";
+import { SettingsMessage, ConfigButton, ConfigSwitch, CountedTitle, SettingsGroup, SettingsLoading, SettingsRow } from "./SettingsUi";
 import { SettingsScopeRow } from "./SettingsScope";
 import { ReloadNotice } from "./ReloadNotice";
 
@@ -42,134 +45,46 @@ export function ImagesConfig({
   const { t } = useI18n();
   const confirm = useConfirm();
   const url = settingsUrls.imageSettings(cwd);
-  // The last reply paints at once; the mount load then revalidates it.
-  const [settings, setSettings] = useState<ImageGenerationSettingsResponse | null>(() => {
-    const reply = peekJson<Partial<ImageGenerationSettingsResponse> & { error?: string }>(url);
-    return reply?.ok && !reply.data.error ? normalizeSettings(reply.data) : null;
-  });
-  // Only the main settings route reports the project switch; connection edits keep it.
-  const [project, setProject] = useState(settings?.project ?? null);
-  const [loading, setLoading] = useState(settings === null);
-  const [saving, setSaving] = useState(false);
+  const { data, setData, loading, error, setError } = useCachedResource<Partial<ImageGenerationSettingsResponse>>(url, { validate: validImageSettings });
+  const settings = data && normalizeSettings(data);
+  const project = settings?.project ?? null;
+  const { busy, run } = useAsyncAction(setError);
+  const saving = busy !== null;
   const [reloadNeeded, setReloadNeeded] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [rename, setRename] = useState<{ id: string; label: string } | null>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setError(null);
-    void (async () => {
-      try {
-        const response = await getJson<Partial<ImageGenerationSettingsResponse> & { error?: string }>(url);
-        if (controller.signal.aborted) return;
-        const data = response.data;
-        if (!response.ok || data.error || typeof data.enabled !== "boolean" || !Array.isArray(data.connections)) {
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        const next = normalizeSettings(data);
-        setSettings(next);
-        setProject(next.project ?? null);
-      } catch (cause) {
-        if (!(cause instanceof DOMException && cause.name === "AbortError")) {
-          setError(cause instanceof Error ? cause.message : String(cause));
-        }
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    })();
-    return () => controller.abort();
-  }, [url]);
-
-  const applyResponse = async (response: Response) => {
-    const data = await response.json() as Partial<ImageGenerationSettingsResponse> & { error?: string };
-    if (!response.ok || data.error || typeof data.enabled !== "boolean" || !Array.isArray(data.connections)) {
-      throw new Error(data.error ?? `HTTP ${response.status}`);
-    }
-    const next = normalizeSettings(data);
-    setSettings(next);
-    if (next.project) setProject(next.project);
+  const mutate = (url: string, method: string, body: object, after: () => void) => run(true, async () => {
+    const next = await requestJson<Partial<ImageGenerationSettingsResponse>>(url, method, body, validImageSettings);
+    setData((current) => ({ ...next, project: next.project ?? current?.project }));
     setReloadNeeded(true);
-  };
+    after();
+  });
 
-  const save = async (body: { enabled?: boolean; default?: string; connections?: Record<string, { enabled: boolean }>; projectEnabled?: boolean }) => {
-    setSaving(true);
-    setError(null);
-    try {
-      const response = await fetch("/api/image-generation/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, ...(cwd ? { cwd } : {}) }),
-      });
-      await applyResponse(response);
+  const connectionsUrl = "/api/image-generation/settings/connections";
+  const save = (body: { enabled?: boolean; default?: string; connections?: Record<string, { enabled: boolean }>; projectEnabled?: boolean }) =>
+    mutate("/api/image-generation/settings", "PUT", { ...body, ...(cwd ? { cwd } : {}) }, () => {
       if (body.enabled !== undefined || body.projectEnabled !== undefined) onChanged?.();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
+    });
+
+  const saveRename = () => {
+    if (!rename || !rename.label.trim()) return setRename(null);
+    return mutate(connectionsUrl, "PUT", { id: rename.id, label: rename.label.trim() }, () => setRename(null));
   };
 
-  const saveRename = async () => {
-    if (!rename || !rename.label.trim()) {
-      setRename(null);
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const response = await fetch("/api/image-generation/settings/connections", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: rename.id, label: rename.label.trim() }),
-      });
-      await applyResponse(response);
-      setRename(null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const saveDraft = async () => {
+  const saveDraft = () => {
     if (!draft) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const response = await fetch("/api/image-generation/settings/connections", {
-        method: draft.mode === "edit" ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draft.mode === "edit"
-          ? { id: draft.id, label: draft.label, provider: draft.provider, model: draft.model }
-          : { label: draft.label, provider: draft.provider, model: draft.model }),
-      });
-      await applyResponse(response);
-      setDraft(null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
+    const { label, provider, model } = draft;
+    return mutate(connectionsUrl, draft.mode === "edit" ? "PUT" : "POST", {
+      label, provider, model, ...(draft.mode === "edit" ? { id: draft.id } : {}),
+    }, () => setDraft(null));
   };
 
   const removeCustom = async (connection: ImageGenerationSettingsConnection) => {
     if (!(await confirm(t("agents.deleteConfirm", { name: connection.label }), { danger: true, confirmLabel: t("i18n.delete") }))) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const response = await fetch("/api/image-generation/settings/connections", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: connection.id }),
-      });
-      await applyResponse(response);
+    await mutate(connectionsUrl, "DELETE", { id: connection.id }, () => {
       if (draft?.mode === "edit" && draft.id === connection.id) setDraft(null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const builtin = settings?.connections.filter((connection) => connection.kind !== "custom") ?? [];
@@ -276,7 +191,7 @@ export function ImagesConfig({
             />
           </SettingsRow>
         )}
-        {error && <p role="alert" className="settings-row-message is-error">{error}</p>}
+        {error && <SettingsMessage>{error}</SettingsMessage>}
       </SettingsGroup>
 
       {activeHere && (
@@ -355,6 +270,8 @@ export function ImagesConfig({
     </>
   );
 }
+
+const validImageSettings = (data: Partial<ImageGenerationSettingsResponse>) => typeof data?.enabled === "boolean" && Array.isArray(data.connections);
 
 function normalizeSettings(data: Partial<ImageGenerationSettingsResponse>): ImageGenerationSettingsResponse {
   return {

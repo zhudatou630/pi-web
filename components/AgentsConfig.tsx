@@ -1,12 +1,17 @@
 "use client";
 
+import { requestJson } from "@/lib/fetch-json";
+import { useCachedResource } from "@/hooks/useCachedResource";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
+import { errorMessage } from "@/lib/errors";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { getJson, peekJson, settingsUrls, type JsonReply } from "@/lib/settings-cache";
+import { settingsUrls } from "@/lib/settings-cache";
 import type { SubagentProfilesResponse, SubagentSettingsResponse } from "@/lib/api-types";
 import { compareSubagentProfiles, subagentProfileSources } from "@/lib/subagent-profile-precedence";
 import type { SubagentProfile } from "@/lib/subagents";
 import {
+  SettingsMessage,
   ConfigButton,
   ConfigPanelShell,
   ConfigSwitch,
@@ -20,54 +25,38 @@ import {
 import { SettingsScopeRow } from "./SettingsScope";
 import { ReloadNotice } from "./ReloadNotice";
 import { AgentsImportDialog } from "./AgentsImportDialog";
-import { AgentDetail, AgentSaveFooter, profileTag, shortenPath, useAgentEditor } from "./AgentEditor";
+import { AgentDetail, AgentSaveFooter, profileTag, useAgentEditor } from "./AgentEditor";
+
+const EMPTY_PROFILES: SubagentProfile[] = [];
+const validSubagentSettings = (data: Partial<SubagentSettingsResponse>) => typeof data?.enabled === "boolean";
 
 export function AgentsConfig({
   cwd,
   sessionId = null,
-  onClose,
   onReloaded,
   onChanged,
-  embedded = false,
 }: {
   cwd: string;
   sessionId?: string | null;
-  onClose: () => void;
   onReloaded?: () => void;
   /** Agent data or switches changed what the Project page shows. */
   onChanged?: () => void;
-  embedded?: boolean;
 }) {
   const { t } = useI18n();
-  // The last replies paint at once; the mount loads then revalidate them.
-  const [seed] = useState(() => {
-    const ok = <T,>(reply: JsonReply<T & { error?: string }> | undefined) => reply?.ok && !reply.data.error ? reply.data : undefined;
-    const settings = ok(peekJson<Partial<SubagentSettingsResponse> & { error?: string }>(settingsUrls.subagentSettings(cwd)));
-    return {
-      profiles: ok(peekJson<Partial<SubagentProfilesResponse> & { error?: string }>(settingsUrls.subagentProfiles(cwd)))?.profiles,
-      settings: typeof settings?.enabled === "boolean" ? settings : undefined,
-    };
-  });
-  const [profiles, setProfiles] = useState<SubagentProfile[]>(seed.profiles ?? []);
+  const { data: profilesData, loading, error: profilesError, reload: reloadProfiles } = useCachedResource<Partial<SubagentProfilesResponse>>(settingsUrls.subagentProfiles(cwd));
+  const profiles = profilesData?.profiles ?? EMPTY_PROFILES;
+  const { data: settings, setData: setSettings, loading: settingsLoading, error: settingsError, setError: setSettingsError } = useCachedResource<Partial<SubagentSettingsResponse>>(
+    settingsUrls.subagentSettings(cwd), { validate: validSubagentSettings },
+  );
+  const builtInEnabled = settings?.enabled ?? true;
+  const project = settings?.project ?? null;
+  const maxConcurrent = settings?.maxConcurrent ?? 10;
+  const { busy, run } = useAsyncAction(setSettingsError);
+  const settingsSaving = busy !== null;
   const [page, setPage] = useState<"list" | "detail">("list");
-  const [loading, setLoading] = useState(!seed.profiles);
-  const [builtInEnabled, setBuiltInEnabled] = useState(seed.settings?.enabled ?? true);
-  const [project, setProject] = useState(seed.settings?.project ?? null);
-  const [maxConcurrent, setMaxConcurrent] = useState(seed.settings?.maxConcurrent ?? 10);
-  const [settingsLoading, setSettingsLoading] = useState(!seed.settings);
-  const [settingsSaving, setSettingsSaving] = useState(false);
-  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [reloadNeeded, setReloadNeeded] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-
-  const fetchProfiles = useCallback(async () => {
-    const response = await getJson<Partial<SubagentProfilesResponse> & { error?: string }>(settingsUrls.subagentProfiles(cwd));
-    const data = response.data;
-    if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
-    const next = data.profiles ?? [];
-    setProfiles(next);
-    return next;
-  }, [cwd]);
+  const fetchProfiles = useCallback(async () => (await reloadProfiles())?.profiles ?? [], [reloadProfiles]);
 
   const editor = useAgentEditor({
     cwd,
@@ -87,78 +76,24 @@ export function AgentsConfig({
     })
     .sort(compareSubagentProfiles), [profiles]);
 
-  useEffect(() => {
-    // The page opens on the list; only a save or restore re-selects the item it touched.
-    setEditorError(null);
-    fetchProfiles()
-      .catch((cause) => setEditorError(cause instanceof Error ? cause.message : String(cause)))
-      .finally(() => setLoading(false));
-  }, [fetchProfiles, setEditorError]);
+  useEffect(() => { setEditorError(profilesError); }, [profilesError, setEditorError]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setSettingsError(null);
-    void (async () => {
-      try {
-        const response = await getJson<Partial<SubagentSettingsResponse> & { error?: string }>(settingsUrls.subagentSettings(cwd));
-        if (controller.signal.aborted) return;
-        const data = response.data;
-        if (!response.ok || data.error || typeof data.enabled !== "boolean") {
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        setBuiltInEnabled(data.enabled);
-        setProject(data.project ?? null);
-        if (typeof data.maxConcurrent === "number") setMaxConcurrent(data.maxConcurrent);
-      } catch (cause) {
-        if (controller.signal.aborted) return;
-        setSettingsError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        if (!controller.signal.aborted) setSettingsLoading(false);
-      }
-    })();
-    return () => controller.abort();
-  }, [cwd]);
-
-  const putSubagentSwitch = async (change: { enabled: boolean } | { projectEnabled: boolean }) => {
-    setSettingsSaving(true);
-    setSettingsError(null);
-    try {
-      const response = await fetch("/api/subagents/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd, ...change }),
-      });
-      const data = await response.json() as Partial<SubagentSettingsResponse> & { error?: string };
-      if (!response.ok || data.error || typeof data.enabled !== "boolean") {
-        throw new Error(data.error ?? `HTTP ${response.status}`);
-      }
-      setBuiltInEnabled(data.enabled);
-      setProject(data.project ?? null);
-      setReloadNeeded(true);
-      onChanged?.();
-    } catch (cause) {
-      setSettingsError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSettingsSaving(false);
-    }
-  };
+  const putSubagentSwitch = (change: { enabled: boolean } | { projectEnabled: boolean }) => run(true, async () => {
+    const data = await requestJson<Partial<SubagentSettingsResponse>>("/api/subagents/settings", "PUT", { cwd, ...change }, validSubagentSettings);
+    setSettings((current) => ({ ...current, enabled: data.enabled, project: data.project }));
+    setReloadNeeded(true);
+    onChanged?.();
+  });
 
   const updateMaxConcurrent = async (value: number) => {
-    setMaxConcurrent(value);
+    setSettings((current) => ({ ...current, maxConcurrent: value }));
     setSettingsError(null);
     try {
-      const response = await fetch("/api/subagents/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ maxConcurrent: value }),
-      });
-      const data = await response.json() as Partial<SubagentSettingsResponse> & { error?: string };
-      if (!response.ok || data.error || typeof data.maxConcurrent !== "number") {
-        throw new Error(data.error ?? `HTTP ${response.status}`);
-      }
-      setMaxConcurrent(data.maxConcurrent);
+      const data = await requestJson<Partial<SubagentSettingsResponse>>("/api/subagents/settings", "PUT", { maxConcurrent: value },
+        data => typeof data?.maxConcurrent === "number");
+      setSettings((current) => ({ ...current, maxConcurrent: data.maxConcurrent }));
     } catch (cause) {
-      setSettingsError(cause instanceof Error ? cause.message : String(cause));
+      setSettingsError(errorMessage(cause));
     }
   };
 
@@ -166,7 +101,7 @@ export function AgentsConfig({
   const activeHere = project?.enabled ?? builtInEnabled;
 
   return (
-    <ConfigPanelShell embedded={embedded} title={t("common.agents")} subtitle={shortenPath(cwd)} closeLabel={t("agents.close")} onClose={onClose}>
+    <ConfigPanelShell title={t("common.agents")}>
       {reloadNeeded && <ReloadNotice sessionId={sessionId} onReloaded={onReloaded} onDone={() => setReloadNeeded(false)} />}
       <div className="settings-scroll">
         <div key={loading ? "loading" : page} className="settings-page">
@@ -194,11 +129,14 @@ export function AgentsConfig({
                     max={32}
                     value={maxConcurrent}
                     disabled={settingsLoading || settingsSaving}
-                    onChange={(event) => setMaxConcurrent(Number(event.target.value))}
+                    onChange={(event) => {
+                      const value = Number(event.target.value);
+                      setSettings((current) => ({ ...current, maxConcurrent: value }));
+                    }}
                     onBlur={() => void updateMaxConcurrent(maxConcurrent)}
                   />
                 </SettingsRow>
-                {settingsError && <p role="alert" className="settings-row-message is-error">{settingsError}</p>}
+                {settingsError && <SettingsMessage>{settingsError}</SettingsMessage>}
               </SettingsGroup>
 
               <SettingsGroup
@@ -211,7 +149,7 @@ export function AgentsConfig({
                 )}
               >
                 {!activeHere && <p role="status" className="settings-row-message">{t("agents.inactiveNotice")}</p>}
-                {editor.error && <p role="alert" className="settings-row-message is-error">{editor.error}</p>}
+                {editor.error && <SettingsMessage>{editor.error}</SettingsMessage>}
                 {loading ? (
                   <SettingsLoading label={t("agents.loading")} />
                 ) : rows.map(({ name, top, tag, label, description }) => (
