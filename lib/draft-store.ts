@@ -1,3 +1,4 @@
+import { getBrowserStorage } from "./browser-storage";
 import { MAX_ATTACHED_IMAGES } from "./image-attachments";
 import { joinQuotedDraft, splitQuotedPrompt } from "./quoted-selection";
 import { joinSkillDraft, skillExpansionToCommand, splitSkillPrefix } from "./slash-display";
@@ -22,17 +23,9 @@ function storageKey(key: string): string {
   return `${STORAGE_PREFIX}${encodeURIComponent(key)}`;
 }
 
-function getStorage(): Storage | null {
-  try {
-    return typeof window === "undefined" ? null : window.sessionStorage;
-  } catch {
-    return null;
-  }
-}
-
 function readStoredDraft(key: string): ChatDraft | null {
   try {
-    const storage = getStorage();
+    const storage = getBrowserStorage("sessionStorage");
     const name = storageKey(key);
     const raw = storage?.getItem(name);
     if (!raw) return null;
@@ -76,7 +69,7 @@ export function setDraft(key: string, draft: ChatDraft): boolean {
     removeStoredDraft(key);
     return true;
   }
-  const storage = getStorage();
+  const storage = getBrowserStorage("sessionStorage");
   if (!storage) return false;
   const previous = imageWrites.get(key);
   let name: string;
@@ -109,7 +102,7 @@ function removeStoredDraft(key: string): void {
   imageWrites.delete(key);
   try {
     const name = storageKey(key);
-    const storage = getStorage();
+    const storage = getBrowserStorage("sessionStorage");
     storage?.removeItem(name);
     storage?.removeItem(`${name}:images`);
   } catch {
@@ -162,7 +155,7 @@ export function clearAllDrafts(): void {
   editTargets.clear();
   issuedCommands.clear();
   try {
-    const storage = getStorage();
+    const storage = getBrowserStorage("sessionStorage");
     if (!storage) return;
     for (let i = storage.length - 1; i >= 0; i--) {
       const key = storage.key(i);

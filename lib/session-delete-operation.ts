@@ -6,7 +6,7 @@ import { commitSessionDeletes, readSessionFileRecord, reparentSessionRecord, typ
 import { resolveSessionPath, readSessionHeader, invalidateSessionPathCache, invalidateSessionListCache } from "./session-reader";
 import { getRpcSession, reserveRpcSessionFileMutation } from "./rpc-manager";
 import { isPathWithinRoots } from "./path-security";
-import { sessionPathKey } from "./session-path";
+import { sessionPathKey } from "./paths";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { removeSidebarSessions, SESSION_ID_PATTERN } from "./sidebar-state";
 

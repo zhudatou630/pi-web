@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { promisify } from "util";
 import { TEXT_PREVIEW_MAX_BYTES } from "./file-types";
-import { readOnlyGitEnvironment } from "./git-environment";
+import { readOnlyGitEnvironment } from "./host-environment";
 import type {
   GitFileDiffResponse,
   GitFileStatus,

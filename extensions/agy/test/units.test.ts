@@ -159,12 +159,10 @@ test("queued wakes stay strictly FIFO across a closed head", () => {
 
 test("thinking level mapping clamps to what the model offers", () => {
   const flash = ["low", "medium", "high"];
-  assert.equal(mapThinkingLevel("high", flash), "high");
-  assert.equal(mapThinkingLevel("xhigh", flash), "high");
-  assert.equal(mapThinkingLevel("max", ["low", "medium", "high", "xhigh"]), "xhigh");
-  assert.equal(mapThinkingLevel("minimal", flash), "low");
-  assert.equal(mapThinkingLevel(undefined, flash), "low");
-  assert.equal(mapThinkingLevel("high", []), undefined);
+  for (const [level, choices, expected] of [
+    ["high", flash, "high"], ["xhigh", flash, "high"], ["max", [...flash, "xhigh"], "xhigh"],
+    ["minimal", flash, "low"], [undefined, flash, "low"], ["high", [], undefined],
+  ] as const) assert.equal(mapThinkingLevel(level, [...choices]), expected);
 });
 
 test("pi model defs: levels agy lacks are null, models without levels are not reasoning", () => {
@@ -258,31 +256,32 @@ test("unified diff trims long context to 4 lines and splits distant edits into s
   assert.doesNotMatch(largePatch, /row-5000/);
 });
 
-test("edit diff: unique snippet gets real line numbers, ambiguous or empty does not", async () => {
+test("edit diff: unique snippet gets real line numbers, ambiguous or empty does not", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agyacp-diff-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, "f.txt");
+  const edit = (toolCallId: string, oldText: string, newText: string) => mirrorResult(mergeToolUpdate(undefined, {
+    toolCallId, kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText, newText }],
+  }));
   fs.writeFileSync(file, "one\ntwo\nhello world\nfour\n");
-  const s = mergeToolUpdate(undefined, { toolCallId: "t", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "hi\n", newText: "hello world\n" }] });
-  const r = await mirrorResult(s);
+  const r = await edit("t", "hi\n", "hello world\n");
   assert.match(r.details.patch, /@@ -3,1 \+3,1 @@\n-hi\n\+hello world\n/);
   assert.equal(r.details.agy.lineNumbersUnknown, undefined);
   fs.writeFileSync(file, "x\nreturn;\ny\nreturn;\n");
-  const dup = mergeToolUpdate(undefined, { toolCallId: "d", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "a\n", newText: "return;\n" }] });
-  assert.equal((await mirrorResult(dup)).details.agy.lineNumbersUnknown, true);
-  const del = mergeToolUpdate(undefined, { toolCallId: "r", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "x\n", newText: "" }] });
-  assert.equal((await mirrorResult(del)).details.agy.lineNumbersUnknown, true);
+  assert.equal((await edit("d", "a\n", "return;\n")).details.agy.lineNumbersUnknown, true);
+  assert.equal((await edit("r", "x\n", "")).details.agy.lineNumbersUnknown, true);
   // mid-file snippet without trailing newline must not claim EOF
   fs.writeFileSync(file, "one\ntwo\nconst x = 4;\nfour\n");
-  const mid = await mirrorResult(mergeToolUpdate(undefined, { toolCallId: "m", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "const x = 3;", newText: "const x = 4;" }] }));
+  const mid = await edit("m", "const x = 3;", "const x = 4;");
   assert.match(mid.details.patch, /@@ -3,1 \+3,1 @@\n-const x = 3;\n\+const x = 4;\n$/);
   assert.doesNotMatch(mid.details.patch, /No newline at end of file/);
   // snippet reaching EOF without trailing newline keeps the EOF marker
   fs.writeFileSync(file, "one\nlast-new");
-  const eof = await mirrorResult(mergeToolUpdate(undefined, { toolCallId: "e", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "last-old\n", newText: "last-new" }] }));
+  const eof = await edit("e", "last-old\n", "last-new");
   assert.match(eof.details.patch, /-last-old\n\+last-new\n\\ No newline at end of file\n$/);
   // over 1 MiB: not read for line numbers, the snippet diff still shows
   fs.writeFileSync(file, "y".repeat(1024 * 1024) + "\nunique line\n");
-  const big = await mirrorResult(mergeToolUpdate(undefined, { toolCallId: "b", kind: "edit", status: "completed", content: [{ type: "diff", path: file, oldText: "old\n", newText: "unique line\n" }] }));
+  const big = await edit("b", "old\n", "unique line\n");
   assert.equal(big.details.agy.lineNumbersUnknown, true);
   assert.match(big.details.patch, /-old\n\+unique line\n/);
 });
@@ -556,11 +555,10 @@ test("watchdog: a held reply is released after long silence, a silent prompt is 
   assert.equal(d.watchdog(false, dat(11), TIMING), "ok", "built-in subagent work gets 30 minutes of silence");
   assert.equal(d.watchdog(false, dat(29), TIMING), "ok");
   assert.equal(d.watchdog(false, dat(31), TIMING), "stuck");
-  assert.equal(dispatchesBackgroundAgent({ id: "1", name: "invoke_subagent", status: "completed", content: [], locations: [] }), true);
-  assert.equal(dispatchesBackgroundAgent({ id: "2", name: "send_message", status: "completed", content: [], locations: [] }), true);
-  assert.equal(dispatchesBackgroundAgent({ id: "3", name: "run_workflow", status: "completed", content: [], locations: [] }), true);
-  assert.equal(dispatchesBackgroundAgent({ id: "4", name: "invoke_subagent", status: "failed", content: [], locations: [] }), false);
-  assert.equal(dispatchesBackgroundAgent({ id: "5", name: "read_file", status: "completed", content: [], locations: [] }), false);
+  for (const [id, name, status, expected] of [
+    ["1", "invoke_subagent", "completed", true], ["2", "send_message", "completed", true], ["3", "run_workflow", "completed", true],
+    ["4", "invoke_subagent", "failed", false], ["5", "read_file", "completed", false],
+  ] as const) assert.equal(dispatchesBackgroundAgent({ id, name, status, content: [], locations: [] }), expected);
 });
 
 test("Turn.hold catches single- and multi-line agy reports after thought chunks, invariant to chunk splits", () => {
@@ -587,11 +585,7 @@ test("Turn.hold catches single- and multi-line agy reports after thought chunks,
 
   // Ordinary multi-line prose starting with "\n⚠ …\n" is NOT treated as an error, whether single-chunk or split
   const prose = "\n⚠ Back up first.\nThen restart.\n";
-  for (const parts of [
-    [prose],
-    ["\n⚠ Back up first.\n", "Then restart.\n"],
-    ["\n⚠ Back up first.", "\nThen restart.\n"],
-  ]) {
+  for (const parts of [[prose], ["\n⚠ Back up first.\n", "Then restart.\n"], ["\n⚠ Back up first.", "\nThen restart.\n"]]) {
     const t = new Turn();
     for (const part of parts) feed(t, chunk("agent_message_chunk", part));
     assert.equal(t.reported, undefined);

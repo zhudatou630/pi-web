@@ -33,14 +33,9 @@ export const MIRROR_TOOLS = ["agy_bash", "agy_edit", "agy_write", "agy_read", "a
 
 export function mergeToolUpdate(prev: ToolState | undefined, u: any): ToolState {
   const s: ToolState = prev ?? { id: u.toolCallId, status: "pending", content: [], locations: [] };
-  if (u.kind) s.kind = u.kind;
-  if (u.name) s.name = u.name;
-  if (u.title) s.title = u.title;
-  if (u.status) s.status = u.status;
-  if (u.rawInput !== undefined) s.rawInput = u.rawInput;
-  if (u.rawOutput !== undefined) s.rawOutput = u.rawOutput;
-  if (Array.isArray(u.content)) s.content = u.content;
-  if (Array.isArray(u.locations)) s.locations = u.locations;
+  for (const key of ["kind", "name", "title", "status"] as const) if (u[key]) s[key] = u[key];
+  for (const key of ["rawInput", "rawOutput"] as const) if (u[key] !== undefined) s[key] = u[key];
+  for (const key of ["content", "locations"] as const) if (Array.isArray(u[key])) s[key] = u[key];
   return s;
 }
 
@@ -194,7 +189,7 @@ export function mirrorCall(s: ToolState): { name: string; args: Record<string, a
   if (entries) return { name: "agy_todo", args: { entries } };
   const input = inputOf(s);
   const mcpTitle = externalMcpTitle(s.name, input, s.title);
-  const special = isSpecialMirror(s, input);
+  const special = mcpTitle || isSubagentTool(s.name) || followupTitle(s.name);
   // Explicit MCP / subagent identities take precedence over generic ACP kinds (e.g. call_mcp_tool with kind="execute").
   if (s.kind === "execute" && !special) {
     const command = pick(input, "CommandLine", "command", "Command", "cmd") ?? s.title ?? "";
@@ -379,18 +374,7 @@ type RawDiffOp = { type: "eq" | "del" | "ins"; text: string };
 type IndexedDiffOp = RawDiffOp & { oldIndex: number; newIndex: number };
 
 function linesWithEol(text: string): string[] {
-  if (text === "") return [];
-  const norm = text.replace(/\r\n/g, "\n");
-  const out: string[] = [];
-  let start = 0;
-  for (let i = 0; i < norm.length; i++) {
-    if (norm.charCodeAt(i) === 10) {
-      out.push(norm.slice(start, i + 1));
-      start = i + 1;
-    }
-  }
-  if (start < norm.length) out.push(norm.slice(start));
-  return out;
+  return text.replace(/\r\n/g, "\n").match(/[^\n]*\n|[^\n]+$/g) ?? [];
 }
 
 /** Longest increasing subsequence of unique common lines (patience anchors). */

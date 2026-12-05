@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { writePrivateFileAtomicSync } from "./atomic-file";
+import { readJsonObjectSync, writeJsonAtomicSync } from "./atomic-file";
 import type { ProjectFeatureState } from "./api-types";
 import { projectFeatureState, withProjectOverride } from "./project-feature-switch";
 
@@ -33,10 +33,7 @@ export function getSubagentSettingsPath(agentDir = getAgentDir()): string {
 
 function readStoredSettings(settingsPath: string): StoredSubagentSettings {
   if (!existsSync(settingsPath)) return {};
-  const parsed: unknown = JSON.parse(readFileSync(settingsPath, "utf8"));
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Invalid subagent settings: expected an object");
-  }
+  const parsed = readJsonObjectSync(settingsPath, "Invalid subagent settings: expected an object");
   return parsed as StoredSubagentSettings;
 }
 
@@ -80,7 +77,7 @@ export function writeProjectSubagentsEnabled(
   const stored = readStoredSettings(settingsPath);
   const next = withProjectOverride({ ...stored, version: 1 }, projectRoot, enabled, stored.builtInEnabled !== false);
   mkdirSync(dirname(settingsPath), { recursive: true });
-  writePrivateFileAtomicSync(settingsPath, JSON.stringify(next, null, 2), 0o600, { followSymlinks: true });
+  writeJsonAtomicSync(settingsPath, next, { followSymlinks: true });
 }
 
 export function writeBuiltInSubagentsEnabled(
@@ -89,11 +86,11 @@ export function writeBuiltInSubagentsEnabled(
 ): SubagentSettings {
   const stored = readStoredSettings(settingsPath);
   mkdirSync(dirname(settingsPath), { recursive: true });
-  writePrivateFileAtomicSync(settingsPath, JSON.stringify({
+  writeJsonAtomicSync(settingsPath, {
     ...stored,
     version: 1,
     builtInEnabled: enabled,
-  }, null, 2), 0o600, { followSymlinks: true });
+  }, { followSymlinks: true });
   return readSubagentSettings(settingsPath);
 }
 
@@ -106,10 +103,10 @@ export function writeSubagentMaxConcurrent(
   }
   const stored = readStoredSettings(settingsPath);
   mkdirSync(dirname(settingsPath), { recursive: true });
-  writePrivateFileAtomicSync(settingsPath, JSON.stringify({
+  writeJsonAtomicSync(settingsPath, {
     ...stored,
     version: 1,
     maxConcurrent,
-  }, null, 2), 0o600, { followSymlinks: true });
+  }, { followSymlinks: true });
   return readSubagentSettings(settingsPath);
 }

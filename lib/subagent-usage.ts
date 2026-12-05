@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 import { stat, readFile } from "fs/promises";
 import { listAllSessions } from "./session-reader";
 import { billedTokens } from "./session-stats";
@@ -16,15 +17,11 @@ interface CachedFileUsage {
   cost: number;
 }
 
-declare global {
   // ponytail: entries of deleted files linger until restart; prune if the map ever matters.
-  var __piSubagentUsageCache: Map<string, CachedFileUsage> | undefined;
-}
-
 /** Recorded usage of one session file, reparsed only when its size or mtime changes. */
 async function fileUsage(path: string): Promise<CachedFileUsage> {
   const { size, mtimeMs } = await stat(path);
-  const cache = (globalThis.__piSubagentUsageCache ??= new Map());
+  const cache = getGlobalSingleton<Map<string, CachedFileUsage>>("__piSubagentUsageCache", () => new Map());
   const cached = cache.get(path);
   if (cached && cached.size === size && cached.mtimeMs === mtimeMs) return cached;
   let tokens = 0, cost = 0;

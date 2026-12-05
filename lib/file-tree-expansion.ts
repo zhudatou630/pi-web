@@ -1,3 +1,5 @@
+import { getBrowserStorage, writeStorage, type StorageLike } from "./browser-storage";
+
 /**
  * Open folders of the file tree, remembered per cwd so switching projects and
  * back keeps them. A cwd without open folders is forgotten, and at most 20 cwds
@@ -8,15 +10,6 @@ export const FILE_TREE_EXPANSION_STORAGE_KEY = "pi-web:file-tree-expansion";
 export const MAX_REMEMBERED_FILE_TREE_CWDS = 20;
 
 type ExpansionEntry = { cwd: string; paths: string[] };
-type ExpansionStorage = Pick<Storage, "getItem" | "setItem">;
-
-function browserStorage(): ExpansionStorage | undefined {
-  try {
-    return typeof window === "undefined" ? undefined : window.localStorage;
-  } catch {
-    return undefined;
-  }
-}
 
 function isEntry(value: unknown): value is ExpansionEntry {
   if (typeof value !== "object" || value === null) return false;
@@ -25,7 +18,7 @@ function isEntry(value: unknown): value is ExpansionEntry {
     && entry.paths.every((path) => typeof path === "string");
 }
 
-function readEntries(storage: ExpansionStorage | undefined): ExpansionEntry[] {
+function readEntries(storage: StorageLike | null | undefined): ExpansionEntry[] {
   try {
     const value: unknown = JSON.parse(storage?.getItem(FILE_TREE_EXPANSION_STORAGE_KEY) ?? "[]");
     return Array.isArray(value) ? value.filter(isEntry) : [];
@@ -35,7 +28,7 @@ function readEntries(storage: ExpansionStorage | undefined): ExpansionEntry[] {
 }
 
 /** The folders open under cwd when it was last left, most recent first in storage. */
-export function readExpandedPaths(cwd: string, storage: ExpansionStorage | undefined = browserStorage()): string[] {
+export function readExpandedPaths(cwd: string, storage: StorageLike | null | undefined = getBrowserStorage()): string[] {
   return readEntries(storage).find((entry) => entry.cwd === cwd)?.paths ?? [];
 }
 
@@ -43,13 +36,9 @@ export function readExpandedPaths(cwd: string, storage: ExpansionStorage | undef
 export function rememberExpandedPaths(
   cwd: string,
   paths: readonly string[],
-  storage: ExpansionStorage | undefined = browserStorage(),
+  storage: StorageLike | null | undefined = getBrowserStorage(),
 ): void {
   const others = readEntries(storage).filter((entry) => entry.cwd !== cwd);
   const entries = paths.length > 0 ? [{ cwd, paths: [...paths] }, ...others] : others;
-  try {
-    storage?.setItem(FILE_TREE_EXPANSION_STORAGE_KEY, JSON.stringify(entries.slice(0, MAX_REMEMBERED_FILE_TREE_CWDS)));
-  } catch {
-    // Quota or a disabled store: the tree simply starts collapsed next time.
-  }
+  writeStorage(storage, FILE_TREE_EXPANSION_STORAGE_KEY, () => JSON.stringify(entries.slice(0, MAX_REMEMBERED_FILE_TREE_CWDS)));
 }

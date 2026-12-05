@@ -1,9 +1,10 @@
+import { getGlobalSingleton } from "./server-singleton";
 import { createReadStream, existsSync, readFileSync, statSync } from "fs";
 import { readdir, stat } from "fs/promises";
 import { join } from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
-import { sessionPathKey } from "./session-path";
+import { sessionPathKey } from "./paths";
 import { MIN_DECODE_MS, MODEL_TIMING_TYPE, isDeferredToolStep, parseTimingCalls, type TimingCall } from "./model-timing";
 import { billedTokens } from "./session-stats";
 import { dayKey } from "./usage-view";
@@ -398,7 +399,6 @@ interface ScanState {
 }
 
 declare global {
-  var __piUsageCache: Map<string, CacheEntry> | undefined;
   var __piUsageScanState: ScanState | undefined;
 }
 
@@ -422,7 +422,7 @@ function readCacheFile(): Map<string, CacheEntry> {
 }
 
 function getCache(): Map<string, CacheEntry> {
-  return globalThis.__piUsageCache ??= readCacheFile();
+  return getGlobalSingleton<Map<string, CacheEntry>>("__piUsageCache", readCacheFile);
 }
 
 /** The dev server and the installed service share this file; keep what the other one recorded. */

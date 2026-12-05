@@ -1,5 +1,6 @@
+import { getGlobalSingleton } from "./server-singleton";
 import { EXTENSION_REPORTED_CODE } from "./agent-client";
-import { assertAppNotUpdating } from "./app-update-state";
+import { assertAppNotUpdating } from "./app-update";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, getPackageDir, initTheme, loadProjectContextFiles, SessionManager, SettingsManager, Theme, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
@@ -232,8 +233,7 @@ const THINKING_LEVEL_NAMES = new Set<ThinkingLevel>(VALID_THINKING_LEVELS);
 const DEFAULT_THINKING_LEVEL: ThinkingLevel = "medium";
 const isThinkingLevel = (value: unknown): value is ThinkingLevel => THINKING_LEVEL_NAMES.has(value as ThinkingLevel);
 
-// custom() keeps the historical unstyled theme so overlay dialogs stay unchanged.
-class PlainTextTheme extends Theme {
+class ExtensionTheme extends Theme {
   constructor() {
     super(
       { muted: "", text: "", thinkingXhigh: "", searchMatchText: "" } as ConstructorParameters<typeof Theme>[0],
@@ -241,7 +241,10 @@ class PlainTextTheme extends Theme {
       "truecolor",
     );
   }
+}
 
+// custom() keeps the historical unstyled theme so overlay dialogs stay unchanged.
+class PlainTextTheme extends ExtensionTheme {
   override fg(...[, text]: Parameters<Theme["fg"]>): string { return text; }
   override bg(...[, text]: Parameters<Theme["bg"]>): string { return text; }
   override bold(text: string): string { return text; }
@@ -260,15 +263,9 @@ class PlainTextTheme extends Theme {
 const PLAIN_TEXT_THEME = new PlainTextTheme();
 const CUSTOM_UI_KEYBINDINGS = new TuiKeybindingsManager(TUI_KEYBINDINGS);
 
-class WebExtensionTheme extends Theme {
-  constructor() {
-    super(
-      { muted: "", text: "", thinkingXhigh: "", searchMatchText: "" } as ConstructorParameters<typeof Theme>[0],
-      { selectedBg: "" } as ConstructorParameters<typeof Theme>[1],
-      "truecolor",
-    );
-  }
+const WEB_THEME_FG = new Map<string, number>([["accent", 34], ["success", 32], ["error", 31], ["warning", 33], ["muted", 90], ["dim", 90]]);
 
+class WebExtensionTheme extends ExtensionTheme {
   override fg(color: Parameters<Theme["fg"]>[0], text: string): string {
     return `${this.getFgAnsi(color)}${text}\x1b[39m`;
   }
@@ -280,12 +277,7 @@ class WebExtensionTheme extends Theme {
   override underline(text: string): string { return `\x1b[4m${text}\x1b[24m`; }
   override strikethrough(text: string): string { return `\x1b[9m${text}\x1b[29m`; }
   override getFgAnsi(color: Parameters<Theme["fg"]>[0]): string {
-    if (color === "accent") return "\x1b[34m";
-    if (color === "success") return "\x1b[32m";
-    if (color === "error") return "\x1b[31m";
-    if (color === "warning") return "\x1b[33m";
-    if (color === "muted" || color === "dim") return "\x1b[90m";
-    return "\x1b[39m";
+    return `\x1b[${WEB_THEME_FG.get(color) ?? 39}m`;
   }
   override getBgAnsi(color: Parameters<Theme["bg"]>[0]): string {
     return color === "selectedBg" ? "\x1b[100m" : "\x1b[49m";
@@ -1569,23 +1561,12 @@ export class AgentSessionWrapper {
         return this.recallQueue();
       }
 
-      case "steer": {
-        const steerImages = command.images as PromptImage[] | undefined;
-        const steerMessage = expandMultiSkillCommand(
-          command.message as string,
-          this.inner.resourceLoader?.getSkills?.()?.skills ?? [],
-        );
-        await this.inner.steer(steerMessage, steerImages?.length ? steerImages : undefined, { source: "rpc" });
-        return null;
-      }
-
+      case "steer":
       case "follow_up": {
-        const followImages = command.images as PromptImage[] | undefined;
-        const followMessage = expandMultiSkillCommand(
-          command.message as string,
-          this.inner.resourceLoader?.getSkills?.()?.skills ?? [],
-        );
-        await this.inner.followUp(followMessage, followImages?.length ? followImages : undefined, { source: "rpc" });
+        const images = command.images as PromptImage[] | undefined;
+        const message = expandMultiSkillCommand(command.message as string, this.inner.resourceLoader?.getSkills?.()?.skills ?? []);
+        const method = command.type === "steer" ? "steer" : "followUp";
+        await this.inner[method](message, images?.length ? images : undefined, { source: "rpc" });
         return null;
       }
 
@@ -2163,6 +2144,15 @@ export class AgentSessionWrapper {
     return this.subscriptions.some((subscription) => subscription.keepAlive);
   }
 
+  private emitUiRequest(request: ExtensionUiRequestBody): void {
+    this.emit({ type: "extension_ui_request", id: randomUUID(), ...request } as ExtensionUiRequest as AgentEvent);
+  }
+
+  private retainStartupNotice(event: AgentEvent, retain = true): void {
+    if (retain) this.undeliveredNotices.push({ event, at: Infinity });
+    this.emit(event, true);
+  }
+
   private createExtensionUiContext(): ExtensionUiContextLike {
     return {
       select: (title, options, opts) => this.requestExtensionUi(
@@ -2210,10 +2200,7 @@ export class AgentSessionWrapper {
           if (retained.some((item) => item.event.id === id)) return;
           const event = { ...notice, id } as ExtensionUiRequest as AgentEvent;
           // Bound replay retention without suppressing live delivery or consuming diagnostic error slots.
-          if (retained.length < MAX_UNDELIVERED_NOTICES) {
-            this.undeliveredNotices.push({ event, at: Infinity });
-          }
-          this.emit(event, true);
+          this.retainStartupNotice(event, retained.length < MAX_UNDELIVERED_NOTICES);
           return;
         }
         const event = { ...notice, id: randomUUID() };
@@ -2224,52 +2211,23 @@ export class AgentSessionWrapper {
         this.emit(event);
       },
       onTerminalInput: () => () => {},
-      setStatus: (key, text) => {
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "setStatus",
-          statusKey: key,
-          statusText: text,
-        } as ExtensionUiRequest as AgentEvent);
-      },
+      setStatus: (key, text) => this.emitUiRequest({ method: "setStatus", statusKey: key, statusText: text }),
       setWorkingMessage: () => {},
       setWorkingVisible: () => {},
       setWorkingIndicator: () => {},
       setHiddenThinkingLabel: () => {},
       setWidget: (key, content, options) => {
         if (content !== undefined && !Array.isArray(content)) return;
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "setWidget",
-          widgetKey: key,
-          widgetLines: content,
-          widgetPlacement: options?.placement,
-        } as ExtensionUiRequest as AgentEvent);
+        this.emitUiRequest({ method: "setWidget", widgetKey: key, widgetLines: content, widgetPlacement: options?.placement });
       },
       setFooter: () => {},
       setHeader: () => {},
-      setTitle: (title) => {
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "setTitle",
-          title,
-        } as ExtensionUiRequest as AgentEvent);
-      },
+      setTitle: (title) => this.emitUiRequest({ method: "setTitle", title }),
       custom: <T = unknown>(factory: unknown, options?: unknown) => this.requestExtensionCustomUi<T>(factory, options),
       pasteToEditor: (text) => {
         this.emit({ type: "editor_paste", text });
       },
-      setEditorText: (text) => {
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "set_editor_text",
-          text,
-        } as ExtensionUiRequest as AgentEvent);
-      },
+      setEditorText: (text) => this.emitUiRequest({ method: "set_editor_text", text }),
       getEditorText: () => "",
       addAutocompleteProvider: () => {},
       setEditorComponent: () => {},
@@ -2302,13 +2260,7 @@ export class AgentSessionWrapper {
             ? "Wait for compaction to finish before reloading."
             : null;
         if (busy) {
-          this.emit({
-            type: "extension_ui_request",
-            id: randomUUID(),
-            method: "notify",
-            notifyType: "warning",
-            message: busy,
-          } as ExtensionUiRequest as AgentEvent);
+          this.emitUiRequest({ method: "notify", notifyType: "warning", message: busy });
           return;
         }
         this.syncProjectTrust();
@@ -2333,8 +2285,7 @@ export class AgentSessionWrapper {
       type: "extension_ui_request", id: `extension-diagnostic:${this.sessionId}:${this.diagnosticGeneration}:overflow`,
       method: "notify", notifyType: "warning", message: "", messageKey: "chat.extensionIssuesOmitted",
     } : { ...event, id };
-    this.undeliveredNotices.push({ event: notice, at: Infinity });
-    this.emit(notice, true);
+    this.retainStartupNotice(notice);
   }
 
   reportExtensionIssues(diagnostics?: Parameters<typeof collectExtensionIssues>[0]["diagnostics"], modelsJsonError?: string): void {
@@ -2391,15 +2342,10 @@ type SessionStartLock = Promise<{ session: AgentSessionWrapper; realSessionId: s
 
 declare global {
   var __piSessions: Map<string, AgentSessionWrapper> | undefined;
-  var __piStartLocks: Map<string, SessionStartLock> | undefined;
-  var __piStartingSessionCwds: Map<string, number> | undefined;
-  var __piSessionFileMutations: Set<string> | undefined;
-  var __piPausedAutomaticFollowUps: Set<string> | undefined;
 }
 
 function getPausedAutomaticFollowUps(): Set<string> {
-  if (!globalThis.__piPausedAutomaticFollowUps) globalThis.__piPausedAutomaticFollowUps = new Set();
-  return globalThis.__piPausedAutomaticFollowUps;
+  return getGlobalSingleton<Set<string>>("__piPausedAutomaticFollowUps", () => new Set());
 }
 
 function getRegistry(): Map<string, AgentSessionWrapper> {
@@ -2480,8 +2426,7 @@ export function sendSubagentUiMessage(sessionId: string, message: string) {
 export { isSubagentQueued };
 
 function getLocks(): Map<string, SessionStartLock> {
-  if (!globalThis.__piStartLocks) globalThis.__piStartLocks = new Map();
-  return globalThis.__piStartLocks;
+  return getGlobalSingleton<Map<string, SessionStartLock>>("__piStartLocks", () => new Map());
 }
 
 function assertSessionFileExists(sessionId: string, sessionFile: string): void {
@@ -2549,8 +2494,7 @@ function normalizeRpcCwd(cwd: string): string {
 }
 
 function getStartingSessionCwds(): Map<string, number> {
-  if (!globalThis.__piStartingSessionCwds) globalThis.__piStartingSessionCwds = new Map();
-  return globalThis.__piStartingSessionCwds;
+  return getGlobalSingleton<Map<string, number>>("__piStartingSessionCwds", () => new Map());
 }
 
 function trackStartingSession(cwd: string): () => void {
@@ -2595,8 +2539,7 @@ export function releaseRpcSessionForExternalWrite(sessionId: string): boolean {
 }
 
 function getSessionFileMutations(): Set<string> {
-  if (!globalThis.__piSessionFileMutations) globalThis.__piSessionFileMutations = new Set();
-  return globalThis.__piSessionFileMutations;
+  return getGlobalSingleton<Set<string>>("__piSessionFileMutations", () => new Set());
 }
 
 export function isRpcSessionFileMutationReserved(sessionId: string): boolean {
@@ -2953,21 +2896,18 @@ export async function destroyRpcSessionsForCwd(cwd: string): Promise<number> {
   return sessions.length;
 }
 
-export function getRunningRpcSessionIds(): string[] {
-  const ids = new Set<string>();
-  for (const [sessionId, session] of getRegistry()) {
-    if (session.isRunning()) ids.add(session.sessionId || sessionId);
-  }
+function collectRpcSessionIds(include: (session: AgentSessionWrapper) => boolean | undefined, ids = new Set<string>()): string[] {
+  for (const [id, session] of getRegistry()) if (include(session)) ids.add(session.sessionId || id);
   return [...ids];
+}
+
+export function getRunningRpcSessionIds(): string[] {
+  return collectRpcSessionIds((session) => session.isRunning());
 }
 
 /** Subset of getRunningRpcSessionIds(): the runs waiting on a person, so the sidebar can tell them apart. */
 export function getAwaitingInputRpcSessionIds(): string[] {
-  const ids = new Set<string>();
-  for (const [sessionId, session] of getRegistry()) {
-    if (session.isAwaitingInput?.()) ids.add(session.sessionId || sessionId);
-  }
-  return [...ids];
+  return collectRpcSessionIds((session) => session.isAwaitingInput?.());
 }
 
 /** Session id -> what a waiting run asks (truncated), for the sidebar row's title and menu header. */
@@ -2992,13 +2932,7 @@ export function getCacheKeepaliveRpcSessions(): Record<string, number> {
 
 export function getCompletionNotificationSuppressedRpcSessionIds(): string[] {
   // Stop survives wrapper replacement and pauses reports until an accepted user prompt.
-  const ids = new Set(getPausedAutomaticFollowUps());
-  for (const [sessionId, session] of getRegistry()) {
-    if (session.isRunning() && session.hasSuppressedCompletionNotifications()) {
-      ids.add(session.sessionId || sessionId);
-    }
-  }
-  return [...ids];
+  return collectRpcSessionIds((session) => session.isRunning() && session.hasSuppressedCompletionNotifications(), new Set(getPausedAutomaticFollowUps()));
 }
 
 function openParentModelRuntime(entries: readonly SessionEntry[]): ModelRuntime | undefined {

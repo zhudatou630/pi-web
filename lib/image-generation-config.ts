@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { writePrivateFileAtomicSync } from "./atomic-file";
+import { readJsonObjectSync, writeJsonAtomicSync } from "./atomic-file";
 import { type ImageCapabilities, type ImageConfigView, type ImageConnectionView } from "./image-generation";
 import { readModelsConfig } from "./models-config-store";
 import type { ProjectFeatureState } from "./api-types";
@@ -290,10 +290,7 @@ function snapshotFromLegacy(legacy: { defaultConnection: string; connections: Re
 
 function readStoredSettings(settingsPath: string): StoredImageSettings {
   if (!existsSync(settingsPath)) return {};
-  const parsed: unknown = JSON.parse(readFileSync(settingsPath, "utf8"));
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Invalid image settings: expected an object");
-  }
+  const parsed = readJsonObjectSync(settingsPath, "Invalid image settings: expected an object");
   return parsed as StoredImageSettings;
 }
 
@@ -396,7 +393,7 @@ export function writeImageProjectEnabled(
   }
   const stored = readStoredSettings(settingsPath);
   const next = withProjectOverride(stored, projectRoot, enabled, stored.enabled === true);
-  writePrivateFileAtomicSync(settingsPath, JSON.stringify(next, null, 2), 0o600, { followSymlinks: true });
+  writeJsonAtomicSync(settingsPath, next, { followSymlinks: true });
 }
 
 /** With a project root, the project's own setting decides whether generation is on. */
@@ -538,7 +535,7 @@ function persistImageSettings(agentDir: string, next: ImageSettingsSnapshot): Im
   if (Object.keys(custom).length) payload.custom = custom;
   else delete payload.custom;
   mkdirSync(path.dirname(settingsPath), { recursive: true });
-  writePrivateFileAtomicSync(settingsPath, JSON.stringify(payload, null, 2), 0o600, { followSymlinks: true });
+  writeJsonAtomicSync(settingsPath, payload, { followSymlinks: true });
   return next;
 }
 

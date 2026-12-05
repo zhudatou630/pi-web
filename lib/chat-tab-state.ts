@@ -58,6 +58,20 @@ export function chatTabsInPane(tabs: ChatTabItem[], pane: ChatPane): ChatTabItem
   return tabs.filter((tab) => chatTabPane(tab) === pane);
 }
 
+const sessionFields = (session: SessionInfo) => ({
+  title: getSessionDisplayTitle(session), session, projectKey: session.projectKey ?? session.cwd,
+});
+
+function updateOpenTab(tabs: ChatTabItem[], index: number, patch: Partial<ChatTabItem>): ChatTabItem[] {
+  const next = [...tabs];
+  next[index] = { ...next[index], ...patch };
+  return next;
+}
+
+function newSessionTab(session: SessionInfo): ChatTabItem {
+  return { id: session.id, kind: "session", ...sessionFields(session), newSessionCwd: null, newSessionDraftKey: null };
+}
+
 /** Single-click replaces only the target group's preview, in place.
  * Existing sessions are reused in their own group; pinned tabs and drafts survive. */
 export function openSessionPreview(
@@ -65,49 +79,12 @@ export function openSessionPreview(
   session: SessionInfo,
   pane: ChatPane = "primary",
 ): { tabs: ChatTabItem[]; tabId: string } {
-  const existingIndex = tabs.findIndex((t) => t.id === session.id);
-  const title = getSessionDisplayTitle(session);
-
-  if (existingIndex >= 0) {
-    const nextTabs = [...tabs];
-    nextTabs[existingIndex] = {
-      ...nextTabs[existingIndex],
-      session,
-      title,
-      projectKey: session.projectKey ?? session.cwd,
-    };
-    return { tabs: nextTabs, tabId: session.id };
-  }
-
-  const previewIndex = tabs.findIndex((t) => t.preview === true && chatTabPane(t) === pane);
-  if (previewIndex >= 0) {
-    const nextTabs = [...tabs];
-    nextTabs[previewIndex] = {
-      id: session.id,
-      kind: "session",
-      title,
-      session,
-      newSessionCwd: null,
-      newSessionDraftKey: null,
-      projectKey: session.projectKey ?? session.cwd,
-      preview: true,
-      pane,
-    };
-    return { tabs: nextTabs, tabId: session.id };
-  }
-
-  const newTab: ChatTabItem = {
-    id: session.id,
-    kind: "session",
-    title,
-    session,
-    newSessionCwd: null,
-    newSessionDraftKey: null,
-    projectKey: session.projectKey ?? session.cwd,
-    preview: true,
-    pane,
-  };
-  return { tabs: [...tabs, newTab], tabId: session.id };
+  const existingIndex = tabs.findIndex((tab) => tab.id === session.id);
+  if (existingIndex >= 0) return { tabs: updateOpenTab(tabs, existingIndex, sessionFields(session)), tabId: session.id };
+  const index = tabs.findIndex((tab) => tab.preview === true && chatTabPane(tab) === pane);
+  const next = [...tabs];
+  next[index >= 0 ? index : next.length] = { ...newSessionTab(session), preview: true, pane };
+  return { tabs: next, tabId: session.id };
 }
 
 /** 双击固定 / 发送转正：清掉已有标签的 preview 标志，不改 id 与 mountKey。 */
@@ -139,38 +116,11 @@ export function switchSessionInPlace(
   session: SessionInfo,
   pane: ChatPane = "primary",
 ): { tabs: ChatTabItem[]; tabId: string } {
-  const existingIndex = tabs.findIndex((t) => t.id === session.id);
-  const title = getSessionDisplayTitle(session);
-
-  if (existingIndex >= 0) {
-    const nextTabs = [...tabs];
-    nextTabs[existingIndex] = {
-      ...nextTabs[existingIndex],
-      session,
-      title,
-      projectKey: session.projectKey ?? session.cwd,
-    };
-    return { tabs: nextTabs, tabId: session.id };
-  }
-
-  const currentIndex = currentTabId ? tabs.findIndex((t) => t.id === currentTabId) : -1;
-  const current = currentIndex >= 0 ? tabs[currentIndex] : undefined;
-  if (!current || current.kind !== "session") {
-    return openSessionPreview(tabs, session, pane);
-  }
-
-  const nextTabs = [...tabs];
-  nextTabs[currentIndex] = {
-    ...current,
-    id: session.id,
-    title,
-    session,
-    newSessionCwd: null,
-    newSessionDraftKey: null,
-    projectKey: session.projectKey ?? session.cwd,
-    mountKey: undefined,
-  };
-  return { tabs: nextTabs, tabId: session.id };
+  const existingIndex = tabs.findIndex((tab) => tab.id === session.id);
+  if (existingIndex >= 0) return { tabs: updateOpenTab(tabs, existingIndex, sessionFields(session)), tabId: session.id };
+  const index = currentTabId ? tabs.findIndex((tab) => tab.id === currentTabId) : -1;
+  if (tabs[index]?.kind !== "session") return openSessionPreview(tabs, session, pane);
+  return { tabs: updateOpenTab(tabs, index, { ...newSessionTab(session), mountKey: undefined }), tabId: session.id };
 }
 
 /** Explicit merge: left order followed by right order, retaining every tab.
@@ -240,32 +190,10 @@ export function openSessionInNewTab(
   session: SessionInfo,
   pane: ChatPane = "primary",
 ): { tabs: ChatTabItem[]; tabId: string } {
-  const existingIndex = tabs.findIndex((t) => t.id === session.id);
-  const title = getSessionDisplayTitle(session);
-
-  if (existingIndex >= 0) {
-    const nextTabs = [...tabs];
-    nextTabs[existingIndex] = {
-      ...nextTabs[existingIndex],
-      session,
-      title,
-      projectKey: session.projectKey ?? session.cwd,
-      preview: false,
-    };
-    return { tabs: nextTabs, tabId: session.id };
-  }
-
-  const newTab: ChatTabItem = {
-    id: session.id,
-    kind: "session",
-    title,
-    session,
-    newSessionCwd: null,
-    newSessionDraftKey: null,
-    projectKey: session.projectKey ?? session.cwd,
-    pane,
-  };
-  return { tabs: [...tabs, newTab], tabId: session.id };
+  const index = tabs.findIndex((tab) => tab.id === session.id);
+  return { tabs: index >= 0
+    ? updateOpenTab(tabs, index, { ...sessionFields(session), preview: false })
+    : [...tabs, { ...newSessionTab(session), pane }], tabId: session.id };
 }
 
 export function openDraftInTabs(

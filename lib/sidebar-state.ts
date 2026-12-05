@@ -2,8 +2,7 @@ import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import lockfile from "proper-lockfile";
-import { writePrivateFileAtomicSync } from "./atomic-file";
+import { STORE_LOCK_OPTIONS, withFileLock, writeJsonAtomicSync } from "./atomic-file";
 import { applyProjectOrderUpdate, applyProjectPin, isProjectKey, isProjectNames, isProjectOrderUpdate, projectDisplayName, projectNamesFit, projectOrderFits, type ProjectOrderUpdate } from "./project-groups";
 import { folderGroupPathKey, isSidebarFolderGroups, MAX_SIDEBAR_FOLDER_GROUPS, normalizeFolderGroupRoot } from "./sidebar-folder-group-path";
 import type { SidebarFolderGroup } from "./sidebar-folder-groups";
@@ -109,24 +108,16 @@ async function mutateSidebarState(
   mutate: (state: SidebarState) => boolean, path: string,
 ): Promise<{ state: SidebarState; changed: boolean }> {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  let compromised: Error | undefined;
-  const release = await lockfile.lock(path, {
-    realpath: false,
-    retries: { retries: 10, factor: 2, minTimeout: 25, maxTimeout: 500 },
-    onCompromised: (error) => { compromised = error; },
-  });
-  try {
+  return withFileLock(path, STORE_LOCK_OPTIONS, (checkLock) => {
     const state = loadState(path);
     const changed = mutate(state);
-    if (compromised) throw compromised;
+    checkLock();
     if (changed) {
       cachedSnapshot = undefined;
-      writePrivateFileAtomicSync(path, JSON.stringify(state, null, 2) + "\n", 0o600, { followSymlinks: true });
+      writeJsonAtomicSync(path, state, { newline: true, followSymlinks: true });
     }
     return { state, changed };
-  } finally {
-    await release();
-  }
+  });
 }
 
 export async function updateProjectOrder(update: ProjectOrderUpdate, path = getSidebarStatePath()) {

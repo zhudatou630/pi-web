@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 import { statSync } from "node:fs";
 import { getCurrentSystemMessage, getCurrentTools } from "@earendil-works/pi-ai";
 import { buildSessionContext, estimateTokens } from "@earendil-works/pi-coding-agent";
@@ -52,10 +53,6 @@ export function computeContextBreakdown(messages: readonly ContextMessage[]): Co
   return result;
 }
 
-declare global {
-  var __piContextBreakdownCache: Map<string, ContextBreakdown> | undefined;
-}
-
 const CACHE_LIMIT = 50;
 
 /**
@@ -65,7 +62,7 @@ const CACHE_LIMIT = 50;
 export function computeFileContextBreakdown(filePath: string): ContextBreakdown {
   const stat = statSync(filePath);
   const key = `${filePath}\0${stat.mtimeMs}\0${stat.size}`;
-  const cache = (globalThis.__piContextBreakdownCache ??= new Map());
+  const cache = getGlobalSingleton<Map<string, ContextBreakdown>>("__piContextBreakdownCache", () => new Map());
   const cached = cache.get(key);
   if (cached) {
     // Refresh recency so the Map's insertion order works as an LRU.

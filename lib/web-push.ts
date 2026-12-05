@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 import { existsSync, mkdirSync, readFileSync } from "fs";
 import { dirname, join } from "path";
 import webpush from "web-push";
@@ -163,15 +164,8 @@ export function createWebPushNotifier(environment: WebPushEnvironment): WebPushN
   };
 }
 
-declare global {
-  var __piWebPushNotifier: Promise<WebPushNotifier> | undefined;
-}
-
 function getNotifier(): Promise<WebPushNotifier> {
-  if (!globalThis.__piWebPushNotifier) {
-    globalThis.__piWebPushNotifier = Promise.resolve().then(() => createWebPushNotifier(getDefaultEnvironment()));
-  }
-  return globalThis.__piWebPushNotifier;
+  return getGlobalSingleton<Promise<WebPushNotifier>>("__piWebPushNotifier", () => Promise.resolve().then(() => createWebPushNotifier(getDefaultEnvironment())));
 }
 
 export function getVapidPublicKey(): Promise<string> {

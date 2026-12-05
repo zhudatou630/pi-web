@@ -1,16 +1,11 @@
 import { Buffer } from "node:buffer";
-import { getBase64DecodedByteLength } from "./image-attachments";
-import { readImageResponseBytes } from "./image-generation-response";
+import { decodeBase64Image, IMAGE_REQUEST_TIMEOUT_MS, MAX_IMAGE_ERROR_BYTES, MAX_IMAGE_RESPONSE_BYTES, parseUpstreamImageError, readImageResponseBytes, sanitizeImageError } from "./image-generation-response";
 
 const DEFAULT_ENDPOINTS = [
   "https://daily-cloudcode-pa.googleapis.com",
   "https://daily-cloudcode-pa.sandbox.googleapis.com",
   "https://cloudcode-pa.googleapis.com",
 ];
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
-const MAX_ERROR_BYTES = 64 * 1024;
-const REQUEST_TIMEOUT_MS = 180_000;
 // ponytail: unmeasured guess; lower it once we know how fast the upstream sends headers.
 const CONNECT_TIMEOUT_MS = 60_000;
 const RETRY_STATUSES = new Set([403, 404, 429, 500, 502, 503, 504]);
@@ -74,29 +69,6 @@ export function buildAntigravityImageBody(
   };
 }
 
-function sanitized(value: string, maxLength: number): string {
-  return value.replace(/ya29\.[A-Za-z0-9._-]+/g, "ya29.[redacted]").replace(/Bearer\s+\S+/gi, "Bearer [redacted]").replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, maxLength);
-}
-
-function upstreamError(raw: Buffer): string | undefined {
-  const text = raw.toString("utf8");
-  try {
-    const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
-    if (parsed.error && typeof parsed.error === "object" && !Array.isArray(parsed.error)) {
-      const value = parsed.error as { message?: unknown; status?: unknown; code?: unknown };
-      const parts = [value.message, value.status, value.code]
-        .map((part) => typeof part === "string" || typeof part === "number" ? String(part).trim() : "")
-        .filter(Boolean);
-      if (parts.length) return sanitized(parts.join("; "), 600);
-    }
-    if (typeof parsed.message === "string" && parsed.message.trim()) return sanitized(parsed.message.trim(), 600);
-  } catch {
-    // Fall through.
-  }
-  const preview = sanitized(text, 400);
-  return preview || undefined;
-}
-
 function antigravityHeaders(token: string): Record<string, string> {
   const platform = process.platform === "darwin" ? "MACOS" : process.platform === "win32" ? "WINDOWS" : "LINUX";
   return {
@@ -149,7 +121,7 @@ async function collectImageFromSse(response: Response, signal: AbortSignal): Pro
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > MAX_RESPONSE_BYTES) throw new Error("Image API response is too large");
+      if (total > MAX_IMAGE_RESPONSE_BYTES) throw new Error("Image API response is too large");
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
@@ -173,10 +145,7 @@ async function collectImageFromSse(response: Response, signal: AbortSignal): Pro
           for (const part of candidate.content?.parts ?? []) {
             const encoded = part.inlineData?.data;
             if (typeof encoded !== "string") continue;
-            const length = getBase64DecodedByteLength(encoded);
-            if (length === null) throw new Error("Image API returned invalid base64 image");
-            if (length > MAX_IMAGE_BYTES) throw new Error("Generated image exceeds the 20MB limit");
-            return Buffer.from(encoded, "base64");
+            return decodeBase64Image(encoded);
           }
         }
       }
@@ -184,7 +153,7 @@ async function collectImageFromSse(response: Response, signal: AbortSignal): Pro
   } finally {
     reader.releaseLock();
   }
-  throw new Error(lastError ? sanitized(lastError, 600) : "Image API returned no image");
+  throw new Error(lastError ? sanitizeImageError(lastError, 600, "google") : "Image API returned no image");
 }
 
 export async function requestAntigravityImage(
@@ -251,7 +220,7 @@ export async function requestImageFromEndpoints(
   headers: Record<string, string>,
   body: string,
   signal?: AbortSignal,
-  { connectMs = CONNECT_TIMEOUT_MS, totalMs = REQUEST_TIMEOUT_MS } = {},
+  { connectMs = CONNECT_TIMEOUT_MS, totalMs = IMAGE_REQUEST_TIMEOUT_MS } = {},
 ): Promise<Buffer> {
   const total = AbortSignal.timeout(totalMs);
   const requestSignal = signal ? AbortSignal.any([signal, total]) : total;
@@ -277,14 +246,15 @@ export async function requestImageFromEndpoints(
       if (fatal) throw fatal;
       lastError = connect.signal.aborted
         ? `Image endpoint ${endpoint} sent no response within ${connectMs / 1000}s`
-        : `${endpoint}: ${sanitized(error instanceof Error ? error.message : String(error), 400)}`;
+        : `${endpoint}: ${sanitizeImageError(error instanceof Error ? error.message : String(error), 400, "google")}`;
       continue;
     } finally {
       clearTimeout(timer);
     }
     if (!response.ok) {
-      const raw = await readImageResponseBytes(response, MAX_ERROR_BYTES, requestSignal, "Image API error response is too large").catch(() => Buffer.alloc(0));
-      lastError = `Image API returned HTTP ${response.status}${upstreamError(raw) ? `: ${upstreamError(raw)}` : ""}`;
+      const raw = await readImageResponseBytes(response, MAX_IMAGE_ERROR_BYTES, requestSignal, "Image API error response is too large").catch(() => Buffer.alloc(0));
+      const detail = parseUpstreamImageError(raw, "google");
+      lastError = `Image API returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`;
       if (RETRY_STATUSES.has(response.status)) continue;
       throw new Error(lastError);
     }
