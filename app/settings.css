@@ -611,3 +611,52 @@ button.usage-cell:not(:disabled) { cursor: pointer; }
 .settings-app-name:hover { background: var(--ui-field-bg); box-shadow: var(--ui-field-edge); }
 .settings-app-name:focus-visible { outline: none; background: var(--ui-field-bg); box-shadow: var(--ui-field-ring); }
 .settings-app-icon-dot { flex-shrink: 0; width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.25); }
+.tool-definitions-panel { display: grid; grid-template-columns: clamp(112px, 30%, 260px) minmax(0, 1fr); flex: 1; min-height: 0; overflow: hidden; }
+.tool-definitions-sidebar, .tool-definition-detail { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
+.tool-definitions-sidebar { border-right: 1px solid var(--border); }
+.tool-definitions-list, .tool-definition-scroll { min-height: 0; flex: 1; overflow: auto; }
+.tool-definitions-list { padding: 10px; }
+.tool-definitions-item { display: flex; width: 100%; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 10px; border: none; border-radius: var(--ui-radius-md); background: transparent; font: inherit; line-height: 1.4; cursor: pointer; text-align: left; transition: background-color var(--motion-fast); }
+.tool-definitions-item:not(.selected):hover { background: var(--bg-hover); }
+.tool-definitions-item.selected { background: var(--bg-selected); }
+.tool-definitions-name, .tool-definitions-summary { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.tool-definitions-name { color: var(--text); font-size: 13px; }
+.tool-definitions-summary { margin-top: 2px; color: var(--text-dim); font-size: 11px; }
+@keyframes tool-definition-in {
+  from { opacity: 0.4; }
+}
+.tool-definition-scroll { padding: 16px 20px 22px; animation: tool-definition-in var(--motion-fast) var(--ease-out); }
+.tool-definition-title { margin: 0 0 10px; color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.tool-definition-section + .tool-definition-section { margin-top: 20px; }
+.tool-definition-section-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--text-dim); font-size: 11px; line-height: 1.4; }
+.tool-definition-description { color: var(--text); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tool-definition-field { display: grid; grid-template-columns: minmax(96px, 0.7fr) minmax(0, 1.5fr); gap: 14px; padding: 8px 0; font-size: 12px; line-height: 1.5; }
+.tool-definition-field + .tool-definition-field { border-top: 1px solid var(--border); }
+.tool-definition-field-name { display: flex; min-width: 0; flex-direction: column; gap: 2px; color: var(--text); }
+.tool-definition-field-label { overflow-wrap: anywhere; }
+.tool-definition-field-name span:not(.tool-definition-field-label) { color: var(--text-dim); font-size: 10px; }
+.tool-definition-field-name span.required, .tool-definition-field-value { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.tool-definition-type, .tool-definition-meta { color: var(--text-dim); font-size: 11px; }
+.tool-definition-type { margin-bottom: 2px; }
+.tool-definition-meta { margin-top: 4px; }
+.tool-definition-no-parameters { color: var(--text-dim); font-size: 12px; }
+.tool-definition-guidelines { margin: 0; padding-left: 18px; list-style: disc; color: var(--text); font-size: 12px; line-height: 1.6; }
+.tool-definitions-empty { padding: 14px 12px; color: var(--text-dim); font-size: 12px; overflow-wrap: anywhere; }
+.tool-definitions-chevron { display: none; }
+@media (max-width: 640px) {
+  .tool-definitions-panel { grid-template-columns: minmax(0, 1fr); }
+  .tool-definitions-panel[data-pane="list"] .tool-definition-detail, .tool-definitions-panel[data-pane="detail"] .tool-definitions-sidebar, .tool-definition-title { display: none; }
+  .tool-definitions-panel[data-pane="list"][data-returned] .tool-definitions-sidebar { animation: menu-surface-in var(--motion-fast) var(--ease-out); }
+  .tool-definitions-sidebar { border-right: 0; }
+  .tool-definitions-list { padding: 4px 16px 24px; }
+  .tool-definitions-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; align-items: center; min-height: 56px; padding: 8px 4px; border-radius: 0; }
+  .tool-definitions-item + .tool-definitions-item { box-shadow: inset 0 1px 0 var(--border); }
+  .tool-definitions-item.selected, .tool-definitions-item:not(.selected):hover { background: transparent; }
+  .tool-definitions-name, .tool-definitions-summary { grid-column: 1; }
+  .tool-definitions-chevron { display: block; grid-column: 2; grid-row: 1 / span 2; color: var(--text-dim); }
+  .tool-definition-scroll { padding: 16px 16px 32px; animation: menu-surface-in var(--motion-fast) var(--ease-out); }
+  .tool-definition-field { grid-template-columns: minmax(80px, 0.7fr) minmax(0, 1.3fr); gap: 10px; }
+}
+@media (max-width: 640px) and (prefers-reduced-motion: reduce) {
+  .tool-definitions-panel[data-pane="list"][data-returned] .tool-definitions-sidebar, .tool-definition-scroll { animation-name: menu-surface-fade; }
+}
