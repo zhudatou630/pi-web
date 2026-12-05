@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import lockfile from "proper-lockfile";
-import { writePrivateFileAtomicSync } from "./atomic-file";
+import { withFileLock, writeJsonAtomicSync } from "./atomic-file";
 import { isRecord, McpConfigError, readMcpConfigFile, resolveMcpConfigPath } from "./mcp-config-read";
 
 type Edit = (servers: Record<string, unknown>) => void;
@@ -23,22 +23,21 @@ function editLocked(path: string, target: string, edit: Edit, projectRoot?: stri
   // Resolve again under the lock; a changed project link must never redirect the write.
   if (resolveMcpConfigPath(path, projectRoot) !== file.path) throw new McpConfigError("MCP config path changed while saving");
   const indent = (file.text && /^([ \t]+)\S/m.exec(file.text)?.[1]) || "  ";
-  writePrivateFileAtomicSync(file.path, `${JSON.stringify(file.document, null, indent)}\n`, file.mode ?? (projectRoot ? 0o644 : 0o600));
+  writeJsonAtomicSync(file.path, file.document, { indent, newline: true, mode: file.mode ?? (projectRoot ? 0o644 : 0o600) });
 }
 
 /** All Settings edits are one locked read-modify-atomic-replace, including renames. */
 export async function editMcpConfigFile(path: string, edit: Edit, projectRoot?: string): Promise<void> {
   const target = preparePath(path, projectRoot);
-  let compromised = false;
-  const release = await lockfile.lock(target, {
+  await withFileLock(target, {
+    ignoreReleaseError: true,
     realpath: false,
     retries: { retries: 30, factor: 1, minTimeout: 100, maxTimeout: 100 },
-    onCompromised: () => { compromised = true; console.error("[pi-web] MCP config lock compromised"); },
-  });
-  try {
-    if (compromised) throw new McpConfigError("MCP config lock compromised");
+    onCompromised: () => { console.error("[pi-web] MCP config lock compromised"); },
+  }, (checkLock) => {
+    try { checkLock(); } catch { throw new McpConfigError("MCP config lock compromised"); }
     editLocked(path, target, edit, projectRoot);
-  } finally { await release().catch(() => undefined); }
+  });
 }
 
 /** SDK updateConfig is synchronous: refuse a busy lock rather than write without it. */

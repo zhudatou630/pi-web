@@ -1,3 +1,5 @@
+import { getLocalStorage, type StorageLike } from "./browser-storage";
+
 // Every page of a browser hears the same completion: the page showing the session through
 // its event stream, and every other page through its sidebar poll. A shared claim per
 // session lets one of them chime. Best effort, not a lock: two pages deciding in the same
@@ -8,9 +10,7 @@ const KEEP_MS = 10 * 60_000;
 /** Pages showing one session receive its completion within about this window. */
 export const SAME_COMPLETION_MS = 3_000;
 
-type ChimeStorage = Pick<Storage, "getItem" | "setItem">;
-
-function readClaims(storage: ChimeStorage): Record<string, number> {
+function readClaims(storage: StorageLike): Record<string, number> {
   try {
     const parsed: unknown = JSON.parse(storage.getItem(STORAGE_KEY) ?? "{}");
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, number> : {};
@@ -27,7 +27,7 @@ export function claimDoneChime(
   sessionIds: readonly string[],
   since: number,
   now = Date.now(),
-  storage: ChimeStorage | null = typeof localStorage === "undefined" ? null : localStorage,
+  storage: StorageLike | null = getLocalStorage(),
 ): string[] {
   if (!storage) return [...sessionIds];
   try {

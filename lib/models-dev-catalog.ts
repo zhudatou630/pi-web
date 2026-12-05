@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 import { flattenModelsDevCatalog, type ModelCatalogEntry } from "./model-catalog";
 
 export const MODELS_DEV_URL = "https://models.dev/api.json";
@@ -10,12 +11,8 @@ interface CatalogCache {
   inFlight?: Promise<ModelCatalogEntry[]>;
 }
 
-declare global {
-  var __piModelsDevCatalogCache: CatalogCache | undefined;
-}
-
 function getCache(): CatalogCache {
-  return globalThis.__piModelsDevCatalogCache ??= { entries: [], expiresAt: 0 };
+  return getGlobalSingleton<CatalogCache>("__piModelsDevCatalogCache", () => ({ entries: [], expiresAt: 0 }));
 }
 
 async function fetchCatalog(): Promise<ModelCatalogEntry[]> {

@@ -24,3 +24,7 @@ export function sanitizeProjectCommandEnvironment(
 export function projectGitEnvironment(): NodeJS.ProcessEnv {
   return { ...sanitizeProjectCommandEnvironment(process.env), LC_ALL: "C" };
 }
+
+export function readOnlyGitEnvironment(): NodeJS.ProcessEnv {
+  return { ...projectGitEnvironment(), GIT_OPTIONAL_LOCKS: "0" };
+}

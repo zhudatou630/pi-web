@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { errorMessage, refusal } from "./errors";
 import { THINKING_LEVELS as VALID_THINKING_LEVELS, THINKING_SUFFIX } from "./thinking-levels";
@@ -134,13 +135,6 @@ type BackgroundWave = {
   notifyTimer?: ReturnType<typeof setTimeout>;
 };
 
-declare global {
-  var __piSubagentRuns: Map<string, StoredSubagentExecution> | undefined;
-  var __piSubagentQueue: SubagentQueue<SubagentRunInfo> | undefined;
-  var __piSubagentWaves: Map<string, BackgroundWave> | undefined;
-  var __piSubagentNotificationParents: Set<string> | undefined;
-  var __piSubagentResumeClaims: Set<string> | undefined;
-}
 const SUBAGENT_CONTEXT_LIMIT = 50_000;
 const ABORT_SETTLE_WAIT_MS = 5_000;
 const THINKING_LEVELS = new Set<ThinkingLevel>(VALID_THINKING_LEVELS);
@@ -251,28 +245,23 @@ export function deriveSubagentOutcome(
 }
 
 function getSubagentRuns(): Map<string, StoredSubagentExecution> {
-  if (!globalThis.__piSubagentRuns) globalThis.__piSubagentRuns = new Map();
-  return globalThis.__piSubagentRuns;
+  return getGlobalSingleton<Map<string, StoredSubagentExecution>>("__piSubagentRuns", () => new Map());
 }
 
 function getSubagentQueue(): SubagentQueue<SubagentRunInfo> {
-  if (!globalThis.__piSubagentQueue) globalThis.__piSubagentQueue = new SubagentQueue();
-  return globalThis.__piSubagentQueue;
+  return getGlobalSingleton<SubagentQueue<SubagentRunInfo>>("__piSubagentQueue", () => new SubagentQueue());
 }
 
 function getSubagentWaves(): Map<string, BackgroundWave> {
-  if (!globalThis.__piSubagentWaves) globalThis.__piSubagentWaves = new Map();
-  return globalThis.__piSubagentWaves;
+  return getGlobalSingleton<Map<string, BackgroundWave>>("__piSubagentWaves", () => new Map());
 }
 
 function getSubagentNotificationParents(): Set<string> {
-  if (!globalThis.__piSubagentNotificationParents) globalThis.__piSubagentNotificationParents = new Set();
-  return globalThis.__piSubagentNotificationParents;
+  return getGlobalSingleton<Set<string>>("__piSubagentNotificationParents", () => new Set());
 }
 
 function getSubagentResumeClaims(): Set<string> {
-  if (!globalThis.__piSubagentResumeClaims) globalThis.__piSubagentResumeClaims = new Set();
-  return globalThis.__piSubagentResumeClaims;
+  return getGlobalSingleton<Set<string>>("__piSubagentResumeClaims", () => new Set());
 }
 
 /** Active runs are process state; callers use them to overlay live status on disk data. */
@@ -1067,6 +1056,26 @@ export function createSubagentController(
     if (!await enabled(cwd)) throw refusal("Pi Web built-in sub-agents are disabled for this project", 409);
   }
 
+  async function runPreparedSubagent(
+    stored: StoredSubagentExecution,
+    context: SubagentRunContext,
+    inner: AgentSessionLike,
+    request: Pick<StartSubagentRequest, "onUpdate">,
+    task: string,
+    turnLimit: number | undefined,
+    prepare?: () => Promise<void> | undefined,
+    sessionPath?: string,
+  ): Promise<SubagentRunInfo> {
+    context.manager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "running" });
+    stored.run = { ...stored.run, status: "running", ...(sessionPath !== undefined ? { sessionPath } : {}) };
+    request.onUpdate?.(stored.run);
+    dependencies.invalidateSessionList();
+    const prepared = prepare?.();
+    if (prepared) await prepared;
+    const outcome = await promptSubagent(inner, task, stored, { turnLimit });
+    return { ...stored.run, ...outcome, completedAt: new Date().toISOString() };
+  }
+
   async function start(request: StartSubagentRequest): Promise<SubagentExecution> {
     const parentSessionId = request.parentContext.sessionManager.getSessionId();
     const parent = dependencies.getSession(parentSessionId);
@@ -1295,31 +1304,14 @@ export function createSubagentController(
           if (stored.abortRequested) {
             const cleanup = isolated ? await cleanupIsolatedWorktree(parent.cwd, isolated, metadata.description) : undefined;
             isolated = undefined;
-            return cleanup
-              ? applyWorktreeCleanup(context.manager, currentMetadata, {
-                  ...stored.run,
-                  status: "aborted",
-                  completedAt: new Date().toISOString(),
-                }, cleanup)
-              : {
-                  ...stored.run,
-                  status: "aborted",
-                  completedAt: new Date().toISOString(),
-                };
+            const result: SubagentRunInfo = { ...stored.run, status: "aborted", completedAt: new Date().toISOString() };
+            return cleanup ? applyWorktreeCleanup(context.manager, currentMetadata, result, cleanup) : result;
           }
-          context.manager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "running" });
-          stored.run = { ...stored.run, status: "running", sessionPath: inner.sessionFile ?? sessionPath };
-          request.onUpdate?.(stored.run);
-          dependencies.invalidateSessionList();
-          const skillCatalog = profile.loadSkills ? subagentSkillCatalogMessage(inner) : undefined;
-          // Hidden in the chat, but sent with the task: a <skills> section in the system prompt alone is often skipped.
-          if (skillCatalog) {
-            await inner.sendCustomMessage({ customType: SUBAGENT_SKILL_CATALOG_TYPE, content: skillCatalog, display: false }, { deliverAs: "nextTurn" });
-          }
-          const outcome = await promptSubagent(inner, delegatedTask, stored, {
-            turnLimit,
-          });
-          let result: SubagentRunInfo = { ...stored.run, ...outcome, completedAt: new Date().toISOString() };
+          let result = await runPreparedSubagent(stored, context, inner, request, delegatedTask, turnLimit, () => {
+            // A hidden next-turn message carries skills the child might skip in the system prompt.
+            const skillCatalog = profile.loadSkills ? subagentSkillCatalogMessage(inner) : undefined;
+            if (skillCatalog) return inner.sendCustomMessage({ customType: SUBAGENT_SKILL_CATALOG_TYPE, content: skillCatalog, display: false }, { deliverAs: "nextTurn" });
+          }, inner.sessionFile ?? sessionPath);
           if (isolated) {
             const cleanup = await cleanupIsolatedWorktree(parent.cwd, isolated, metadata.description);
             isolated = undefined;
@@ -1480,27 +1472,11 @@ export function createSubagentController(
             if (stored.abortRequested) {
               const cleanup = isolated ? await cleanupIsolatedWorktree(parent.cwd, isolated, resumedMetadata.description) : undefined;
               isolated = undefined;
-              return cleanup
-                ? applyWorktreeCleanup(context.manager, currentMetadata, {
-                    ...stored.run,
-                    status: "aborted",
-                    completedAt: new Date().toISOString(),
-                  }, cleanup)
-                : {
-                    ...stored.run,
-                    status: "aborted",
-                    completedAt: new Date().toISOString(),
-                  };
+              const result: SubagentRunInfo = { ...stored.run, status: "aborted", completedAt: new Date().toISOString() };
+              return cleanup ? applyWorktreeCleanup(context.manager, currentMetadata, result, cleanup) : result;
             }
-            if (description && description !== context.manager.getSessionName()) {
-              wrapper.inner.setSessionName(description);
-            }
-            context.manager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "running" });
-            stored.run = { ...stored.run, status: "running" };
-            request.onUpdate?.(stored.run);
-            dependencies.invalidateSessionList();
-            const outcome = await promptSubagent(wrapper.inner, request.task, stored, { turnLimit: maxTurns });
-            let result: SubagentRunInfo = { ...stored.run, ...outcome, completedAt: new Date().toISOString() };
+            if (description && description !== context.manager.getSessionName()) wrapper.inner.setSessionName(description);
+            let result = await runPreparedSubagent(stored, context, wrapper.inner, request, request.task, maxTurns);
             if (isolated) {
               const cleanup = await cleanupIsolatedWorktree(parent.cwd, isolated, resumedMetadata.description);
               isolated = undefined;

@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 export interface ModelsData {
   models: Record<string, string>;
   providerNames?: Record<string, string>;
@@ -24,24 +25,17 @@ interface ModelsCacheState {
   generation: number;
 }
 
-declare global {
-  var __piModelsCacheState: ModelsCacheState | undefined;
-}
-
 const MODELS_CACHE_TTL_MS = 60_000;
 const MAX_MODELS_CACHE_ENTRIES = 32;
 // Never interpolate the caught error here; SDK errors can contain paths and provider details.
 const SAFE_MODEL_LOAD_FAILURE_MESSAGE = "Model list is temporarily unavailable. Check your configuration and try again.";
 
 function getModelsCacheState(): ModelsCacheState {
-  if (!globalThis.__piModelsCacheState) {
-    globalThis.__piModelsCacheState = {
+  return getGlobalSingleton<ModelsCacheState>("__piModelsCacheState", () => ({
       entries: new Map(),
       inFlight: new Map(),
       generation: 0,
-    };
-  }
-  return globalThis.__piModelsCacheState;
+  }));
 }
 
 export function getModelsCacheGeneration(): number {

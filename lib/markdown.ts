@@ -917,21 +917,10 @@ function rehypeCachedKatex() {
         const child = parent.children[index];
         if (child.type !== "element") continue;
         // `<pre><code class="language-math ...">` replaces `<pre>` in display mode, matching rehype-katex.
-        if (child.tagName === "pre") {
-          const mathChild = child.children.find((inner): inner is HastElement => {
-            const classes = mathClassesOf(inner);
-            return inner.type === "element" && inner.tagName === "code" && Boolean(classes?.includes("language-math"));
-          });
-          if (mathChild && child.children.every((inner) => inner === mathChild || (inner.type === "text" && inner.value.trim() === ""))) {
-            const classes = mathClassesOf(mathChild)!;
-            const text = hastText(child);
-            const replacement = renderCachedMathScope(child, `pre\0${classes.join(" ")}\0${text}`, text.length, file);
-            parent.children.splice(index, 1, ...replacement);
-            index += replacement.length - 1;
-            continue;
-          }
-        }
-        const classes = mathClassesOf(child);
+        const mathChild = child.tagName === "pre" && child.children.find((inner) =>
+          inner.type === "element" && inner.tagName === "code" && mathClassesOf(inner)?.includes("language-math"));
+        const classes = mathChild && child.children.every((inner) => inner === mathChild || (inner.type === "text" && !inner.value.trim()))
+          ? mathClassesOf(mathChild) : mathClassesOf(child);
         if (classes) {
           const text = hastText(child);
           const replacement = renderCachedMathScope(child, `${child.tagName}\0${classes.join(" ")}\0${text}`, text.length, file);
@@ -946,18 +935,9 @@ function rehypeCachedKatex() {
   };
 }
 
-export const markdownRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
-  rehypeRawIfNeeded,
-  [rehypeSanitize, markdownSanitizeSchema],
-  rehypeDisplayMathSource,
-  rehypeCachedKatex,
-];
-
-export const markdownPreviewRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
-  rehypeRawIfNeeded,
-  [rehypeSanitize, markdownSanitizeSchema],
-  rehypeCachedKatex,
-];
+const sanitizeMarkdown: NonNullable<ReactMarkdownOptions["rehypePlugins"]> = [rehypeRawIfNeeded, [rehypeSanitize, markdownSanitizeSchema]];
+export const markdownRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [...sanitizeMarkdown, rehypeDisplayMathSource, rehypeCachedKatex];
+export const markdownPreviewRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [...sanitizeMarkdown, rehypeCachedKatex];
 
 export type MarkdownPluginVariant = "default" | "user" | "custom";
 export type MarkdownUrlMode = "file" | "app";

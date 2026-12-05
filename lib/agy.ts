@@ -1,7 +1,8 @@
-import { accessSync, constants, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { getAgentDir, type SettingsManager } from "@earendil-works/pi-coding-agent";
+import { readJsonObjectSync } from "./atomic-file";
 import { samePath } from "./paths";
 
 /**
@@ -24,7 +25,7 @@ function statePath(agentDir: string): string {
 
 export function isAgyEnabled(agentDir = getAgentDir()): boolean {
   try {
-    return (JSON.parse(readFileSync(statePath(agentDir), "utf8")) as { enabled?: unknown }).enabled === true;
+    return readJsonObjectSync(statePath(agentDir), "Invalid agy settings").enabled === true;
   } catch {
     return false; // missing or unreadable: off, the default
   }
@@ -62,7 +63,7 @@ export function findAgyCli(agentDir = getAgentDir(), platform: NodeJS.Platform =
   let configured: unknown;
   try {
     const home = process.env.PI_AGY_ACP_HOME ?? join(agentDir, "pi-agy-acp");
-    configured = (JSON.parse(readFileSync(join(home, "config.json"), "utf8")) as { agyPath?: unknown }).agyPath;
+    configured = readJsonObjectSync(join(home, "config.json"), "Invalid agy config").agyPath;
   } catch {
     // no config
   }

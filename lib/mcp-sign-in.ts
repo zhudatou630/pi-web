@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 /**
  * MCP OAuth sign-in and sign-out from Settings, without a session: what `pi mcp login|logout`
  * do (`dist/extensions/mcp/cli.js`), with the authorization URL streamed to the browser and the
@@ -40,11 +41,8 @@ export type McpSignInEvent =
   | { type: "error"; message: string };
 
 interface Paste { state: string | null; redirectUri: string | null; resolve(url: string): void }
-declare global {
   // Process-wide: one flow per credential identity, and the pastes the flows wait for.
-  var __piMcpSignIns: { flows: Set<string>; pastes: Map<string, Paste> } | undefined;
-}
-const registry = () => (globalThis.__piMcpSignIns ??= { flows: new Set(), pastes: new Map() });
+const registry = () => getGlobalSingleton<{ flows: Set<string>; pastes: Map<string, Paste> }>("__piMcpSignIns", () => ({ flows: new Set(), pastes: new Map() }));
 
 /** The SDK's rule (`usesOAuth`, extensions/mcp/runtime.js): HTTP without auth.provider or an Authorization header. */
 function oauthUrl(entry: McpEntry): string | undefined {

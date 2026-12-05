@@ -87,13 +87,7 @@ export interface AgentUsage extends TokenCounts {
   billed?: TokenCounts;
   /** Set when a closing message merges usage from a superseded prompt (e.g. mid-turn steer); excluded from TPS. */
   carried?: boolean;
-  cost: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    total: number;
-  };
+  cost: TokenCounts & { total: number };
 }
 
 export interface AssistantMessage {

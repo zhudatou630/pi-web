@@ -1,8 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Credential } from "@earendil-works/pi-ai";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import lockfile from "proper-lockfile";
+import { readJsonObjectSync, withFileLock } from "./atomic-file";
 import type { ProviderCredentialType } from "@/lib/provider-listing";
 
 const AUTH_FILE_WRITE_OPTIONS = { encoding: "utf-8" as const, mode: 0o600 };
@@ -31,8 +31,8 @@ async function updateStoredCredentials<T>(
 ): Promise<T> {
   ensureAuthFile(authPath);
 
-  let lockCompromisedError: Error | undefined;
-  const release = await lockfile.lock(authPath, {
+  return withFileLock(authPath, {
+    ignoreReleaseError: true,
     retries: {
       retries: 10,
       factor: 2,
@@ -41,20 +41,10 @@ async function updateStoredCredentials<T>(
       randomize: true,
     },
     stale: 30_000,
-    onCompromised: (error) => {
-      lockCompromisedError = error;
-    },
-  });
-
-  const throwIfCompromised = () => {
-    if (lockCompromisedError) throw lockCompromisedError;
-  };
-
-  try {
+    onCompromised() {},
+  }, (throwIfCompromised) => {
     throwIfCompromised();
-    const text = readFileSync(authPath, "utf-8").replace(/^\uFEFF/, "");
-    const parsed: unknown = JSON.parse(text.trim() || "{}");
-    if (!isRecord(parsed)) throw new Error("Invalid auth.json: expected an object");
+    const parsed = readJsonObjectSync(authPath, "Invalid auth.json: expected an object", true);
 
     const { result, changed } = update(parsed);
     if (changed) {
@@ -64,13 +54,7 @@ async function updateStoredCredentials<T>(
       throwIfCompromised();
     }
     return result;
-  } finally {
-    try {
-      await release();
-    } catch {
-      // The compromised-lock error above is more useful than an unlock error.
-    }
-  }
+  });
 }
 
 /** Store a provider credential without triggering a model-catalog refresh. */

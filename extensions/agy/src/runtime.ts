@@ -159,13 +159,13 @@ export class AcpSession {
   }
 
   get toolsRunning(): boolean {
-    for (const t of this.tools.values()) if (!isFinished(t)) return true;
+    for (const tool of this.tools.values()) if (!isFinished(tool)) return true;
     return false;
   }
 
   /** Background tools pin the process, but do not hold a reply open. */
   get foregroundToolsRunning(): boolean {
-    for (const t of this.tools.values()) if (!isTerminal(t)) return true;
+    for (const tool of this.tools.values()) if (!isTerminal(tool)) return true;
     return false;
   }
 
@@ -465,9 +465,7 @@ export class Runtime {
     if (expected && expected !== s) return;
     this.sessions.delete(id);
     s.owner = undefined;
-    clearTimeout(s.idleTimer);
-    s.idleTimer = undefined;
-    s.idleAt = undefined;
+    clearIdleTimer(s);
     const close = (async () => {
       try {
         this.cancel(s);
@@ -831,9 +829,7 @@ export class Runtime {
     const err = new AcpExitError(`agy process exited (${lastExit}). It restarts and resumes the session on your next message; this turn is not resent automatically so it does not repeat actions.`);
     for (const s of this.sessions.values()) {
       if (s.proc !== proc) continue;
-      clearTimeout(s.idleTimer);
-      s.idleTimer = undefined;
-      s.idleAt = undefined;
+      clearIdleTimer(s);
       this.sessions.delete(s.id);
       s.owner = undefined;
       s.settleTools((t) => { t.aborted = "agy process exited"; }, isFinished);
@@ -950,6 +946,11 @@ export class Runtime {
 }
 
 /** agy asks the user to pick one of its options (toolCallId interaction_*). */
+function clearIdleTimer(s: AcpSession): void {
+  clearTimeout(s.idleTimer);
+  s.idleTimer = s.idleAt = undefined;
+}
+
 async function askQuestion(ctx: any, tc: any, options: any[], signal?: AbortSignal): Promise<string | undefined> {
   const seen = new Map<string, number>();
   const labels = options.map((o) => {

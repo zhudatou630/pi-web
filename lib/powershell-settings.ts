@@ -1,7 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import lockfile from "proper-lockfile";
+import { readJsonObjectSync, withFileLock } from "./atomic-file";
 import { SETTINGS_BUILTIN_TOOLS } from "./tool-presets";
 
 export const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
@@ -10,10 +10,6 @@ export const SETTINGS_LOCK_OPTIONS = {
   realpath: false,
   retries: { retries: 10, factor: 2, minTimeout: 20, maxTimeout: 500 },
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export function isPowerShellToolEnabled(
   defaultTools: readonly string[] | undefined,
@@ -51,17 +47,13 @@ export function getPowerShellSettingsPath(agentDir = getAgentDir()): string {
 
 export function parseSettings(path: string): Record<string, unknown> {
   if (!existsSync(path)) return {};
-  const text = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
-  let parsed: unknown;
   try {
     // pi strips a UTF-8 BOM before parsing.
-    parsed = JSON.parse(text.trim() || "{}");
+    return readJsonObjectSync(path, "Invalid settings.json: expected an object", true);
   } catch (error) {
     if (error instanceof SyntaxError) throw new SyntaxError(`${path}: ${error.message}`);
     throw error;
   }
-  if (!isRecord(parsed)) throw new Error("Invalid settings.json: expected an object");
-  return parsed;
 }
 
 export function configuredTools(settings: Record<string, unknown>): string[] | undefined {
@@ -119,11 +111,9 @@ export async function readToolSettings(
   settingsPath = getPowerShellSettingsPath(),
   platform: NodeJS.Platform = process.platform,
 ) {
-  let raw: string[] | undefined;
-  if (existsSync(settingsPath)) {
-    const release = await lockfile.lock(settingsPath, SETTINGS_LOCK_OPTIONS);
-    try { raw = configuredTools(parseSettings(settingsPath)); } finally { await release(); }
-  }
+  const raw = existsSync(settingsPath)
+    ? await withFileLock(settingsPath, SETTINGS_LOCK_OPTIONS, () => configuredTools(parseSettings(settingsPath)))
+    : undefined;
   return { isWindows: platform === "win32", powerShellEnabled: isPowerShellToolEnabled(raw && resolveDefaultTools(raw), platform), builtinTools: builtinToolsOf(raw, platform) };
 }
 
@@ -141,15 +131,12 @@ async function updateToolSettings(settingsPath: string, update: (settings: Recor
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
-  const release = await lockfile.lock(settingsPath, SETTINGS_LOCK_OPTIONS);
-  try {
+  await withFileLock(settingsPath, SETTINGS_LOCK_OPTIONS, () => {
     const settings = parseSettings(settingsPath);
     update(settings);
     writeFileSync(settingsPath, JSON.stringify(settings, null, 2), "utf8");
     chmodSync(settingsPath, 0o600);
-  } finally {
-    await release();
-  }
+  });
 }
 
 export async function writeBuiltinTools(selected: readonly string[], settingsPath = getPowerShellSettingsPath(), platform: NodeJS.Platform = process.platform): Promise<void> {

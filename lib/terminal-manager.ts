@@ -1,4 +1,4 @@
-import { assertAppNotUpdating } from "./app-update-state";
+import { assertAppNotUpdating } from "./app-update";
 import { randomUUID } from "crypto";
 import { homedir } from "os";
 import type { IPty } from "node-pty";

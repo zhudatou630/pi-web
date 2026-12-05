@@ -326,15 +326,18 @@ interface Usage {
   carried?: boolean;
 }
 
-function finish(rt: Runtime, file: BindingFile, b: Binding, writer: Writer, reason: "stop" | "toolUse" | "length", usage?: Usage): void {
-  b.produced.push({ id: writer.msg.responseId!, discardable: false });
+function recordReply(rt: Runtime, file: BindingFile, b: Binding, writer: Writer, discardable: boolean): void {
+  b.produced.push({ id: writer.msg.responseId!, discardable });
   rt.store.save(file);
+}
+
+function finish(rt: Runtime, file: BindingFile, b: Binding, writer: Writer, reason: "stop" | "toolUse" | "length", usage?: Usage): void {
+  recordReply(rt, file, b, writer, false);
   writer.done(reason, usage);
 }
 
 function failWith(rt: Runtime, file: BindingFile, b: Binding, writer: Writer, reason: "error" | "aborted", message: string, usage?: Usage): void {
-  b.produced.push({ id: writer.msg.responseId!, discardable: true });
-  rt.store.save(file);
+  recordReply(rt, file, b, writer, true);
   writer.fail(reason, message, usage);
 }
 

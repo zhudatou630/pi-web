@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -27,13 +28,8 @@ interface HtmlPreviewGrant {
   expiresAt: number;
 }
 
-declare global {
-  var __piHtmlPreviewGrants: Map<string, HtmlPreviewGrant> | undefined;
-}
-
 function grants(): Map<string, HtmlPreviewGrant> {
-  globalThis.__piHtmlPreviewGrants ??= new Map();
-  return globalThis.__piHtmlPreviewGrants;
+  return getGlobalSingleton<Map<string, HtmlPreviewGrant>>("__piHtmlPreviewGrants", () => new Map());
 }
 
 function realPathOrNull(target: string): string | null {

@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 import {
   SessionManager,
   getAgentDir,
@@ -12,9 +13,9 @@ import { normalizeToolCalls, projectMessageForBrowser } from "./normalize";
 import { getMessageGroupBoundaries, getThinkingPreview, isMessageGroupBoundary, type MessageGroupMessage } from "./message-display";
 import { samePath } from "./paths";
 import { projectIdentityKey } from "./project-identity";
-import { sessionPathKey } from "./session-path";
+import { sessionPathKey } from "./paths";
 import { skillExpansionToCommand } from "./slash-display";
-import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
+import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./image-attachments";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { timingCallsByAt, type TimingCall } from "./model-timing";
 import { checkSessionMembership, listSessionsIncremental } from "./session-list-scanner";
@@ -27,53 +28,20 @@ const SESSION_HEADER_MAX_BYTES = 64 * 1024;
 /** Bounded tail read used to detect writes made by another process. */
 const SESSION_TAIL_PROBE_BYTES = 64 * 1024;
 
-function readBoundedLinesFromFd(
-  fd: number,
-  maxBytes: number,
-  maxLines: number,
-  startPosition = 0,
-): { lines: string[]; nextPosition: number; reachedEof: boolean } {
-  const chunks: Buffer[] = [];
-  let position = startPosition;
-  let newlineCount = 0;
-  let reachedEof = false;
-
-  while (position < maxBytes && newlineCount < maxLines) {
-    const buffer = Buffer.allocUnsafe(Math.min(4096, maxBytes - position));
-    const bytesRead = readSync(fd, buffer, 0, buffer.length, position);
-    if (bytesRead === 0) {
-      reachedEof = true;
-      break;
-    }
-    const data = buffer.subarray(0, bytesRead);
-    let end = data.length;
-    for (let index = 0; index < data.length; index += 1) {
-      if (data[index] !== 0x0a) continue;
-      newlineCount += 1;
-      if (newlineCount === maxLines) {
-        end = index + 1;
-        break;
-      }
-    }
-    position += end;
-    chunks.push(data.subarray(0, end));
-  }
-
-  const source = Buffer.concat(chunks).toString("utf8");
-  const lines = source.split("\n");
-  if (!reachedEof && !source.endsWith("\n")) lines.pop();
-  if (lines.at(-1) === "") lines.pop();
-  return {
-    lines: lines.map((line) => line.endsWith("\r") ? line.slice(0, -1) : line),
-    nextPosition: position,
-    reachedEof,
-  };
-}
-
-function readBoundedLines(filePath: string, maxBytes: number, maxLines: number): string[] {
+function readFirstLine(filePath: string): string | undefined {
   const fd = openSync(filePath, "r");
   try {
-    return readBoundedLinesFromFd(fd, maxBytes, maxLines).lines;
+    const chunks: Buffer[] = [];
+    for (let position = 0; position < SESSION_HEADER_MAX_BYTES;) {
+      const buffer = Buffer.allocUnsafe(Math.min(4096, SESSION_HEADER_MAX_BYTES - position));
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, position);
+      if (!bytesRead) return Buffer.concat(chunks).toString("utf8");
+      const data = buffer.subarray(0, bytesRead);
+      const newline = data.indexOf(0x0a);
+      if (newline !== -1) return Buffer.concat([...chunks, data.subarray(0, newline)]).toString("utf8");
+      chunks.push(data);
+      position += bytesRead;
+    }
   } finally {
     closeSync(fd);
   }
@@ -199,8 +167,6 @@ export async function listAllSessions(options: { force?: boolean; agentDir?: str
 // Session path caches, stored in globalThis for hot-reload safety.
 // ============================================================================
 declare global {
-  var __piSessionPathCache: Map<string, string> | undefined;
-  var __piPathToSessionIdCache: Map<string, string> | undefined;
   var __piSessionListPromise: Promise<SessionInfo[]> | undefined;
   var __piSessionListPromiseGeneration: number | undefined;
   var __piSessionListGeneration: number | undefined;
@@ -308,13 +274,11 @@ export function getSessionListVersion(): number {
 }
 
 function getPathCache(): Map<string, string> {
-  if (!globalThis.__piSessionPathCache) globalThis.__piSessionPathCache = new Map();
-  return globalThis.__piSessionPathCache;
+  return getGlobalSingleton<Map<string, string>>("__piSessionPathCache", () => new Map());
 }
 
 function getPathToIdCache(): Map<string, string> {
-  if (!globalThis.__piPathToSessionIdCache) globalThis.__piPathToSessionIdCache = new Map();
-  return globalThis.__piPathToSessionIdCache;
+  return getGlobalSingleton<Map<string, string>>("__piPathToSessionIdCache", () => new Map());
 }
 
 /**
@@ -474,7 +438,7 @@ export function invalidateSessionPathCache(sessionId: string): void {
 }
 
 export function readSessionHeader(filePath: string): SessionHeader | null {
-  const firstLine = readBoundedLines(filePath, SESSION_HEADER_MAX_BYTES, 1)[0]?.trimEnd();
+  const firstLine = readFirstLine(filePath)?.trimEnd();
   if (!firstLine) return null;
   try {
     const header = JSON.parse(firstLine) as SessionHeader;
@@ -620,22 +584,19 @@ function getSessionSettingsFromBranch(branch: SessionEntry[]): Pick<SessionConte
   };
 }
 
-function resolveBranchEntries(
-  entries: SessionEntry[],
-  leafId: string | null,
-): { byId: Map<string, SessionEntry>; chain: SessionEntry[] } {
+function walkEntryBranch(entries: SessionEntry[], leafId: string | null | undefined, visit: (entry: SessionEntry) => void) {
   const byId = new Map<string, SessionEntry>();
-  for (const e of entries) byId.set(e.id, e);
-  const leaf = leafId ? byId.get(leafId) : entries[entries.length - 1];
-  if (!leaf) return { byId, chain: [] };
-  const chain: SessionEntry[] = [];
-  let current: SessionEntry | undefined = leaf;
-  while (current) {
-    chain.push(current);
-    current = current.parentId ? byId.get(current.parentId) : undefined;
+  for (const entry of entries) byId.set(entry.id, entry);
+  for (let entry = leafId ? byId.get(leafId) : entries.at(-1); entry; entry = entry.parentId ? byId.get(entry.parentId) : undefined) {
+    visit(entry);
   }
-  chain.reverse();
-  return { byId, chain };
+  return byId;
+}
+
+function resolveBranchEntries(entries: SessionEntry[], leafId: string | null) {
+  const chain: SessionEntry[] = [];
+  const byId = walkEntryBranch(entries, leafId, (entry) => chain.push(entry));
+  return { byId, chain: chain.reverse() };
 }
 
 function sliceBranchTail(chain: SessionEntry[], tail: number): SessionEntry[] {
@@ -775,18 +736,13 @@ export function buildSessionOutline(
   leafId?: string | null,
 ): SessionOutlineItem[] {
   if (leafId === null) return [];
-  const byId = new Map<string, SessionEntry>();
-  for (const entry of entries) byId.set(entry.id, entry);
-  let current: SessionEntry | undefined = leafId ? byId.get(leafId) : entries[entries.length - 1];
   const items: SessionOutlineItem[] = [];
-  while (current) {
-    if (current.type === "message" && current.message.role === "user") {
-      items.push({ entryId: current.id, preview: userMessagePreview(current.message.content) || "…" });
+  walkEntryBranch(entries, leafId, (entry) => {
+    if (entry.type === "message" && entry.message.role === "user") {
+      items.push({ entryId: entry.id, preview: userMessagePreview(entry.message.content) || "…" });
     }
-    current = current.parentId ? byId.get(current.parentId) : undefined;
-  }
-  items.reverse();
-  return items;
+  });
+  return items.reverse();
 }
 
 /** Hard cap when extending a tail page back to the nearest turn anchor. */

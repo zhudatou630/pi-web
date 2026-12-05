@@ -10,6 +10,7 @@ import type {
   UserBashEventResult,
 } from "@earendil-works/pi-coding-agent";
 import type { ModelTiming } from "./model-timing";
+import type { TokenCounts } from "./types";
 import type {
   AgentMessage as PiAgentMessage,
   AgentTurnContext,
@@ -53,16 +54,10 @@ export interface SessionStatsInfo {
   toolCalls: number;
   toolResults: number;
   totalMessages: number;
-  tokens: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    total: number;
-  };
+  tokens: TokenCounts & { total: number };
   cost: number;
   /** Per-token-class cost; the SDK stats omit it, pi-web adds it. */
-  costs?: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  costs?: TokenCounts;
   /** pi-web's locally measured model latency (`lib/model-timing.ts`). */
   timing?: ModelTiming;
   contextUsage?: ContextUsage;

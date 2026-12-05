@@ -1,4 +1,4 @@
-import { normalize, parse, sep } from "path";
+import { normalize, parse, posix, sep, win32 } from "path";
 
 // ============================================================================
 // Path primitives.
@@ -77,4 +77,14 @@ export function samePath(a: string, b: string): boolean {
     return normalizedA.toLowerCase() === normalizedB.toLowerCase();
   }
   return normalizedA === normalizedB;
+}
+
+export function sessionPathKey(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const normalized = platform === "win32"
+    ? win32.normalize(filePath)
+    : posix.normalize(filePath);
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
 }

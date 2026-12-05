@@ -57,12 +57,8 @@ export class AcpProcess {
       stdio: ["pipe", "pipe", "pipe"],
       detached: true,
     });
-    if (!this.child.pid) {
-      // spawn failure surfaces via 'error'; give callers a pid-less handle that is already dead.
-      this.pid = -1;
-    } else {
-      this.pid = this.child.pid;
-    }
+    // Spawn failure surfaces via 'error'; a pid-less handle cannot signal a process group.
+    this.pid = this.child.pid ?? -1;
     opts.debug.write("spawn", { command: opts.command, args: opts.args, pid: this.pid });
     this.child.stdout!.setEncoding("utf8");
     this.child.stdout!.on("data", (chunk: string) => this.onStdout(chunk));
@@ -87,9 +83,12 @@ export class AcpProcess {
   }
 
   request<T = any>(method: string, params: unknown, timeoutMs?: number, onSettled?: (err: Error | undefined, result?: T) => void): Promise<T> {
+    const settled = (err: Error | undefined, ...result: [T?]) => {
+      try { onSettled?.(err, ...result); } catch (error) { this.opts.debug.write("handler-error", String(error)); }
+    };
     if (this.exited) {
       const err = new AcpExitError(`agy acp process has exited; cannot call ${method}`);
-      try { onSettled?.(err); } catch (e) { this.opts.debug.write("handler-error", String(e)); }
+      settled(err);
       return Promise.reject(err);
     }
     const id = ++this.nextId;
@@ -103,11 +102,11 @@ export class AcpProcess {
       this.pending.set(id, {
         method,
         resolve: (v) => done(() => {
-          try { onSettled?.(undefined, v); } catch (e) { this.opts.debug.write("handler-error", String(e)); }
+          settled(undefined, v);
           resolve(v);
         }),
         reject: (e) => done(() => {
-          try { onSettled?.(e); } catch (err) { this.opts.debug.write("handler-error", String(err)); }
+          settled(e);
           reject(e);
         }),
       });

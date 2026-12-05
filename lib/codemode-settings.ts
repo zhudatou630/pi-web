@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CONFIG_DIR_NAME, hasTrustRequiringProjectResources } from "@earendil-works/pi-coding-agent";
-import lockfile from "proper-lockfile";
+import { withFileLock } from "./atomic-file";
 import type { ProjectFeatureState } from "./api-types";
 import { configuredTools, DEFAULT_TOOLS, isToolModifier, parseSettings, resolveDefaultTools, SETTINGS_LOCK_OPTIONS } from "./powershell-settings";
 import { ProjectNotTrustedError } from "./project-resource-overrides";
@@ -80,8 +80,7 @@ async function updateDefaultTools(path: string, update: (tools: Tools) => Tools)
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
   }
-  const release = await lockfile.lock(path, SETTINGS_LOCK_OPTIONS);
-  try {
+  await withFileLock(path, SETTINGS_LOCK_OPTIONS, () => {
     const settings = parseSettings(path);
     const current = configuredTools(settings);
     const next = update(current);
@@ -89,9 +88,7 @@ async function updateDefaultTools(path: string, update: (tools: Tools) => Tools)
     if (next === undefined) delete settings.defaultTools;
     else settings.defaultTools = next;
     writeFileSync(path, JSON.stringify(settings, null, 2), "utf8");
-  } finally {
-    await release();
-  }
+  });
 }
 
 const offeredMarker = (agentDir: string) => join(agentDir, "pi-web", "codemode-default-applied");

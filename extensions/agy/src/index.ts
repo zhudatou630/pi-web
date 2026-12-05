@@ -147,10 +147,9 @@ export default function piAgyAcp(pi: ExtensionAPI) {
   });
 
   // live sessions follow catalog changes; services-only loads (pi-web's model list) never subscribe
-  const onCatalog = () => registerProvider();
   pi.on("session_start", (_event, c) => {
     if (generation.signal.aborted) generation = new AbortController();
-    rt.listeners.add(onCatalog);
+    rt.listeners.add(registerProvider);
     rt.instances.add(inst);
     unregister?.();
     const registry = (globalThis as any)[Symbol.for("@calmabacus/pi-web/session-liveness/v1")];
@@ -241,7 +240,7 @@ export default function piAgyAcp(pi: ExtensionAPI) {
   };
 
   pi.on("session_shutdown", () => {
-    rt.listeners.delete(onCatalog);
+    rt.listeners.delete(registerProvider);
     rt.instances.delete(inst);
     generation.abort();
     unregister?.();

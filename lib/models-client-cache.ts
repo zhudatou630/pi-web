@@ -1,3 +1,5 @@
+import { getLocalStorage, readStorage, writeStorage } from "./browser-storage";
+
 export type ModelEntry = {
   id: string;
   name: string;
@@ -47,18 +49,10 @@ const STORAGE_PREFIX = "pi-web:models:";
 
 function readStored(key: string): ModelsResponse | undefined {
   try {
-    const raw = localStorage.getItem(STORAGE_PREFIX + key);
+    const raw = readStorage(getLocalStorage(), STORAGE_PREFIX + key);
     return raw ? JSON.parse(raw) as ModelsResponse : undefined;
   } catch {
     return undefined;
-  }
-}
-
-function writeStored(key: string, data: ModelsResponse): void {
-  try {
-    localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(data));
-  } catch {
-    // Storage full or unavailable: the in-memory cache still works.
   }
 }
 
@@ -68,7 +62,7 @@ export function invalidateModelsClientCache(): void {
 }
 
 export function peekModelsClientCache(key: string): ModelsResponse | undefined {
-  return entries.get(key)?.data ?? (typeof localStorage === "undefined" ? undefined : readStored(key));
+  return entries.get(key)?.data ?? readStored(key);
 }
 
 export function loadModelsWithClientCache(
@@ -105,7 +99,7 @@ export function loadModelsWithClientCache(
       }
       entries.delete(key);
       entries.set(key, { data, loadedAt: Date.now() });
-      if (typeof localStorage !== "undefined") writeStored(key, data);
+      writeStorage(getLocalStorage(), STORAGE_PREFIX + key, () => JSON.stringify(data));
       while (entries.size > MAX_MODELS_CLIENT_CACHE_ENTRIES) {
         const oldestKey = entries.keys().next().value;
         if (oldestKey === undefined) break;

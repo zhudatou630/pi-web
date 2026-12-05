@@ -1,18 +1,5 @@
+import { getBrowserStorage, readStorage, writeStorage, type StorageLike } from "./browser-storage";
 export const PINNED_CWDS_STORAGE_KEY = "pi-web:pinned-cwds";
-
-interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
-
-function getBrowserStorage(): StorageLike | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
 
 function readPaths(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -27,9 +14,8 @@ function readPaths(value: unknown): string[] {
 }
 
 export function loadPinnedCwds(storage: StorageLike | null = getBrowserStorage()): string[] {
-  if (!storage) return [];
   try {
-    const raw = storage.getItem(PINNED_CWDS_STORAGE_KEY);
+    const raw = readStorage(storage, PINNED_CWDS_STORAGE_KEY);
     if (!raw) return [];
     return readPaths(JSON.parse(raw) as unknown);
   } catch {
@@ -41,10 +27,5 @@ export function savePinnedCwds(
   paths: readonly string[],
   storage: StorageLike | null = getBrowserStorage(),
 ): void {
-  if (!storage) return;
-  try {
-    storage.setItem(PINNED_CWDS_STORAGE_KEY, JSON.stringify(readPaths(paths)));
-  } catch {
-    // Persistence is best-effort; privacy mode and storage quotas must not break the sidebar.
-  }
+  writeStorage(storage, PINNED_CWDS_STORAGE_KEY, () => JSON.stringify(readPaths(paths)));
 }

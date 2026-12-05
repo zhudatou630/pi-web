@@ -912,7 +912,7 @@ type ValidSubagentMetadataData = Record<string, unknown> & {
 };
 
 function subagentMetadataData(entries: readonly SessionEntry[]): ValidSubagentMetadataData | null {
-  const metaEntry = [...entries].reverse().find((entry) => entry.type === "custom" && entry.customType === SUBAGENT_META_TYPE);
+  const metaEntry = entries.findLast((entry) => entry.type === "custom" && entry.customType === SUBAGENT_META_TYPE);
   if (!metaEntry || metaEntry.type !== "custom" || !isRecord(metaEntry.data)) return null;
   const data = metaEntry.data;
   if (data.version !== 1 || typeof data.parentSessionId !== "string" || typeof data.parentSessionPath !== "string") return null;
@@ -932,26 +932,22 @@ export function readSubagentSessionResources(
   const data = subagentMetadataData(entries);
   if (!data) return null;
   const snapshot = data.resourceSnapshot;
-  const loadSkills = isRecord(snapshot) && snapshot.loadSkills === true;
-  const loadExtensions = isRecord(snapshot) && snapshot.loadExtensions === true;
-  const mcpServers = isRecord(snapshot) && Array.isArray(snapshot.mcpServers)
-    && snapshot.mcpServers.every((name) => typeof name === "string" && name.length > 0)
-    ? [...new Set(snapshot.mcpServers as string[])]
-    : [];
-  const builtinTools = isRecord(snapshot) && Array.isArray(snapshot.builtinTools)
+  if (!isRecord(snapshot) || snapshot.version !== 1) return null;
+  const loadSkills = snapshot.loadSkills === true;
+  const loadExtensions = snapshot.loadExtensions === true;
+  const builtinTools = Array.isArray(snapshot.builtinTools)
     ? snapshot.builtinTools.filter((name): name is string => (SUBAGENT_EXTENSION_BUILTIN_TOOLS as readonly string[]).includes(name as string))
     : [];
   const strings = (value: unknown) => Array.isArray(value) && value.every((item) => typeof item === "string" && item.length > 0)
     ? [...new Set(value as string[])]
     : [];
-  const providerExtensions = isRecord(snapshot) ? strings(snapshot.providerExtensions) : [];
-  const providerExtensionTools = isRecord(snapshot) && providerExtensions.length > 0
+  const mcpServers = strings(snapshot.mcpServers);
+  const providerExtensions = strings(snapshot.providerExtensions);
+  const providerExtensionTools = providerExtensions.length > 0
     ? strings(snapshot.providerExtensionTools).filter((name) => !SUBAGENT_CONTROL_TOOLS.has(name))
     : [];
   if (
-    isRecord(snapshot)
-    && snapshot.version === 1
-    && Array.isArray(snapshot.appendSystemPrompt)
+    Array.isArray(snapshot.appendSystemPrompt)
     && snapshot.appendSystemPrompt.every((item) => typeof item === "string")
     && Array.isArray(snapshot.tools)
     && snapshot.tools.every((item) =>

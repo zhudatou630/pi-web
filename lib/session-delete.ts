@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { existsSync, readFileSync, renameSync, unlinkSync } from "fs";
 import { basename, dirname, join } from "path";
-import { sessionPathKey } from "./session-path";
+import { sessionPathKey } from "./paths";
 import { sideChatParentId } from "./side-chat";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
 import type { SessionEntry } from "./types";

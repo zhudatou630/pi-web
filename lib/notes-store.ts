@@ -2,8 +2,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import lockfile from "proper-lockfile";
-import { writePrivateFileAtomicSync } from "./atomic-file";
+import { STORE_LOCK_OPTIONS, withFileLock, writeJsonAtomicSync } from "./atomic-file";
 
 /** A scratch note shared by every client of this server (docs/notes.md). The first line is its title. */
 export interface Note {
@@ -82,21 +81,13 @@ export function listNotes(path = getNotesPath()): Note[] {
 
 async function mutate<T>(path: string, change: (file: NotesFile) => T): Promise<T> {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  let compromised: Error | undefined;
-  const release = await lockfile.lock(path, {
-    realpath: false,
-    retries: { retries: 10, factor: 2, minTimeout: 25, maxTimeout: 500 },
-    onCompromised: (error) => { compromised = error; },
-  });
-  try {
+  return withFileLock(path, STORE_LOCK_OPTIONS, (checkLock) => {
     const file = load(path);
     const result = change(file);
-    if (compromised) throw compromised;
-    writePrivateFileAtomicSync(path, JSON.stringify(file, null, 2) + "\n", 0o600, { followSymlinks: true });
+    checkLock();
+    writeJsonAtomicSync(path, file, { newline: true, followSymlinks: true });
     return result;
-  } finally {
-    await release();
-  }
+  });
 }
 
 export async function createNote(input: { text?: unknown; kind?: unknown; tag?: unknown } | null, path = getNotesPath()): Promise<Note> {

@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 import { stat } from "fs/promises";
 import { join, resolve } from "path";
 import { createAgentSessionServices, getAgentDir, ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -61,7 +62,6 @@ interface ReadServicesEntry {
 }
 
 declare global {
-  var __piModelsConfigReadServices: Map<string, ReadServicesEntry> | undefined;
   var __piShippedModelsCache: { key: string; promise: Promise<Awaited<ReturnType<ModelRuntime["getModels"]>>> } | undefined;
 }
 
@@ -92,7 +92,7 @@ export async function getModelsConfigReadServices(cwd: string): Promise<ConfigSe
     }
   }));
   const key = JSON.stringify([agentDir, cwd, trust, generation, versions]);
-  const cache = globalThis.__piModelsConfigReadServices ??= new Map();
+  const cache = getGlobalSingleton<Map<string, ReadServicesEntry>>("__piModelsConfigReadServices", () => new Map());
   const cached = cache.get(key);
   if (cached && cached.expiresAt > Date.now()) {
     cache.delete(key);

@@ -1,3 +1,4 @@
+import { getGlobalSingleton } from "./server-singleton";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
@@ -37,15 +38,9 @@ interface CachedTranscript {
   units: number;
 }
 
-declare global {
-  var __piSessionSearchCache: {
-    entries: Map<string, CachedTranscript>;
-    ranks: Map<string, number>;
-    units: number;
-  } | undefined;
-}
-
-const cache = (globalThis.__piSessionSearchCache ??= { entries: new Map(), ranks: new Map(), units: 0 });
+const cache = getGlobalSingleton("__piSessionSearchCache", () => ({
+  entries: new Map<string, CachedTranscript>(), ranks: new Map<string, number>(), units: 0,
+}));
 
 export interface SessionSearchResult {
   session: SessionInfo;

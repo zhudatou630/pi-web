@@ -3,8 +3,7 @@ import { isAbsolute, join, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import lockfile from "proper-lockfile";
-import { writePrivateFileAtomicSync } from "./atomic-file";
+import { STORE_LOCK_OPTIONS, withFileLock, writeJsonAtomicSync } from "./atomic-file";
 import { validateSessionToolSelection } from "./session-tool-selection";
 import { projectFeatureState, withProjectOverride } from "./project-feature-switch";
 import type { ProjectFeatureState } from "./api-types";
@@ -436,35 +435,24 @@ export class RoutineStore {
   /** All read-modify-writes share this lock (also across Pi Web processes). */
   private async mutate<T>(mutate: (state: RoutinesFile) => T): Promise<T> {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    let compromised: Error | undefined;
-    const release = await lockfile.lock(this.path, {
-      realpath: false,
-      // shortcut: a holder stalled past `stale` (e.g. SIGSTOP) loses the lock mid-write and a claim
-      // could repeat; the critical section is a few ms of sync work, so 30s makes that practically
-      // unreachable. Upgrade to a transactional store if writers ever do slow work under the lock.
-      stale: 30_000,
-      retries: { retries: 10, factor: 2, minTimeout: 25, maxTimeout: 500 },
-      onCompromised: (error) => { compromised = error; },
-    });
-    try {
+    // shortcut: a holder stalled beyond the stale limit can lose a claim; use a transactional store if writes get slow.
+    return withFileLock(this.path, { ...STORE_LOCK_OPTIONS, stale: 30_000 }, (checkLock) => {
       const state = loadFile(this.path);
       const before = JSON.stringify(state);
       migrate(state);
       const defaultBefore = toolsDefault(state);
       settleOrphans(state, this.isAlive);
       const result = mutate(state);
-      if (compromised) throw compromised;
+      checkLock();
       // The scheduler mutates every tick; most ticks change nothing.
       if (JSON.stringify(state) !== before) {
         // Every real write records the default it had, so routine count never flips it later and an
         // older version (which reads a missing value as on) agrees.
         if (!state.toolsEnabled && !state.toolsDisabled) recordToolsDefault(state, defaultBefore);
-        writePrivateFileAtomicSync(this.path, JSON.stringify(state, null, 2) + "\n");
+        writeJsonAtomicSync(this.path, state, { newline: true });
       }
       return result;
-    } finally {
-      await release();
-    }
+    });
   }
 
   async create(input: RoutineInput, now = new Date()): Promise<Routine> {

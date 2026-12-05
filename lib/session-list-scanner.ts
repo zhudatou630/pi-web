@@ -9,6 +9,7 @@ import type { Dirent } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
+import { getGlobalSingleton } from "./server-singleton";
 import { samePath } from "./paths";
 import { SIDE_CHAT_HEADER_KEY, sideChatParentId } from "./side-chat";
 import { getSessionFirstMessagePreview, SESSION_FIRST_MESSAGE_PREVIEW_MAX_LENGTH } from "./session-display-title";
@@ -426,8 +427,7 @@ async function runPool<T>(items: T[], worker: (item: T) => Promise<void>) {
 }
 
 function getIndex(): Map<string, IndexEntry> {
-	if (!globalThis.__piWebScanIndex) globalThis.__piWebScanIndex = new Map();
-	return globalThis.__piWebScanIndex;
+	return getGlobalSingleton<Map<string, IndexEntry>>("__piWebScanIndex", () => new Map());
 }
 
 function indexFilePath(agentDir: string): string {
@@ -720,7 +720,7 @@ export function checkSessionMembership(
 	now = Date.now(),
 ): Promise<void> | undefined {
 	const known = globalThis.__piSessionMembership;
-	const state = (globalThis.__piSessionMembershipCheck ??= { at: Number.NEGATIVE_INFINITY, busy: false });
+	const state = getGlobalSingleton("__piSessionMembershipCheck", () => ({ at: Number.NEGATIVE_INFINITY, busy: false }));
 	if (!known || state.busy || now - state.at < SESSION_MEMBERSHIP_CHECK_MS) return undefined;
 	state.busy = true;
 	state.at = now;
