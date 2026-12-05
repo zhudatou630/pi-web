@@ -25,7 +25,7 @@ import {
   createProjectCommandPowerShellExtension,
   preferUserShellExtensions,
 } from "./project-command-env";
-import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, invalidateSessionPathCache, resolveSessionPath, takeCachedSessionForRpc } from "./session-reader";
+import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, invalidateSessionPathCache, openSessionForRead, resolveSessionPath, takeCachedSessionForRpc } from "./session-reader";
 import { forkLeafWithSettings, forkSessionBefore, forkSessionBranch, getForkLeafId, SessionForkError, writeSessionCopy } from "./session-fork";
 import { getSessionFirstMessagePreview } from "./session-display-title";
 import { computeSessionStats } from "./session-stats";
@@ -2448,6 +2448,7 @@ const SUBAGENT_CONTROLLER = createSubagentController({
     registerRpcWrapper(wrapper);
   },
   resolveSessionPath,
+  openSessionForRead,
   reopenSession: async (sessionId, sessionPath, cwdOverride, parentModelRuntime) => {
     const { session } = await startRpcSession(sessionId, sessionPath, undefined, { cwdOverride, parentModelRuntime });
     return session;
@@ -3096,9 +3097,12 @@ export async function startRpcSession(
       ? createExactSystemPromptExtension(readChatOnlySystemPrompt)
       : undefined;
     // Per-project feature switches (sub-agents, images) are keyed by the sidebar project root.
-    const projectRoot = !chatOnly && !subagentResources
-      ? (await resolveProject(sessionCwd)).projectRoot
-      : sessionCwd;
+    // Kick off independent async startup work in parallel instead of awaiting sequentially.
+    const projectRootPromise = !chatOnly && !subagentResources
+      ? resolveProject(sessionCwd).then((info) => info.projectRoot)
+      : Promise.resolve(sessionCwd);
+    if (!chatOnly && !subagentResources) void createBuiltinExtensions().catch(() => {});
+    const streamMarkerPromise = loadRuntimeStreamMarker();
 
     // Determine which tools to pass based on requested toolNames.
     // Since v0.68.0, session creation expects string[] tool names instead of Tool[] instances.
@@ -3134,9 +3138,12 @@ export async function startRpcSession(
     const settingsManager = SettingsManager.create(configCwd, agentDir, {
       projectTrusted: getProjectTrustStatus(configCwd, agentDir).trusted,
     });
-    const subagentBuiltins = subagentResources
-      ? await subagentBuiltinExtensionOptions(subagentResources, configCwd, agentDir, settingsManager)
-      : undefined;
+    const [projectRoot, subagentBuiltins] = await Promise.all([
+      projectRootPromise,
+      subagentResources
+        ? subagentBuiltinExtensionOptions(subagentResources, configCwd, agentDir, settingsManager)
+        : Promise.resolve(undefined),
+    ]);
     const services = await createAgentSessionServices({
       cwd: configCwd,
       agentDir,
@@ -3277,7 +3284,7 @@ export async function startRpcSession(
 
     stampQueuedMessagesOnDelivery(inner.agent);
     // Before the wrapper exists: session_start handlers may compact. Subagents are registered later, so loaded.
-    await loadRuntimeStreamMarker();
+    await streamMarkerPromise;
     const cacheKeepalive = applyAnthropicCacheTtlToSession(inner);
     const builtOnModel = inner.model && { provider: inner.model.provider, id: inner.model.id };
     const builtOnThinkingLevel = inner.thinkingLevel;

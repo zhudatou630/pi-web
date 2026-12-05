@@ -15,20 +15,14 @@ import { sessionPathKey } from "./session-path";
 import { skillExpansionToCommand } from "./slash-display";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
 import { resolveProject, type ProjectInfo } from "./worktree";
-import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
 import { timingCallsByAt, type TimingCall } from "./model-timing";
-import { checkSessionMembership, listSessionsIncremental, type ScannedSessionInfo } from "./session-list-scanner";
+import { checkSessionMembership, listSessionsIncremental } from "./session-list-scanner";
 import { isRoutineRunEnd, routineRunTagOfEntry, type RoutineRunTag } from "./routine-run-entry";
 import { CACHE_KEEPALIVE_USAGE_KIND, foldCacheWarm } from "./cache-keepalive";
 
 export { getAgentDir };
 
 const SESSION_HEADER_MAX_BYTES = 64 * 1024;
-const SESSION_RELATION_MAX_BYTES = 256 * 1024;
-const SESSION_RELATION_MAX_LINES = 2;
-/** A subagent session writes its model and thinking level right after the meta entry. */
-const SUBAGENT_SETTINGS_HEAD_LINES = 8;
-const SESSION_RESULT_MAX_BYTES = 256 * 1024;
 /** Bounded tail read used to detect writes made by another process. */
 const SESSION_TAIL_PROBE_BYTES = 64 * 1024;
 
@@ -84,63 +78,6 @@ function readBoundedLines(filePath: string, maxBytes: number, maxLines: number):
   }
 }
 
-function readBoundedTailLinesFromFd(fd: number, maxBytes: number): string[] {
-  const fileSize = fstatSync(fd).size;
-  const start = Math.max(0, fileSize - maxBytes);
-  const buffer = Buffer.allocUnsafe(fileSize - start);
-  const bytesRead = readSync(fd, buffer, 0, buffer.length, start);
-  if (bytesRead === 0) return [];
-
-  const lines = buffer.subarray(0, bytesRead).toString("utf8").split("\n");
-  if (start > 0) {
-    const previousByte = Buffer.allocUnsafe(1);
-    readSync(fd, previousByte, 0, 1, start - 1);
-    if (previousByte[0] !== 0x0a) lines.shift();
-  }
-  if (lines.at(-1) === "") lines.pop();
-  return lines.map((line) => line.endsWith("\r") ? line.slice(0, -1) : line);
-}
-
-function parseSessionEntries(lines: readonly string[]): SessionEntry[] {
-  return lines.flatMap((line) => {
-    try {
-      const entry = JSON.parse(line) as SessionEntry;
-      return [entry];
-    } catch {
-      return [];
-    }
-  });
-}
-
-function readSessionRelationEntries(filePath: string): SessionEntry[] {
-  const fd = openSync(filePath, "r");
-  try {
-    // Single open: read only the 2-line prefix first so ordinary forks never overread;
-    // continue from the exact byte offset on the same fd only for subagents.
-    const prefix = readBoundedLinesFromFd(fd, SESSION_RELATION_MAX_BYTES, SESSION_RELATION_MAX_LINES);
-    const prefixEntries = parseSessionEntries(prefix.lines.slice(1));
-    const isSubagent = prefixEntries.some((entry) => (
-      entry.type === "custom" && entry.customType === SUBAGENT_META_TYPE
-    ));
-    if (!isSubagent) return prefixEntries;
-
-    const remainingLines = Math.max(0, SUBAGENT_SETTINGS_HEAD_LINES - prefix.lines.length);
-    const moreHead = !prefix.reachedEof && remainingLines > 0 && prefix.nextPosition < SESSION_RELATION_MAX_BYTES
-      ? readBoundedLinesFromFd(fd, SESSION_RELATION_MAX_BYTES, remainingLines, prefix.nextPosition).lines
-      : [];
-
-    // Bounded head + tail, never the whole file: a cold list build reaches every
-    // subagent row (hundreds of files, some tens of MB).
-    return [
-      ...prefixEntries,
-      ...parseSessionEntries(moreHead),
-      ...parseSessionEntries(readBoundedTailLinesFromFd(fd, SESSION_RESULT_MAX_BYTES)),
-    ];
-  } finally {
-    closeSync(fd);
-  }
-}
-
 export async function attachSessionProjectInfo(sessions: SessionInfo[]): Promise<SessionInfo[]> {
   const uniqueCwds = [...new Set(sessions.map((s) => s.cwd).filter(Boolean))];
   const projectByCwd = new Map<string, ProjectInfo>();
@@ -177,55 +114,7 @@ export function mergeSessionLists(
       : session.relation;
     byId.set(session.id, relation === session.relation ? session : { ...session, relation });
   }
-  return [...byId.values()].sort((a, b) => b.modified.localeCompare(a.modified));
-}
-
-type ScannedRelation = {
-  subagent: ReturnType<typeof readSubagentRun>;
-  model?: { provider: string; id: string };
-  thinkingLevel?: string;
-};
-
-/**
- * A fork's or subagent's relation, per scanned row. The scanner hands back the
- * same row object while the file's size and mtime hold and a new one once they
- * change, so the row is the cache key: otherwise every list rebuild re-reads
- * every child file synchronously, though only the session that just ran changed.
- * A failed read is not cached.
- */
-const scannedRelations = new WeakMap<ScannedSessionInfo, ScannedRelation>();
-
-function readScannedRelation(s: ScannedSessionInfo): ScannedRelation {
-  const cached = scannedRelations.get(s);
-  if (cached) return cached;
-  try {
-    const entries = readSessionRelationEntries(s.path);
-    const subagent = readSubagentRun(entries, s.id, s.path);
-    // The sample is not a connected branch, so read it in file order; subagent
-    // sessions rarely branch, and the live wrapper overrides while one runs.
-    let model: ScannedRelation["model"];
-    let thinkingLevel: string | undefined;
-    if (subagent) {
-      for (const entry of entries) {
-        if (entry.type === "model_change") model = { provider: entry.provider, id: entry.modelId };
-        if (entry.type === "thinking_level_change") thinkingLevel = entry.thinkingLevel;
-        if (entry.type === "message" && entry.message.role === "assistant") {
-          const { provider, model: id } = entry.message as { provider?: unknown; model?: unknown };
-          if (typeof provider === "string" && typeof id === "string") model = { provider, id };
-        }
-      }
-    }
-    const relation = {
-      subagent,
-      ...(model ? { model } : {}),
-      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-    };
-    scannedRelations.set(s, relation);
-    return relation;
-  } catch {
-    // Malformed or concurrently removed session: read it again next time.
-    return { subagent: null };
-  }
+  return [...byId.values()].sort((a, b) => (b.modified > a.modified ? 1 : b.modified < a.modified ? -1 : 0));
 }
 
 async function loadAllSessions(): Promise<SessionInfo[]> {
@@ -236,9 +125,7 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
   const sessions = scanned.map((s) => {
     cacheSessionPath(s.id, s.path);
     const originSessionId = s.parentSessionPath ? pathToId.get(sessionPathKey(s.parentSessionPath)) : undefined;
-    const { subagent, model, thinkingLevel } = s.parentSessionPath && !s.sideParentSessionId
-      ? readScannedRelation(s)
-      : { subagent: null };
+    const subagent = s.subagentRelation ?? null;
     return {
       path: s.path,
       id: s.id,
@@ -253,7 +140,7 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
       ...(s.routineRunOnly ? { routineRunOnly: true } : {}),
       ...(s.lastError ? { lastError: s.lastError } : {}),
       ...(subagent
-        ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagent.status, ...(model ? { model } : {}), thinkingLevel } }
+        ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagent.status, ...(subagent.model ? { model: subagent.model } : {}), ...(subagent.thinkingLevel !== undefined ? { thinkingLevel: subagent.thinkingLevel } : {}) } }
         : s.sideParentSessionId
           ? { relation: { kind: "side" as const, parentSessionId: s.sideParentSessionId } }
           : s.parentSessionPath

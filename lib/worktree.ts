@@ -206,7 +206,9 @@ async function getRepoRoot(cwd: string): Promise<string> {
   return realPathOrSelf(repoRootFromCommonDir(toNativePath(commonDir)));
 }
 
-export async function listWorktrees(cwd: string): Promise<WorktreeInfo[]> {
+const pendingWorktreeListsByEpoch = new WeakMap<object, Map<string, Promise<WorktreeInfo[]>>>();
+
+async function listUncachedWorktrees(cwd: string): Promise<WorktreeInfo[]> {
   const out = await git(cwd, ["worktree", "list", "--porcelain"]);
   const worktrees: WorktreeInfo[] = [];
   let current: (Partial<WorktreeInfo> & { prunable?: boolean }) | null = null;
@@ -241,6 +243,22 @@ export async function listWorktrees(cwd: string): Promise<WorktreeInfo[]> {
   }
   flush();
   return worktrees;
+}
+
+export async function listWorktrees(cwd: string): Promise<WorktreeInfo[]> {
+  // Coalesce concurrent identical lookups within the same project-cache epoch.
+  const epoch = getProjectCache();
+  let pending = pendingWorktreeListsByEpoch.get(epoch);
+  if (!pending) {
+    pending = new Map();
+    pendingWorktreeListsByEpoch.set(epoch, pending);
+  }
+  const current = pending.get(cwd);
+  if (current) return current;
+
+  const task = listUncachedWorktrees(cwd).finally(() => pending.delete(cwd));
+  pending.set(cwd, task);
+  return task;
 }
 
 function findWorktreeByPath(worktrees: readonly WorktreeInfo[], candidate: string): WorktreeInfo | undefined {

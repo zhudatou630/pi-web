@@ -1,7 +1,7 @@
 "use client";
 
 import type { MessageKey, Translate } from "@/lib/i18n/types";
-import React, { useRef, useState, useCallback, useEffect, useId, useLayoutEffect, useImperativeHandle, useMemo, useSyncExternalStore, forwardRef, KeyboardEvent } from "react";
+import React, { memo, useRef, useState, useCallback, useEffect, useId, useLayoutEffect, useImperativeHandle, useMemo, useSyncExternalStore, forwardRef, KeyboardEvent } from "react";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, SlashCommandInfo } from "@/hooks/useAgentSession";
 import type { SkillsResponse } from "@/lib/api-types";
@@ -738,7 +738,7 @@ export function ModelScopeWarningBanner({ warnings }: { warnings?: string[] }) {
   );
 }
 
-export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
+export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatInput({
   isEditing = false, onSend, onOpenImageGeneration, onAbort, onSteer, onFollowUp, isStreaming, disabled = false, model, isAutoModelSelection, modelNames, modelList, allModelList, providerNames, modelError, missingCwd, onForkMissingCwd, modelScopeWarnings, onModelChange, modelSwitching,
   onCompact, onAbortCompaction, isCompacting, compactError, onDismissCompactError, compactResult, toolPreset, onToolPresetChange,
   contextUsage, cacheHitRate, sessionCost, modelTiming, onOpenSessionStats, statsOpen,
@@ -3466,4 +3466,4 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       </div>
     </fieldset>
   );
-});
+}));

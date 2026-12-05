@@ -47,28 +47,22 @@ export const INITIAL_STREAMING_STATE: StreamingState = {
   streamingMessage: null,
 };
 
-function updateContentBlock(
-  state: StreamingState,
+function mutateContentBlock(
+  content: AssistantContentBlock[],
   contentIndex: number,
   update: (current: AssistantContentBlock | undefined) => AssistantContentBlock | null,
-): StreamingState {
-  const message = state.streamingMessage;
-  if (!message || !Number.isInteger(contentIndex) || contentIndex < 0) return state;
-
-  const content = [...message.content];
+): boolean {
+  if (!Number.isInteger(contentIndex) || contentIndex < 0) return false;
   const nextBlock = update(content[contentIndex]);
-  if (!nextBlock) return state;
+  if (!nextBlock) return false;
   content[contentIndex] = nextBlock;
-  return {
-    isStreaming: true,
-    streamingMessage: { ...message, content },
-  };
+  return true;
 }
 
-function applyDelta(
-  state: StreamingState,
+function applyDeltaInPlace(
+  content: AssistantContentBlock[],
   event: ClientAssistantMessageEvent,
-): StreamingState {
+): boolean {
   switch (event.type) {
     case "text_start":
       // pi-ai documents `partial` as a shared live response-so-far object, not an
@@ -76,24 +70,22 @@ function applyDelta(
       // grows them. By the time this start is consumed the shared object may already
       // carry the block's first chunk, so a start must reset the block: keeping the
       // snapshot renders that chunk twice until the authoritative `text_end`.
-      return updateContentBlock(state, event.contentIndex, () => ({ type: "text", text: "" }));
+      return mutateContentBlock(content, event.contentIndex, () => ({ type: "text", text: "" }));
     case "text_delta":
-      return updateContentBlock(state, event.contentIndex, (current) => (
+      return mutateContentBlock(content, event.contentIndex, (current) => (
         current?.type === "text"
           ? { ...current, text: current.text + event.delta }
           : null
       ));
     case "text_end":
-      return updateContentBlock(state, event.contentIndex, (current) => ({
+      return mutateContentBlock(content, event.contentIndex, (current) => ({
         ...(current?.type === "text" ? current : {}),
         type: "text",
         text: event.content,
       }));
     case "thinking_start": {
+      if (!Number.isInteger(event.contentIndex) || event.contentIndex < 0) return false;
       const now = Date.now();
-      const message = state.streamingMessage;
-      if (!message) return state;
-      const content = [...message.content];
       for (let i = 0; i < content.length; i++) {
         const block = content[i];
         if (i !== event.contentIndex && block?.type === "thinking" && typeof block.endedAt !== "number") {
@@ -103,23 +95,23 @@ function applyDelta(
       // Same shared-snapshot leak as text_start: reset so the first thinking chunk
       // is not appended on top of the text the snapshot already carried.
       content[event.contentIndex] = { type: "thinking", thinking: "", startedAt: now };
-      return { isStreaming: true, streamingMessage: { ...message, content } };
+      return true;
     }
     case "thinking_delta":
-      return updateContentBlock(state, event.contentIndex, (current) => (
+      return mutateContentBlock(content, event.contentIndex, (current) => (
         current?.type === "thinking"
           ? { ...current, thinking: current.thinking + event.delta, startedAt: current.startedAt ?? Date.now() }
           : null
       ));
     case "thinking_end":
-      return updateContentBlock(state, event.contentIndex, (current) => ({
+      return mutateContentBlock(content, event.contentIndex, (current) => ({
         ...(current?.type === "thinking" ? current : { startedAt: Date.now() }),
         type: "thinking",
         thinking: event.content,
         endedAt: Date.now(),
       }));
     case "toolcall_start":
-      return updateContentBlock(state, event.contentIndex, (current) => {
+      return mutateContentBlock(content, event.contentIndex, (current) => {
         if (current?.type === "toolCall") {
           return {
             ...current,
@@ -140,7 +132,7 @@ function applyDelta(
         };
       });
     case "toolcall_delta":
-      return updateContentBlock(state, event.contentIndex, (current) => (
+      return mutateContentBlock(content, event.contentIndex, (current) => (
         // Without a raw baseline (a snapshot that had none) appending would leave a fragment:
         // keep the snapshot's parsed input until toolcall_end.
         current?.type === "toolCall" && current.rawInput !== undefined
@@ -153,15 +145,31 @@ function applyDelta(
           : null
       ));
     case "toolcall_end":
-      return updateContentBlock(state, event.contentIndex, () => ({
+      return mutateContentBlock(content, event.contentIndex, () => ({
         type: "toolCall",
         toolCallId: event.toolCall.id,
         toolName: event.toolCall.name,
         input: event.toolCall.arguments,
       }));
     default:
-      return state;
+      return false;
   }
+}
+
+function applyDeltas(
+  state: StreamingState,
+  events: readonly ClientAssistantMessageEvent[],
+): StreamingState {
+  const message = state.streamingMessage;
+  if (!message || events.length === 0) return state;
+  const content = [...message.content];
+  let mutated = false;
+  for (const event of events) {
+    if (applyDeltaInPlace(content, event)) mutated = true;
+  }
+  return mutated
+    ? { isStreaming: true, streamingMessage: { ...message, content } }
+    : state;
 }
 
 export function streamReducer(
@@ -202,9 +210,9 @@ export function streamReducer(
       };
     }
     case "delta":
-      return applyDelta(state, action.event);
+      return applyDeltas(state, [action.event]);
     case "deltas":
-      return action.events.reduce(applyDelta, state);
+      return applyDeltas(state, action.events);
     case "end":
       return INITIAL_STREAMING_STATE;
     default:

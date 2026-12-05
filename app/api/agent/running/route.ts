@@ -61,9 +61,12 @@ async function scheduledRoutinesByProject(now: Date): Promise<Record<string, str
       items,
     };
   }
+  const uniqueCwds = [...new Set(scheduled.map((item) => item.cwd))];
+  const keyByCwd = new Map(await Promise.all(
+    uniqueCwds.map(async (cwd) => [cwd, projectIdentityKey((await resolveProject(cwd)).projectRoot)] as const),
+  ));
   for (const item of scheduled) {
-    // resolveProject is cached (and invalidated on worktree changes), so a poll does not run git for every routine.
-    const key = projectIdentityKey((await resolveProject(item.cwd)).projectRoot);
+    const key = keyByCwd.get(item.cwd)!;
     (byProject[key] ??= []).push(item.name);
   }
   return byProject;

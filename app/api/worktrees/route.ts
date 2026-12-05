@@ -37,16 +37,21 @@ export async function GET(req: Request) {
     const denied = await checkCwdAllowed(cwd);
     if (denied) return denied;
 
-    const project = await resolveProject(cwd);
+    const [project, worktreeOutcome] = await Promise.all([
+      resolveProject(cwd),
+      listWorktrees(cwd).then(
+        (items) => ({ ok: true as const, items }),
+        () => ({ ok: false as const }),
+      ),
+    ]);
     let worktrees: Awaited<ReturnType<typeof listWorktrees>> = [];
     let currentWorktreePath: string | null = null;
-    let isGit = true;
+    const isGit = worktreeOutcome.ok;
     let removedWorktree = false;
-    try {
-      worktrees = await listWorktrees(cwd);
+    if (worktreeOutcome.ok) {
+      worktrees = worktreeOutcome.items;
       currentWorktreePath = findCurrentWorktreePath(worktrees, cwd);
-    } catch {
-      isGit = false;
+    } else {
       removedWorktree = project.isWorktree && await isRemovedFrom(project.projectRoot, cwd);
     }
     // Every listed path is a git-verified worktree of this project; allow the

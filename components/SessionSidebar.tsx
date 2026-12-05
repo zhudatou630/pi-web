@@ -966,7 +966,12 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           // Manual reads still being written stay read here (the server may take a throttled retry).
           const shared = { ...data.readAt };
           for (const [id, at] of manualReadIdsRef.current) if (!(shared[id] >= at)) shared[id] = at;
-          setSharedReadAt(shared);
+          setSharedReadAt((current) => {
+            if (!current) return shared;
+            const sharedKeys = Object.keys(shared);
+            if (Object.keys(current).length !== sharedKeys.length) return shared;
+            return sharedKeys.every((key) => current[key] === shared[key]) ? current : shared;
+          });
         }
         runningPollAuthoritativeRef.current = true;
         currentSuppressedCompletionSessionIdsRef.current = new Set(

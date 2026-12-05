@@ -707,7 +707,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (includeState) params.set("force", "1");
       const anchor = idleOnly || endedSessionRef.current === sid ? loadedHistoryRef.current.entryIds.at(-1) : undefined;
       if (anchor) params.set("anchor", anchor);
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
+      const historyPromise = fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
+      const statePromise = includeState ? fetch(`/api/sessions/${encodeURIComponent(sid)}/state`) : null;
+      statePromise?.catch(() => {}); // Prevent unhandled rejection if history exits early.
+      const res = await historyPromise;
       if (sessionIdRef.current !== sid || historyBranchRef.current !== branch) return null;
       if (res.status === 404) {
         if (showLoading && endedSessionRef.current !== sid
@@ -776,12 +779,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
       messagesLoaded = true;
       if (showLoading) setLoading(false);
-      if (!includeState) return null;
+      if (!includeState || !statePromise) return null;
 
       try {
         const stateRunId = promptRunIdRef.current;
         const stateUsageRequestId = ++contextUsageRequestIdRef.current;
-        const stateRes = await fetch(`/api/sessions/${encodeURIComponent(sid)}/state`);
+        const stateRes = await statePromise;
         if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
         const agentState = await stateRes.json() as { running: boolean; state?: AgentStateResponse };
         if (sessionIdRef.current !== sid || endedSessionRef.current === sid || !sessionHookMountedRef.current) return null;
@@ -794,9 +797,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             && !modelSwitchPendingRef.current && usageRequestId === modelSelectionAppliedIdRef.current) {
             setThinkingLevel(liveState.thinkingLevel as ThinkingLevelOption);
           }
-          if (liveState.queuedMessages !== undefined) setQueuedMessages(normalizeQueuedMessages(liveState.queuedMessages));
+          if (liveState.queuedMessages !== undefined) {
+            const nextQueued = normalizeQueuedMessages(liveState.queuedMessages);
+            setQueuedMessages((prev) => (
+              prev.steering.length === 0 && prev.followUp.length === 0
+              && nextQueued.steering.length === 0 && nextQueued.followUp.length === 0
+                ? prev
+                : nextQueued
+            ));
+          }
         } else if (!agentState.running) {
-          setQueuedMessages({ steering: [], followUp: [] });
+          setQueuedMessages((prev) => (prev.steering.length === 0 && prev.followUp.length === 0 ? prev : { steering: [], followUp: [] }));
         }
         return agentState;
       } catch (e) {
@@ -1574,7 +1585,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // would otherwise leave the "Stop compaction" UI stuck. No state
       // (wrapper destroyed) means nothing is compacting.
       setIsCompacting(state?.isCompacting ?? false);
-      setQueuedMessages(normalizeQueuedMessages(state?.queuedMessages));
+      const nextQueued = normalizeQueuedMessages(state?.queuedMessages);
+      setQueuedMessages((prev) => (
+        prev.steering.length === 0 && prev.followUp.length === 0
+        && nextQueued.steering.length === 0 && nextQueued.followUp.length === 0
+          ? prev
+          : nextQueued
+      ));
       // Mirror the server's auto-compaction toggle so a change made in another
       // client is reflected before the next /auto-compact reads the live value.
       if (typeof state?.autoCompactionEnabled === "boolean") {

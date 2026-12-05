@@ -91,6 +91,7 @@ export interface SubagentRuntimeDependencies {
     options?: { chatOnly?: boolean },
   ): void;
   resolveSessionPath(sessionId: string): Promise<string | null>;
+  openSessionForRead?(sessionPath: string): SessionManager;
   reopenSession?(sessionId: string, sessionPath: string, cwdOverride?: string, parentModelRuntime?: ModelRuntime): Promise<HostSession>;
   isSessionFileMutationReserved?(sessionId: string): boolean;
   invalidateSessionList(): void;
@@ -1541,7 +1542,9 @@ export function createSubagentController(
     }
     const sessionPath = await dependencies.resolveSessionPath(sessionId);
     if (!sessionPath || !existsSync(sessionPath)) return null;
-    const manager = SessionManager.open(sessionPath);
+    const manager = dependencies.openSessionForRead
+      ? dependencies.openSessionForRead(sessionPath)
+      : SessionManager.open(sessionPath);
     return readSubagentRun(manager.getEntries() as unknown as SessionEntry[], sessionId, sessionPath);
   }
 

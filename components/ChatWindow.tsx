@@ -8,7 +8,7 @@ import { AGY_TODO_TOOL, splitAgyTodo, type AgyTodoPlan } from "@/lib/agy-todo";
 import { encodeFilePathForApi, getFileName, joinFilePath } from "@/lib/file-paths";
 import { getImageGenerationResult, imageToolDisplayKind, IMAGE_RESULT_TYPE, type ImageConfigView, type ImageGenerationRequest, type ImageGenerationResult } from "@/lib/image-generation";
 import type { AttachedImage, Base64ImageAttachment } from "@/lib/image-attachments";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, ExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
 import { normalizeCustomPanelLines, stripAnsi } from "@/lib/ansi";
 import type { ThinkingLevel } from "@/lib/thinking-level";
@@ -831,6 +831,9 @@ function ProcessLiveDuration({ startTime, t }: { startTime: number; t: Translate
   );
 }
 
+const EMPTY_STRINGS: string[] = [];
+const NOOP = () => {};
+
 function ProcessDetailsGroup({
   messageCount,
   toolCallCount,
@@ -1023,7 +1026,7 @@ function ProcessDetailsGroup({
   );
 }
 
-export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onDraftChange, onKeepTabOpen, onNewSessionCwdChange, onWorktreesChanged, projectPaths = [], projectNameByRoot, worktreeInfo = null, draftPersistenceWarning = false, onAgentEnd, onToolEnd, onFilesChanged, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, isFocusedPane = false, isVisiblePane = isFocusedPane, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onOutlineViewChange, onSessionStatsChange, onSessionStatsPanelOpen, sessionStatsOpen, onContextUsageChange, onOpenFile, onOpenSession, onOpenMcpSettings, onAskInSideChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = () => {}, unlockAudio, holdAudio, onReviewTurnChanges, onOpenDiff, onTurnFilesChange }: Props) {
+export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onDraftChange, onKeepTabOpen, onNewSessionCwdChange, onWorktreesChanged, projectPaths = EMPTY_STRINGS, projectNameByRoot, worktreeInfo = null, draftPersistenceWarning = false, onAgentEnd, onToolEnd, onFilesChanged, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, isFocusedPane = false, isVisiblePane = isFocusedPane, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onOutlineViewChange, onSessionStatsChange, onSessionStatsPanelOpen, sessionStatsOpen, onContextUsageChange, onOpenFile, onOpenSession, onOpenMcpSettings, onAskInSideChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = NOOP, unlockAudio, holdAudio, onReviewTurnChanges, onOpenDiff, onTurnFilesChange }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const completionNotificationsEnabled = session?.relation?.kind !== "subagent";
@@ -1283,7 +1286,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const pendingScrollRestoreRef = useRef(pendingScrollRestore);
   pendingScrollRestoreRef.current = pendingScrollRestore;
   const [pendingSearchScroll, setPendingSearchScroll] = useState<Props["searchTarget"]>(null);
-  const searchMessage = messages[entryIds.indexOf(pendingSearchScroll?.entryId ?? "")];
+  const searchMessage = pendingSearchScroll?.entryId ? messages[entryIds.indexOf(pendingSearchScroll.entryId)] : undefined;
   const searchBlock = searchMessage?.role === "assistant"
     ? (pendingSearchScroll?.blockIndex === undefined
       ? searchMessage.content.find((block) => block.type === "text")
@@ -2015,7 +2018,45 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     return next;
   };
 
-  const streamingPlan = streamingParts.processMessage ? splitAgyTodo(streamingParts.processMessage, liveToolResultsMap) : null;
+  // Stabilize streaming process message & plan references while process blocks are frozen during final-answer streaming.
+  const streamingPlanCacheRef = useRef<{
+    blocks: readonly AssistantContentBlock[];
+    timestamp: number | undefined;
+    completedAt: number | undefined;
+    toolResultsRef: ReadonlyMap<string, ToolResultMessage>;
+    plan: ReturnType<typeof splitAgyTodo>;
+  } | null>(null);
+  const streamingPlan = (() => {
+    // Guarded for ChatWindow.test.mjs, which slices from `const streamingPlan =` without outer refs.
+    const cacheRef = typeof streamingPlanCacheRef !== "undefined" ? streamingPlanCacheRef : null;
+    if (!streamingParts.processMessage) {
+      if (cacheRef) cacheRef.current = null;
+      return null;
+    }
+    const pm = streamingParts.processMessage;
+    const prev = cacheRef?.current;
+    if (
+      prev
+      && prev.timestamp === pm.timestamp
+      && prev.completedAt === pm.completedAt
+      && prev.toolResultsRef === liveToolResultsMap
+      && prev.blocks.length === pm.content.length
+      && prev.blocks.every((block, i) => block === pm.content[i])
+    ) {
+      return prev.plan;
+    }
+    const nextPlan = splitAgyTodo(pm, liveToolResultsMap);
+    if (cacheRef) {
+      cacheRef.current = {
+        blocks: pm.content,
+        timestamp: pm.timestamp,
+        completedAt: pm.completedAt,
+        toolResultsRef: liveToolResultsMap,
+        plan: nextPlan,
+      };
+    }
+    return nextPlan;
+  })();
 
   const locateEntryId = resolveActiveLocateEntryId({
     outline: pendingOutlineJump
@@ -2371,6 +2412,56 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     }
   }, []);
 
+  const handleOpenImageGeneration = useCallback((sourceImages: Base64ImageAttachment[]) => {
+    setImageEdit(null);
+    setImageSourceSeed(sourceImages);
+    setImageConfigRefreshKey((value) => value + 1);
+    setImageDialogOpen(true);
+  }, []);
+  const handleForkMissingCwd = useCallback(() => {
+    setForkFolderError(null);
+    setForkFolderOpen(true);
+  }, []);
+  const showExtensionDialogBanner = Boolean(extensionDialog && !routineApproval);
+  const showNewSessionCwdBanner = Boolean(isEmptyNew && newSessionCwd && onNewSessionCwdChange);
+  const composerAttention = useMemo(() => {
+    if (!showExtensionDialogBanner && runError === null && !showNewSessionCwdBanner) return null;
+    return (
+      <>
+        {extensionDialog && !routineApproval && (
+          <ExtensionDialog key={extensionDialog.id} request={extensionDialog} onRespond={respondToExtensionUi} onCollapsedChange={setExtensionDialogCollapsed} />
+        )}
+        {runError !== null && <RunErrorTray reason={runError} onViewOutput={viewErrorOutput} />}
+        {/* New-session page: project and where it runs, as text menus above the composer. */}
+        {isEmptyNew && newSessionCwd && onNewSessionCwdChange && (
+          <NewSessionCwdControl
+            cwd={newSessionCwd}
+            onChange={onNewSessionCwdChange}
+            projectPaths={projectPaths}
+            projectNameByRoot={projectNameByRoot}
+            worktreeInfo={worktreeInfo}
+            onWorktreesChanged={onWorktreesChanged}
+          />
+        )}
+      </>
+    );
+  }, [
+    extensionDialog,
+    isEmptyNew,
+    newSessionCwd,
+    onNewSessionCwdChange,
+    onWorktreesChanged,
+    projectNameByRoot,
+    projectPaths,
+    respondToExtensionUi,
+    routineApproval,
+    runError,
+    showExtensionDialogBanner,
+    showNewSessionCwdBanner,
+    viewErrorOutput,
+    worktreeInfo,
+  ]);
+
   const chatInputElement = (
     <ChatInput
       ref={setChatInputElement}
@@ -2378,7 +2469,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       extensionUiWaiting={extensionUiWaiting}
       isEditing={editEntryId !== null}
       onSend={handleChatSend}
-      onOpenImageGeneration={imageConfig && !sessionEnded && !isSessionLoading && !sessionBusy && !isQueuedSubagent ? (sourceImages) => { setImageEdit(null); setImageSourceSeed(sourceImages); setImageConfigRefreshKey((value) => value + 1); setImageDialogOpen(true); } : undefined}
+      onOpenImageGeneration={imageConfig && !sessionEnded && !isSessionLoading && !sessionBusy && !isQueuedSubagent ? handleOpenImageGeneration : undefined}
       onAbort={handleActiveAbort}
       onSteer={agentRunning ? handleSteerWithSubmit : undefined}
       onFollowUp={agentRunning ? handleFollowUpWithSubmit : undefined}
@@ -2392,9 +2483,9 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       allModelList={allModelList}
       providerNames={providerNames}
       missingCwd={isSessionLoading ? null : missingCwd}
-      onForkMissingCwd={canForkMissingCwd ? () => { setForkFolderError(null); setForkFolderOpen(true); } : undefined}
+      onForkMissingCwd={canForkMissingCwd ? handleForkMissingCwd : undefined}
       modelError={isSessionLoading ? null : modelError}
-      modelScopeWarnings={isSessionLoading ? [] : modelScopeWarnings}
+      modelScopeWarnings={isSessionLoading ? EMPTY_STRINGS : modelScopeWarnings}
       onModelChange={isSessionLoading || isQueuedSubagent ? undefined : handleModelChange}
       modelSwitching={modelSwitching}
       onCompact={!isQueuedSubagent && (session || isNew) ? handleCompact : undefined}
@@ -2427,25 +2518,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       draftPersistenceWarning={draftPersistenceWarning}
       cwd={session?.cwd ?? newSessionCwd}
       onAttachFiles={onAttachFiles}
-      attention={(
-        <>
-          {extensionDialog && !routineApproval && (
-            <ExtensionDialog key={extensionDialog.id} request={extensionDialog} onRespond={respondToExtensionUi} onCollapsedChange={setExtensionDialogCollapsed} />
-          )}
-          {runError !== null && <RunErrorTray reason={runError} onViewOutput={viewErrorOutput} />}
-          {/* New-session page: project and where it runs, as text menus above the composer. */}
-          {isEmptyNew && newSessionCwd && onNewSessionCwdChange && (
-            <NewSessionCwdControl
-              cwd={newSessionCwd}
-              onChange={onNewSessionCwdChange}
-              projectPaths={projectPaths}
-              projectNameByRoot={projectNameByRoot}
-              worktreeInfo={worktreeInfo}
-              onWorktreesChanged={onWorktreesChanged}
-            />
-          )}
-        </>
-      )}
+      attention={composerAttention}
     />
   );
   const composerStack = chatInputElement;
@@ -2966,6 +3039,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     </MarkdownSessionContext.Provider>
   );
 }
+
+export const MemoizedChatWindow = memo(ChatWindow);
 
 // Toast 整体高度上限；文本区高度上限 = 整体上限 - 上下 padding(14*2) - 上下边框(1*2)
 const NOTICE_MAX_HEIGHT_PX = 500;

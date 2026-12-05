@@ -1,6 +1,8 @@
 "use client";
 
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
+import { createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
+import { jsx, jsxs } from "react/jsx-runtime";
+import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
 import { iconStroke } from "./iconStroke";
@@ -8,12 +10,12 @@ import { CopyGlyph } from "./CopyGlyph";
 import { WrapGlyph } from "./WrapGlyph";
 import { useMarkdownLayout } from "@/hooks/useMarkdownLayout";
 import { ExportImageIcon, useExportImage } from "./ExportImage";
-import ReactMarkdown, { type Components } from "react-markdown";
+import type { Components } from "react-markdown";
 import { lineRangeFromHref, pdfPageFromHref, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
 import { parsePreviewTarget, requestPreview } from "@/lib/preview-target";
 import { encodeFilePathForApi } from "@/lib/file-paths";
 import { isAudioPath, isVideoPath } from "@/lib/file-types";
-import { hideIncompleteStreamingLink, markdownAppUrlTransform, markdownRehypePlugins, markdownRemarkPlugins, markdownTextLayoutRemarkPlugins, markdownUserRemarkPlugins, markdownUrlTransform, normalizeDisplayMath, normalizeLocalFileLinks } from "@/lib/markdown";
+import { hideIncompleteStreamingLink, normalizeDisplayMath, normalizeLocalFileLinks, parseCachedMarkdownHast, type MarkdownPluginVariant, type MarkdownUrlMode } from "@/lib/markdown";
 import { parseStreamingFence, splitMarkdownBlocks } from "@/lib/markdown-blocks";
 import { findHeadingBySlug } from "@/lib/markdown-outline";
 import { ImagePreview } from "./ImagePreview";
@@ -52,22 +54,29 @@ function MathDisplay({ source, children }: { source: string; children: ReactNode
 interface MarkdownBlockProps {
   markdown: string;
   streaming?: boolean;
-  remarkPlugins: typeof markdownRemarkPlugins;
-  urlTransform: typeof markdownUrlTransform;
+  cache?: boolean;
+  variant: MarkdownPluginVariant;
+  urlMode: MarkdownUrlMode;
   components: Components;
 }
 
 /** One parse; skipped while its text and renderers stay the same. */
-const MarkdownBlock = memo(function MarkdownBlock({ markdown, streaming, remarkPlugins, urlTransform, components }: MarkdownBlockProps) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={remarkPlugins}
-      rehypePlugins={markdownRehypePlugins}
-      urlTransform={urlTransform}
-      components={components}
-    >
-      {streaming ? normalizeLocalFileLinks(markdown) : markdown}
-    </ReactMarkdown>
+const MarkdownBlock = memo(function MarkdownBlock({ markdown, streaming, cache = true, variant, urlMode, components }: MarkdownBlockProps) {
+  const tree = useMemo(
+    () => parseCachedMarkdownHast(streaming ? normalizeLocalFileLinks(markdown) : markdown, variant, urlMode, cache),
+    [cache, markdown, streaming, urlMode, variant],
+  );
+  return useMemo(
+    () => toJsxRuntime(tree, {
+      Fragment,
+      components: components as never,
+      ignoreInvalidStyle: true,
+      jsx,
+      jsxs,
+      passKeys: true,
+      passNode: true,
+    }),
+    [components, tree],
   );
 });
 
@@ -210,6 +219,13 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
     } : {}),
   }), [cwd, isStreaming, onOpenFile, onToggleTask, sessionId]);
 
+  const variant: MarkdownPluginVariant = classNames.includes("markdown-custom-message")
+    ? "custom"
+    : classNames.includes("markdown-user-message")
+      ? "user"
+      : "default";
+  const urlMode: MarkdownUrlMode = onOpenFile ? "file" : "app";
+
   return (
     <div className={["markdown-body", className].filter(Boolean).join(" ")}>
       {blocks.map((block, index) => {
@@ -221,9 +237,9 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
           key={index}
           markdown={isStreamingTail ? hideIncompleteStreamingLink(block) : block}
           streaming={isStreaming}
-          remarkPlugins={classNames.includes("markdown-custom-message") ? markdownTextLayoutRemarkPlugins
-            : classNames.includes("markdown-user-message") ? markdownUserRemarkPlugins : markdownRemarkPlugins}
-          urlTransform={onOpenFile ? markdownUrlTransform : markdownAppUrlTransform}
+          cache={!isStreamingTail}
+          variant={variant}
+          urlMode={urlMode}
           components={components}
         />
         );

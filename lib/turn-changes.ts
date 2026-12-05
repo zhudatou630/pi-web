@@ -10,8 +10,9 @@ export function turnScopedChanges(files: readonly GitFileStatus[], turnFiles: re
   const turn = new Set(turnFiles.map(normalizeFilePathSlashes));
   // In the order the turn wrote them, like the turn's card.
   const order = [...turn];
-  const listed = files.filter((file) => turn.has(normalizeFilePathSlashes(file.filePath)))
-    .sort((a, b) => order.indexOf(normalizeFilePathSlashes(a.filePath)) - order.indexOf(normalizeFilePathSlashes(b.filePath)));
+  const orderIndex = new Map(order.map((filePath, index) => [filePath, index]));
+  const listed = files.filter((file) => orderIndex.has(normalizeFilePathSlashes(file.filePath)))
+    .sort((a, b) => orderIndex.get(normalizeFilePathSlashes(a.filePath))! - orderIndex.get(normalizeFilePathSlashes(b.filePath))!);
   const root = normalizeFilePathSlashes(cwd).replace(/\/+$/, "");
   const inCwd = order.filter((filePath) => filePath.startsWith(`${root}/`)).length;
   return { files: listed, omitted: Math.max(0, inCwd - listed.length) };

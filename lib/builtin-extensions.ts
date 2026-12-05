@@ -30,12 +30,23 @@ export const BUILTIN_EXTENSION_NAMES = ["codemode", "tool-search", "mcp"] as con
 
 export const BUILTIN_EXTENSION_PREFIX = "builtin:";
 
+const sdkFilePromises = new Map<string, Promise<unknown>>();
+
 /**
  * Load a module the SDK ships but does not export, by file path under its `dist`. Loaded at
  * runtime from the installed SDK, not bundled: the bundler cannot follow a computed path.
  */
 export function importSdkFile<T>(file: string): Promise<T> {
-  return import(/* webpackIgnore: true */ /* turbopackIgnore: true */ pathToFileURL(join(getPackageDir(), "dist", file)).href);
+  let cached = sdkFilePromises.get(file);
+  if (!cached) {
+    cached = import(/* webpackIgnore: true */ /* turbopackIgnore: true */ pathToFileURL(join(getPackageDir(), "dist", file)).href)
+      .catch((error) => {
+        sdkFilePromises.delete(file);
+        throw error;
+      });
+    sdkFilePromises.set(file, cached);
+  }
+  return cached as Promise<T>;
 }
 
 type McpTransport = ReturnType<McpTransportFactory>;

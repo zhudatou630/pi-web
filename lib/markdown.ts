@@ -1,7 +1,13 @@
 import type { Element as HastElement, Root as HastRoot, RootContent as HastContent } from "hast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Content, Link, Parent, Root } from "mdast";
-import type { Plugin } from "unified";
+import { urlAttributes } from "html-url-attributes";
+import remarkParse from "remark-parse";
+import remarkRehype from "remark-rehype";
+import { unified } from "unified";
+import type { Plugin, Processor } from "unified";
+import { visit } from "unist-util-visit";
+import { VFile } from "vfile";
 import type { Extension } from "micromark-util-types";
 import { defaultUrlTransform, type Options as ReactMarkdownOptions } from "react-markdown";
 import rehypeKatex from "rehype-katex";
@@ -515,11 +521,13 @@ function updateInlineCodeMarker(line: string, initialMarkerSize: number): number
 }
 
 function normalizeInlineLine(line: string): string {
+  if (!line.includes("$") && !line.includes("\\(")) return line;
   return escapeTableMathPipes(normalizeInlineLatexMath(line));
 }
 
 // Swap complete code spans for placeholders so their `$`, `|` and `\(` stay verbatim.
 function normalizeInlineLineOutsideCode(line: string): string {
+  if (!line.includes("$") && !line.includes("\\(")) return line;
   if (line.includes("\uE000")) return line;
   const spans: string[] = [];
   const masked = line.replace(/(`+)[^`][\s\S]*?(?<!`)\1(?!`)/g, (span) => `\uE000${spans.push(span) - 1}\uE000`);
@@ -830,15 +838,210 @@ function rehypeDisplayMathSource() {
   };
 }
 
+function hasRawHastNode(node: HastRoot | HastContent): boolean {
+  if (node.type === "raw") return true;
+  if ("children" in node) {
+    for (const child of node.children) {
+      if (hasRawHastNode(child)) return true;
+    }
+  }
+  return false;
+}
+
+// Skip parse5 HTML5 reparsing when the HAST contains no raw HTML nodes; rehypeSanitize still runs.
+function rehypeRawIfNeeded() {
+  const rawTransformer = rehypeRaw();
+  return (tree: HastRoot, file: unknown) => {
+    if (!hasRawHastNode(tree)) return tree;
+    return (rawTransformer as (tree: HastRoot, file: unknown) => HastRoot | void)(tree, file);
+  };
+}
+
+function cloneHastNode<T extends HastContent>(node: T): T {
+  if (node.type !== "element") return { ...node };
+  const properties: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node.properties ?? {})) {
+    properties[key] = Array.isArray(value) ? [...value] : value;
+  }
+  return {
+    ...node,
+    properties,
+    children: node.children.map(cloneHastNode),
+  } as T;
+}
+
+function mathClassesOf(node: HastContent): string[] | null {
+  if (node.type !== "element") return null;
+  const classes = node.properties?.className;
+  if (!Array.isArray(classes)) return null;
+  const strings = classes.filter((item): item is string => typeof item === "string");
+  return strings.includes("language-math") || strings.includes("math-display") || strings.includes("math-inline")
+    ? strings
+    : null;
+}
+
+const KATEX_HAST_CACHE_LIMIT = 256;
+const KATEX_HAST_MAX_FORMULA_CHARS = 4096;
+const katexHastCache = new Map<string, HastContent[]>();
+const katexInnerTransformer = (rehypeKatex as unknown as (options: { throwOnError: boolean; strict: boolean }) => (tree: HastRoot, file: VFile) => void)({
+  throwOnError: false,
+  strict: false,
+});
+
+function renderCachedMathScope(scope: HastElement, key: string, latexLength: number, file: VFile): HastContent[] {
+  const cacheable = latexLength <= KATEX_HAST_MAX_FORMULA_CHARS;
+  if (cacheable) {
+    const cached = katexHastCache.get(key);
+    if (cached) {
+      katexHastCache.delete(key);
+      katexHastCache.set(key, cached);
+      return cached.map(cloneHastNode);
+    }
+  }
+  const miniRoot: HastRoot = { type: "root", children: [cloneHastNode(scope)] };
+  katexInnerTransformer(miniRoot, file ?? new VFile());
+  if (cacheable) {
+    const stored = miniRoot.children.map(cloneHastNode);
+    katexHastCache.set(key, stored);
+    if (katexHastCache.size > KATEX_HAST_CACHE_LIMIT) {
+      katexHastCache.delete(katexHastCache.keys().next().value!);
+    }
+  }
+  return miniRoot.children;
+}
+
+function rehypeCachedKatex() {
+  return (tree: HastRoot, file: VFile): void => {
+    const walk = (parent: HastRoot | HastElement): void => {
+      for (let index = 0; index < parent.children.length; index++) {
+        const child = parent.children[index];
+        if (child.type !== "element") continue;
+        // `<pre><code class="language-math ...">` replaces `<pre>` in display mode, matching rehype-katex.
+        if (child.tagName === "pre") {
+          const mathChild = child.children.find((inner): inner is HastElement => {
+            const classes = mathClassesOf(inner);
+            return inner.type === "element" && inner.tagName === "code" && Boolean(classes?.includes("language-math"));
+          });
+          if (mathChild && child.children.every((inner) => inner === mathChild || (inner.type === "text" && inner.value.trim() === ""))) {
+            const classes = mathClassesOf(mathChild)!;
+            const text = hastText(child);
+            const replacement = renderCachedMathScope(child, `pre\0${classes.join(" ")}\0${text}`, text.length, file);
+            parent.children.splice(index, 1, ...replacement);
+            index += replacement.length - 1;
+            continue;
+          }
+        }
+        const classes = mathClassesOf(child);
+        if (classes) {
+          const text = hastText(child);
+          const replacement = renderCachedMathScope(child, `${child.tagName}\0${classes.join(" ")}\0${text}`, text.length, file);
+          parent.children.splice(index, 1, ...replacement);
+          index += replacement.length - 1;
+          continue;
+        }
+        walk(child);
+      }
+    };
+    walk(tree);
+  };
+}
+
 export const markdownRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
-  rehypeRaw,
+  rehypeRawIfNeeded,
   [rehypeSanitize, markdownSanitizeSchema],
   rehypeDisplayMathSource,
-  [rehypeKatex, { throwOnError: false, strict: false }],
+  rehypeCachedKatex,
 ];
 
 export const markdownPreviewRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [
-  rehypeRaw,
+  rehypeRawIfNeeded,
   [rehypeSanitize, markdownSanitizeSchema],
-  [rehypeKatex, { throwOnError: false, strict: false }],
+  rehypeCachedKatex,
 ];
+
+export type MarkdownPluginVariant = "default" | "user" | "custom";
+export type MarkdownUrlMode = "file" | "app";
+
+type HastProcessor = Processor<Root, Root, HastRoot>;
+const markdownProcessors = new Map<MarkdownPluginVariant, HastProcessor>();
+
+function getMarkdownProcessor(variant: MarkdownPluginVariant): HastProcessor {
+  let processor = markdownProcessors.get(variant);
+  if (!processor) {
+    const remarkPlugins = variant === "custom"
+      ? markdownTextLayoutRemarkPlugins
+      : variant === "user"
+        ? markdownUserRemarkPlugins
+        : markdownRemarkPlugins;
+    processor = unified()
+      .use(remarkParse)
+      .use(remarkPlugins ?? [])
+      .use(remarkRehype, { allowDangerousHtml: true })
+      .use(markdownRehypePlugins ?? [])
+      .freeze() as unknown as HastProcessor;
+    markdownProcessors.set(variant, processor);
+  }
+  return processor;
+}
+
+function applyMarkdownUrlTransform(tree: HastRoot, urlTransform: typeof markdownUrlTransform): void {
+  visit(tree, (node, index, parent) => {
+    if (node.type === "raw" && parent && typeof index === "number") {
+      parent.children[index] = { type: "text", value: node.value };
+      return index;
+    }
+    if (node.type === "element" && node.properties) {
+      for (const key in urlAttributes) {
+        if (Object.hasOwn(urlAttributes, key) && Object.hasOwn(node.properties, key)) {
+          const test = urlAttributes[key];
+          if (test === null || test.includes(node.tagName)) {
+            const value = node.properties[key];
+            node.properties[key] = urlTransform(String(value || ""));
+          }
+        }
+      }
+    }
+    return undefined;
+  });
+}
+
+const MARKDOWN_HAST_CACHE_MAX_ENTRIES = 256;
+const MARKDOWN_HAST_CACHE_MAX_CHARS = 256 * 1024;
+const MARKDOWN_HAST_SINGLE_MAX_CHARS = 128 * 1024;
+const markdownHastCache = new Map<string, { tree: HastRoot; chars: number }>();
+let markdownHastCachedChars = 0;
+
+/** Parse Markdown into a reusable sanitized HAST tree, cached across closed streaming blocks and tab renders. */
+export function parseCachedMarkdownHast(
+  markdown: string,
+  variant: MarkdownPluginVariant,
+  urlMode: MarkdownUrlMode,
+  cache = true,
+): HastRoot {
+  const cacheable = cache && markdown.length <= MARKDOWN_HAST_SINGLE_MAX_CHARS;
+  const cacheKey = cacheable ? `${variant}:${urlMode}:${markdown}` : "";
+  if (cacheable) {
+    const hit = markdownHastCache.get(cacheKey);
+    if (hit) {
+      markdownHastCache.delete(cacheKey);
+      markdownHastCache.set(cacheKey, hit);
+      return hit.tree;
+    }
+  }
+  const processor = getMarkdownProcessor(variant);
+  const file = new VFile(markdown);
+  const tree = processor.runSync(processor.parse(file), file);
+  applyMarkdownUrlTransform(tree, urlMode === "file" ? markdownUrlTransform : markdownAppUrlTransform);
+  if (cacheable) {
+    markdownHastCache.set(cacheKey, { tree, chars: markdown.length });
+    markdownHastCachedChars += markdown.length;
+    while (markdownHastCache.size > MARKDOWN_HAST_CACHE_MAX_ENTRIES || markdownHastCachedChars > MARKDOWN_HAST_CACHE_MAX_CHARS) {
+      const oldestKey = markdownHastCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const evicted = markdownHastCache.get(oldestKey)!;
+      markdownHastCache.delete(oldestKey);
+      markdownHastCachedChars -= evicted.chars;
+    }
+  }
+  return tree;
+}

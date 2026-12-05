@@ -13,6 +13,7 @@ export { isWindowsAbsolutePath } from "./paths";
 // survives Next.js hot-reload.
 declare global {
   var __piAllowedRootsCache: { roots: Set<string>; expiresAt: number } | undefined;
+  var __piAllowedRootsPromise: Promise<Set<string>> | undefined;
 }
 
 const ALLOWED_ROOTS_TTL_MS = 5_000;
@@ -21,20 +22,28 @@ export async function getAllowedFileRoots(): Promise<Set<string>> {
   const now = Date.now();
   const cached = globalThis.__piAllowedRootsCache;
   if (cached && cached.expiresAt > now) return cached.roots;
+  if (globalThis.__piAllowedRootsPromise) return globalThis.__piAllowedRootsPromise;
 
-  const sessions = await listAllSessions();
-  const roots = new Set<string>();
-  for (const s of sessions) {
-    if (s.cwd) roots.add(normalizeSlashes(s.cwd));
-    // The project root (main repo shared by all worktrees) is browsable too —
-    // the project dropdown lists it even when only worktrees have sessions.
-    if (s.projectRoot) roots.add(normalizeSlashes(s.projectRoot));
-  }
+  const task = (async () => {
+    const sessions = await listAllSessions();
+    const roots = new Set<string>();
+    for (const s of sessions) {
+      if (s.cwd) roots.add(normalizeSlashes(s.cwd));
+      // The project root (main repo shared by all worktrees) is browsable too —
+      // the project dropdown lists it even when only worktrees have sessions.
+      if (s.projectRoot) roots.add(normalizeSlashes(s.projectRoot));
+    }
 
-  for (const root of getAdditionalAllowedRoots()) roots.add(root);
+    for (const root of getAdditionalAllowedRoots()) roots.add(root);
 
-  globalThis.__piAllowedRootsCache = { roots, expiresAt: now + ALLOWED_ROOTS_TTL_MS };
-  return roots;
+    globalThis.__piAllowedRootsCache = { roots, expiresAt: Date.now() + ALLOWED_ROOTS_TTL_MS };
+    return roots;
+  })().finally(() => {
+    if (globalThis.__piAllowedRootsPromise === task) globalThis.__piAllowedRootsPromise = undefined;
+  });
+
+  globalThis.__piAllowedRootsPromise = task;
+  return task;
 }
 
 /** Authorize a path lexically, without touching the filesystem. */

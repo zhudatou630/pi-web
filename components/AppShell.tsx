@@ -7,7 +7,7 @@ import { errorMessage } from "@/lib/errors";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { deleteRefusalText, SessionSidebar } from "./SessionSidebar";
-import { ChatWindow } from "./ChatWindow";
+import { MemoizedChatWindow as ChatWindow } from "./ChatWindow";
 import { ChatTabBar, type SessionMarkers } from "./ChatTabBar";
 import {
   openSessionInNewTab,
@@ -2742,6 +2742,8 @@ export function AppShell() {
     return { primary: entries("primary"), secondary: entries("secondary") };
   }, [handleReviewTurnChanges, openSessionStatsPanel]);
 
+  const handleOpenMcpSettings = useCallback(() => setSettingsSection("mcp"), []);
+
   const renderChatWindow = (
     tabSession: SessionInfo | null,
     effectiveCwd: string | null,
@@ -2800,7 +2802,7 @@ export function AppShell() {
         onContextUsageChange={isFocusedPane ? handleContextUsageChange : undefined}
         onOpenFile={handleOpenLinkedFile}
         onOpenSession={handleOpenSession}
-        onOpenMcpSettings={() => setSettingsSection("mcp")}
+        onOpenMcpSettings={handleOpenMcpSettings}
         onAskInSideChat={handleAskInSideChat}
         quoteSelectionEnabled={quoteSelectionEnabled}
         initialPrompt={pendingQuotePrompt?.sessionId === tabSession?.id ? pendingQuotePrompt?.text : undefined}
