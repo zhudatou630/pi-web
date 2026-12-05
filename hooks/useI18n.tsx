@@ -17,6 +17,7 @@ interface I18nContextValue {
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
+I18nContext.displayName = "I18nContext";
 
 function getMessages(): Record<string, Record<string, string>> {
   return Object.fromEntries(getSupportedLocales().flatMap((id) => {

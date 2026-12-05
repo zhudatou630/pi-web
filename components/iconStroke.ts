@@ -1,1 +1,0 @@
-export { iconStroke } from "./Icons";

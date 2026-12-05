@@ -2,7 +2,7 @@ import { isRecord } from "@/lib/model-config-validation";
 import { jsonError } from "@/lib/api-route";
 import { readSessionEntryById } from "@/lib/session-reader";
 import { getRpcSession } from "@/lib/rpc-manager";
-import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "@/lib/tool-result-images";
+import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "@/lib/image-attachments";
 
 function readBase64Image(block: unknown): { data: string; mime: string } | null {
   if (!isRecord(block) || block.type !== "image") return null;

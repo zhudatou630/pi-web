@@ -16,7 +16,7 @@ import { streamingCodePieces, type StreamingCodePieces } from "@/lib/markdown-bl
 import { prismLanguageReady } from "@/lib/prism-languages";
 import { MarkdownCopyButton } from "./MarkdownCopyButton";
 import { WrapGlyph } from "./WrapGlyph";
-import { iconStroke } from "./iconStroke";
+import { iconStroke } from "./Icons";
 import { useMarkdownLayout } from "@/hooks/useMarkdownLayout";
 import { ExportImageIcon, useExportImage } from "./ExportImage";
 

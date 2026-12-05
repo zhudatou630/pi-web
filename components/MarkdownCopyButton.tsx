@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { copyText } from "@/lib/clipboard";
 import { CopyGlyph } from "./CopyGlyph";
-import { iconStroke } from "./iconStroke";
+import { iconStroke } from "./Icons";
 
 /** Shared source-copy action for fenced code and display math. */
 export function MarkdownCopyButton({ text, label }: { text: string; label?: string }) {

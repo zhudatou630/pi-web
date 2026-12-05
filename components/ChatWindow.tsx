@@ -21,7 +21,7 @@ import { isImeComposing } from "@/lib/ime";
 import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, hasTrailingFinalAnswer, isAbortedAssistantError, getMessageGroupBoundaries, isHiddenCustomMessage, isInRunSubagentNotification, isSubagentNotificationMessage, partitionAssistantMessage } from "@/lib/message-display";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { truncateStatusReason } from "@/lib/session-status";
-import { TurnFilesContext } from "./TurnWrittenFiles";
+import { TurnFilesContext } from "./TurnArtifacts";
 import { findAskUserAnswers } from "@/lib/ask-user-answer";
 import { extractTurnCreatedRoutines, type CreatedRoutine } from "@/lib/turn-routines";
 import { summarizeTurnActivity, type TurnActivity } from "@/lib/turn-activity";

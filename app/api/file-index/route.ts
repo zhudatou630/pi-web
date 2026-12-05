@@ -10,7 +10,7 @@ import {
 } from "@/lib/file-access";
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isIgnoredEntryName } from "@/lib/file-ignore";
-import { readOnlyGitEnvironment } from "@/lib/git-environment";
+import { readOnlyGitEnvironment } from "@/lib/host-environment";
 import {
   AT_RESULT_LIMIT,
   buildEntriesFromFiles,

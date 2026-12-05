@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { iconStroke } from "./iconStroke";
+import { iconStroke } from "./Icons";
 
 export function ThinkingIcon({
   size = 13,

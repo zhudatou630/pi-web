@@ -4,7 +4,7 @@ import type { MessageKey } from "@/lib/i18n/types";
 import { Icon } from "./Icons";
 import React, { forwardRef, memo, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
-import { iconStroke } from "./iconStroke";
+import { iconStroke } from "./Icons";
 import { getFileIcon, SidebarChevronGlyph } from "./FileIcons";
 import {
   encodeFilePathForApi,

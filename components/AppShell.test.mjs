@@ -4,6 +4,8 @@ import test, { before, mock } from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
 import React from "react";
 import ReactDOM from "react-dom";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime.js";
+import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime.js";
 import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import * as hooks from "../hooks/__fixtures__/react-hook-shim.mjs";
 import { watchCloseRequest } from "../lib/close-watcher.ts";
@@ -17,10 +19,10 @@ before(async () => {
   // Next's navigation module captures React hooks when first loaded.
   for (const key of ["useState", "useRef", "useMemo", "useEffect", "useLayoutEffect", "useCallback"]) mock.method(React, key, hooks[key]);
   mock.method(React, "useContext", (context) => {
-    if (context.displayName === "AppRouterContext") return browser.router;
-    if (context.displayName === "SearchParamsContext") return browser.search;
-    if (context.displayName) return null;
-    return { locale: "en", t: (key, params) => params?.error ?? key };
+    if (context === AppRouterContext) return browser.router;
+    if (context === SearchParamsContext) return browser.search;
+    if (context?.displayName === "I18nContext") return { locale: "en", t: (key, params) => params?.error ?? key };
+    return null;
   });
   mock.method(React, "use", () => null);
   mock.method(React, "useSyncExternalStore", (_sub, read, server) => read.name === "getMobileSnapshot" ? read() : server());

@@ -38,9 +38,9 @@ import { agyDelegationLabel, displayToolName, isApplyPatchToolName, isEditToolNa
 import { resolveLocalFilePath } from "@/lib/file-links";
 import { encodeFilePathForApi, getFileDirectory, getFileName, getRelativeFilePath } from "@/lib/file-paths";
 import { getFileLanguage, getImageMime } from "@/lib/file-types";
-import { TOOL_RESULT_IMAGE_MIMES } from "@/lib/tool-result-images";
+import { TOOL_RESULT_IMAGE_MIMES } from "@/lib/image-attachments";
 import { isThinkingExpandedByDefault, THINKING_EXPANDED_EVENT } from "@/lib/thinking-expansion-preference";
-import { TurnWrittenFiles } from "./TurnWrittenFiles";
+import { TurnWrittenFiles } from "./TurnArtifacts";
 import { QuestionCard } from "./QuestionCard";
 import { TurnCreatedRoutines } from "./TurnArtifacts";
 import type { CreatedRoutine } from "@/lib/turn-routines";

@@ -1,4 +1,4 @@
-import { iconStroke } from "./iconStroke";
+import { iconStroke } from "./Icons";
 
 /** Trailing selection mark of a menu row. Hidden rather than absent, so other trailing columns line up. */
 export function MenuCheck({ checked }: { checked: boolean }) {

@@ -5,7 +5,7 @@ import { jsx, jsxs } from "react/jsx-runtime";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { copyText } from "@/lib/clipboard";
 import { useI18n } from "@/hooks/useI18n";
-import { iconStroke } from "./iconStroke";
+import { iconStroke } from "./Icons";
 import { CopyGlyph } from "./CopyGlyph";
 import { MarkdownWrapToggle } from "./MermaidBlock";
 import { useMarkdownLayout } from "@/hooks/useMarkdownLayout";

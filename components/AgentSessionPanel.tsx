@@ -9,7 +9,7 @@ import type { SessionInfo, SubagentSessionStatus } from "@/lib/types";
 import { LivePulseBeacon } from "./LivePulseBeacon";
 import { SubagentIcon } from "./SubagentIcon";
 import { MenuCheck } from "./MenuCheck";
-import { iconStroke } from "./iconStroke";
+import { iconStroke } from "./Icons";
 
 const STATUS_KEYS: Record<SubagentSessionStatus, MessageKey> = {
   starting: "agentSwitcher.status.starting",

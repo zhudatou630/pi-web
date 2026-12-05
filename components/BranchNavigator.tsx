@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import type { BranchPreview, SessionEntry, SessionTreeNode } from "@/lib/types";
-import { iconStroke } from "./iconStroke";
+import { iconStroke } from "./Icons";
 import { MenuCheck } from "./MenuCheck";
 import { useI18n } from "@/hooks/useI18n";
 import { buildBranchRows } from "@/lib/branch-rows";
