@@ -285,6 +285,13 @@ export function NewSessionCwdControl({
   const branchMenuRef = useRef<HTMLDivElement>(null);
   const focusMenuOnOpenRef = useRef(false);
   const focusNewWorktreeRef = useRef(false);
+  const closeMenus = useCallback(() => {
+    setMenuOpen(false);
+    setBranchMenuOpen(false);
+    setNewBranch(null);
+    setMenuError(null);
+    setConfirmRemove(null);
+  }, []);
   const cancelNewBranch = () => {
     focusNewWorktreeRef.current = true;
     setNewBranch(null);
@@ -308,11 +315,7 @@ export function NewSessionCwdControl({
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event) || isModalDialogOpen()) return;
       event.preventDefault();
       const focus = document.activeElement;
-      setMenuOpen(false);
-      setBranchMenuOpen(false);
-      setNewBranch(null);
-      setMenuError(null);
-      setConfirmRemove(null);
+      closeMenus();
       if (!focus || focus === document.body || rootRef.current?.contains(focus)) trigger?.focus();
     };
     document.addEventListener("mousedown", onDocument);
@@ -321,7 +324,7 @@ export function NewSessionCwdControl({
       document.removeEventListener("mousedown", onDocument);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [menuOpen, branchMenuOpen]);
+  }, [menuOpen, branchMenuOpen, closeMenus]);
 
   const worktrees = activeWorktree?.worktrees ?? [];
   // Exact draft cwd first; the server-resolved path only counts for the cwd it was looked up for.
@@ -341,75 +344,49 @@ export function NewSessionCwdControl({
   const menuPosition: CSSProperties = placement === "above"
     ? { bottom: "calc(100% + 6px)", right: 0 }
     : { top: "calc(100% + 4px)", left: 0 };
-  const closeMenus = () => {
-    setMenuOpen(false);
-    setBranchMenuOpen(false);
-    setNewBranch(null);
+  const runMenuAction = async (action: () => Promise<void>) => {
+    setBusy(true);
     setMenuError(null);
-    setConfirmRemove(null);
+    try { await action(); }
+    catch (cause) { setMenuError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
   };
+  const mutateWorktree = (method: "POST" | "DELETE", cwd: string, params: { branch: string } | { path: string; force: boolean }) => fetch("/api/worktrees", {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd, ...params }),
+  });
   const createWorktree = () => {
     const branch = newBranch?.trim();
     if (!branch || busy || !activeWorktree) return;
-    setBusy(true);
-    setMenuError(null);
-    void fetch("/api/worktrees", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd: activeWorktree.projectRoot, branch }),
-    })
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({})) as { path?: string; error?: string };
-        if (!response.ok || !data.path) throw new Error(data.error ?? `HTTP ${response.status}`);
-        await onChange(data.path);
-        onWorktreesChanged?.();
-        closeMenus();
-      })
-      .catch((cause: unknown) => setMenuError(cause instanceof Error ? cause.message : String(cause)))
-      .finally(() => setBusy(false));
+    void runMenuAction(async () => {
+      const response = await mutateWorktree("POST", activeWorktree.projectRoot, { branch });
+      const data = await response.json().catch(() => ({})) as { path?: string; error?: string };
+      if (!response.ok || !data.path) throw new Error(data.error ?? `HTTP ${response.status}`);
+      await onChange(data.path);
+      onWorktreesChanged?.();
+      closeMenus();
+    });
   };
   // Removes the checkout directory only (docs/worktrees.md); git refuses a dirty one until forced.
   const removeWorktree = (path: string, force: boolean) => {
     if (busy || !activeWorktree) return;
-    const info = activeWorktree;
-    setBusy(true);
-    setMenuError(null);
-    void fetch("/api/worktrees", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cwd: info.projectRoot, path, force }),
-    })
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({})) as { error?: string; dirty?: boolean };
-        if (!response.ok) {
-          if (data.dirty && !force) {
-            setConfirmRemove({ path, dirty: true });
-            return;
-          }
-          throw new Error(data.error ?? `HTTP ${response.status}`);
-        }
-        setConfirmRemove(null);
-        const remaining = info.worktrees.filter((wt) => wt.path !== path);
-        const nextCwd = path === currentWorktree?.path ? info.projectRoot : cwd;
-        setRefreshedWorktree({ ...info, forCwd: nextCwd, worktrees: remaining });
-        if (nextCwd !== cwd) await onChange(nextCwd);
-        onWorktreesChanged?.();
-      })
-      .catch((cause: unknown) => setMenuError(cause instanceof Error ? cause.message : String(cause)))
-      .finally(() => setBusy(false));
+    void runMenuAction(async () => {
+      const response = await mutateWorktree("DELETE", activeWorktree.projectRoot, { path, force });
+      const data = await response.json().catch(() => ({})) as { error?: string; dirty?: boolean };
+      if (!response.ok) {
+        if (data.dirty && !force) { setConfirmRemove({ path, dirty: true }); return; }
+        throw new Error(data.error ?? `HTTP ${response.status}`);
+      }
+      setConfirmRemove(null);
+      const nextCwd = path === currentWorktree?.path ? activeWorktree.projectRoot : cwd;
+      setRefreshedWorktree({ ...activeWorktree, forCwd: nextCwd, worktrees: worktrees.filter((wt) => wt.path !== path) });
+      if (nextCwd !== cwd) await onChange(nextCwd);
+      onWorktreesChanged?.();
+    });
   };
   const choose = (path: string) => {
-    if (path === cwd) {
-      closeMenus();
-      return;
-    }
-    setBusy(true);
-    setMenuError(null);
-    // A refused folder (validation) keeps the menu open on the old cwd with the reason: pick again to retry.
-    void onChange(path).then(
-      closeMenus,
-      (cause: unknown) => setMenuError(cause instanceof Error ? cause.message : String(cause)),
-    ).finally(() => setBusy(false));
+    if (path === cwd) return closeMenus();
+    // Refused folders leave the menu open for another choice.
+    void runMenuAction(async () => { await onChange(path); closeMenus(); });
   };
   const chevron = (
     <svg className="new-session-pick-chevron" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -746,12 +723,238 @@ type MessageSlot = {
     turnDurationSeconds?: number; turnTiming?: string; isProcess?: boolean; steered?: boolean;
   };
 };
-type ChatGroup = MessageSlot | { kind: "live"; firstIdx: number; startedAt?: number } | {
+type ChatGroup = MessageSlot | {
   kind: "process"; firstIdx: number; boundaryIdx: number; endIdx: number; finalAssistantIdx: number;
   processStartIdx: number; turnStartTime?: number; processDurationSeconds?: number;
   processMessages: MessageSlot[]; processToolCount: number; revealProcess: boolean; steered: boolean; isLiveTail: boolean;
   plan?: AgyTodoPlan;
+  streamingOnly?: true;
 };
+
+function turnEndIndex(messages: readonly AgentMessage[], boundaries: ReadonlyMap<number, unknown>, start: number): number {
+  let end = boundaries.has(start) ? start + 1 : start;
+  while (end < messages.length && !boundaries.has(end)) end++;
+  return end;
+}
+
+function assistantMessages(messages: readonly AgentMessage[], start: number, end?: number): AssistantMessage[] {
+  return messages.slice(start, end).filter((message): message is AssistantMessage => message.role === "assistant");
+}
+
+export function buildChatGroups({ messages, groupBoundaries, entryIds, completedAssistantParts, locateEntryId,
+  live, hasStreamingProcess, searchEntryId, searchBlock, writtenFilesByAssistantIndex,
+  routinesByAssistantIndex, persistedToolResultsMap }: {
+  messages: AgentMessage[];
+  groupBoundaries: ReturnType<typeof getMessageGroupBoundaries>;
+  entryIds: string[];
+  completedAssistantParts: (ReturnType<typeof partitionAssistantMessage> | null)[];
+  locateEntryId: string | null;
+  live: boolean;
+  hasStreamingProcess: boolean;
+  searchEntryId?: string;
+  searchBlock?: AssistantContentBlock;
+  writtenFilesByAssistantIndex: ReadonlyMap<number, WrittenFile[]>;
+  routinesByAssistantIndex: ReadonlyMap<number, CreatedRoutine[]>;
+  persistedToolResultsMap: ReadonlyMap<string, ToolResultMessage>;
+}) {
+  let lastBoundaryIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (groupBoundaries.has(i)) { lastBoundaryIdx = i; break; }
+  }
+
+  const groups: ChatGroup[] = [];
+  let outlineTargetIndex = -1;
+  const markOutlineTarget = (slotEntryIds: Array<string | undefined>) => {
+    outlineTargetIndex = nextOutlineTargetIndex(
+      outlineTargetIndex,
+      groups.length,
+      slotEntryIds,
+      locateEntryId,
+    );
+  };
+  for (let idx = 0; idx < messages.length;) {
+    const boundary = groupBoundaries.get(idx);
+    const hasBoundary = boundary !== undefined;
+    const hasAnchor = boundary?.anchor === true;
+    const boundaryIdx = hasBoundary ? idx : -1;
+    const notificationStartsProcess = boundaryIdx >= 0 && isSubagentNotificationMessage(messages[boundaryIdx]);
+    const endIdx = turnEndIndex(messages, groupBoundaries, idx);
+    const firstIdx = hasBoundary ? boundaryIdx : idx;
+    const processStartIdx = notificationStartsProcess ? boundaryIdx : boundaryIdx + 1;
+
+    const finalAssistantIdx = findFinalAssistantIndex(messages, boundaryIdx, endIdx);
+    const isLiveTail = live && endIdx === messages.length && boundaryIdx === lastBoundaryIdx;
+
+    if (finalAssistantIdx === -1 && !notificationStartsProcess) {
+      for (let renderIdx = firstIdx; renderIdx < endIdx; renderIdx++) {
+        if (isHiddenCustomMessage(messages[renderIdx])) continue;
+        markOutlineTarget([entryIds[renderIdx]]);
+        groups.push({ idx: renderIdx });
+      }
+      if (isLiveTail && hasStreamingProcess) {
+        groups.push({ kind: "process", firstIdx, boundaryIdx, endIdx, finalAssistantIdx, processStartIdx,
+          turnStartTime: boundary?.startedAt, processMessages: [], processToolCount: 0,
+          revealProcess: false, steered: false, isLiveTail: true, streamingOnly: true });
+      }
+      idx = endIdx;
+      continue;
+    }
+
+    if (hasAnchor) {
+      markOutlineTarget([entryIds[boundaryIdx]]);
+      groups.push({ idx: boundaryIdx });
+    }
+
+    const finalParts = completedAssistantParts[finalAssistantIdx];
+    const finalAnswerMessage = finalParts?.answerMessage ?? null;
+    const processEndIdx = finalAssistantIdx >= 0 ? finalAssistantIdx : endIdx - 1;
+
+    const processMessages: MessageSlot[] = [];
+    let plan: AgyTodoPlan | undefined;
+    let lastPlan: { at: number; idx: number; message: AssistantMessage } | undefined;
+    const processEntryIds: string[] = [];
+    const promotedAnswers: { idx: number; message: AssistantMessage }[] = [];
+    let processToolCount = 0;
+    let revealProcess = false;
+    let processStartTime: number | undefined;
+    let processEndTime: number | undefined;
+
+    for (let processIdx = processStartIdx; processIdx < endIdx; processIdx++) {
+      const processMessage = messages[processIdx];
+      // In-run reports belong to Steps even before the next assistant is saved.
+      if (processIdx > processEndIdx && !isInRunSubagentNotification(processMessage)) continue;
+      if (typeof processMessage.timestamp === "number" && Number.isFinite(processMessage.timestamp)) {
+        processStartTime = processStartTime === undefined ? processMessage.timestamp : Math.min(processStartTime, processMessage.timestamp);
+        processEndTime = processEndTime === undefined ? processMessage.timestamp : Math.max(processEndTime, processMessage.timestamp);
+      }
+      if (processMessage.role === "assistant" && typeof processMessage.completedAt === "number" && Number.isFinite(processMessage.completedAt)) {
+        processEndTime = processEndTime === undefined ? processMessage.completedAt : Math.max(processEndTime, processMessage.completedAt);
+      }
+      if (processMessage.role === "custom") {
+        // Not counted either: a turn whose only extra is a hidden message has no process details.
+        if (isHiddenCustomMessage(processMessage)) continue;
+        revealProcess ||= Boolean(locateEntryId && locateEntryId === entryIds[processIdx]);
+        if (entryIds[processIdx]) processEntryIds.push(entryIds[processIdx]);
+        processMessages.push({ idx: processIdx, options: { keyPrefix: "process", isProcess: true } });
+        continue;
+      }
+      if (processMessage.role === "bashExecution") {
+        // Shell cards between an extension anchor and its answer must not disappear into the fold.
+        markOutlineTarget([entryIds[processIdx]]);
+        groups.push({ idx: processIdx });
+        continue;
+      }
+      if (processMessage.role !== "assistant") continue;
+      const parts = completedAssistantParts[processIdx];
+      if (processIdx !== finalAssistantIdx && parts?.answerMessage) {
+        promotedAnswers.push({ idx: processIdx, message: parts.answerMessage });
+      }
+      const message = parts?.processMessage
+        ?? (processMessage.stopReason === "length" && !parts?.answerMessage ? processMessage : null);
+      if (!message) continue;
+      const blocks = getDisplayableAssistantBlocks(message);
+      const hasError = Boolean(getAssistantErrorMessage(message));
+      if (blocks.length === 0 && !hasError && message.stopReason !== "length") continue;
+      processToolCount += countToolCallBlocks(blocks);
+      revealProcess ||= Boolean(
+        locateEntryId
+        && entryIds[processIdx] === locateEntryId
+        && (!searchBlock || searchEntryId !== locateEntryId || blocks.includes(searchBlock)),
+      );
+      if (entryIds[processIdx]) processEntryIds.push(entryIds[processIdx]);
+      const split = splitAgyTodo(message, persistedToolResultsMap);
+      if (split.plan) {
+        plan = split.plan;
+        lastPlan = { at: processMessages.length, idx: processIdx, message };
+      }
+      if (split.timeline) {
+        processMessages.push({ idx: processIdx, options: { keyPrefix: "process", messageOverride: split.timeline, isProcess: true } });
+      }
+    }
+    // A live plan is pinned atop Steps; a settled turn shows its last update as one Plan row in place.
+    if (lastPlan && !isLiveTail) {
+      const timeline = splitAgyTodo(lastPlan.message, persistedToolResultsMap, true).timeline!;
+      processMessages.splice(lastPlan.at, processMessages[lastPlan.at]?.idx === lastPlan.idx ? 1 : 0,
+        { idx: lastPlan.idx, options: { keyPrefix: "process", messageOverride: timeline, isProcess: true } });
+    }
+    // A run cut by a steering message ends mid tool use with the steer as the next group;
+    // it gets the same footer as a stopped turn instead of a bare header.
+    const steered = !finalAnswerMessage && finalAssistantIdx >= 0 && !isLiveTail
+      && (messages[finalAssistantIdx] as AssistantMessage).stopReason === "toolUse"
+      && messages[endIdx]?.role === "user";
+    // A turn a steer or a subagent report cut after its tool calls ends with their results.
+    for (let resultIdx = processEndIdx + 1; resultIdx < endIdx; resultIdx++) {
+      const result = messages[resultIdx];
+      if (result.role === "toolResult" && typeof result.timestamp === "number" && Number.isFinite(result.timestamp)) {
+        processEndTime = processEndTime === undefined ? result.timestamp : Math.max(processEndTime, result.timestamp);
+      }
+    }
+    const turnStartTime = typeof boundary?.startedAt === "number" && Number.isFinite(boundary.startedAt)
+      ? boundary.startedAt
+      : processStartTime;
+    const processDurationSeconds = elapsedProcessSeconds(turnStartTime ?? processStartTime, processEndTime);
+    if (processMessages.length || plan || (isLiveTail && hasStreamingProcess)) {
+      markOutlineTarget(processEntryIds);
+      groups.push({ kind: "process", firstIdx, boundaryIdx, endIdx, finalAssistantIdx, processStartIdx,
+        turnStartTime, processDurationSeconds, processMessages, processToolCount, revealProcess, steered, isLiveTail,
+        plan: isLiveTail ? plan : undefined });
+    }
+    for (let imageIdx = firstIdx; imageIdx <= processEndIdx; imageIdx++) {
+      const imageMessage = messages[imageIdx];
+      if (imageMessage.role !== "toolResult" || imageMessage.isError || !getImageGenerationResult(imageMessage.details)) continue;
+      markOutlineTarget([entryIds[imageIdx]]);
+      groups.push({ idx: imageIdx });
+    }
+
+    for (const promoted of promotedAnswers) {
+      markOutlineTarget([entryIds[promoted.idx]]);
+      groups.push({ idx: promoted.idx, options: {
+        keyPrefix: "promoted",
+        messageOverride: promoted.message,
+      } });
+    }
+    const turnTiming = finalAnswerMessage || steered
+      ? formatModelTiming(turnModelTiming(assistantMessages(messages, processStartIdx, processEndIdx + 1)))?.text
+      : undefined;
+    if (finalAnswerMessage) {
+      markOutlineTarget([entryIds[finalAssistantIdx]]);
+      groups.push({ idx: finalAssistantIdx, options: {
+        isTurnEnd: true,
+        messageOverride: finalAnswerMessage,
+        writtenFiles: writtenFilesByAssistantIndex.get(finalAssistantIdx),
+        createdRoutines: routinesByAssistantIndex.get(finalAssistantIdx),
+        turnDurationSeconds: elapsedProcessSeconds(
+          turnStartTime ?? processStartTime,
+          (messages[finalAssistantIdx] as AssistantMessage).completedAt ?? messages[finalAssistantIdx].timestamp,
+        ),
+        turnTiming,
+      } });
+    }
+    if (steered) {
+      const steeredMessage = messages[finalAssistantIdx] as AssistantMessage;
+      groups.push({ idx: finalAssistantIdx, options: {
+        keyPrefix: "steered",
+        isTurnEnd: true,
+        steered: true,
+        messageOverride: { ...steeredMessage, content: [] },
+        turnDurationSeconds: processDurationSeconds,
+        turnTiming,
+      } });
+    }
+    if (finalAssistantIdx >= 0) {
+      for (let renderIdx = finalAssistantIdx + 1; renderIdx < endIdx; renderIdx++) {
+        const message = messages[renderIdx];
+        if (isHiddenCustomMessage(message) || isInRunSubagentNotification(message)) continue;
+        markOutlineTarget([entryIds[renderIdx]]);
+        groups.push({ idx: renderIdx });
+      }
+    }
+    idx = endIdx;
+  }
+  return { groups, lastBoundaryIdx, outlineTargetIndex };
+}
+
+export { liveProcessSummary, latchedLiveProcessSummary };
 
 function latchedLiveProcessSummary(
   confirmed: string | null,
@@ -1024,6 +1227,75 @@ function ProcessDetailsGroup({
       )}
     </div>
   );
+}
+
+export const pickedFileItems = (files: File[]): DroppedItem[] => files.map((file) => ({ kind: "file", file }));
+
+export async function uploadChatDrop(items: DroppedItem[], {
+  uploadTargetRef, ownChatInputRef, onFilesChanged, addNotice, t, upload = uploadFiles,
+}: {
+  uploadTargetRef: { current: { cwd?: string | null; draftKey?: string | null } };
+  ownChatInputRef: { current: Pick<ChatInputHandle, "addImages" | "insertText"> | null };
+  onFilesChanged?: () => void;
+  addNotice: (notice: Omit<NoticeItem, "id">) => void;
+  t: Translate;
+  upload?: typeof uploadFiles;
+}) {
+  const { cwd, draftKey } = uploadTargetRef.current;
+  const isCurrent = () => uploadTargetRef.current.cwd === cwd && uploadTargetRef.current.draftKey === draftKey;
+  try {
+    const { images, files, failedFolders } = await splitDroppedItems(items);
+    if (images.length && isCurrent()) ownChatInputRef.current?.addImages(images);
+    if (failedFolders.length) addNotice({ type: "error", message: t("files.folderReadFailed", { names: failedFolders.join(", ") }) });
+    if (!files.length) {
+      if (!failedFolders.length && items.some((item) => item.kind === "folder")) addNotice({ type: "warning", message: t("files.noUploadableFiles") });
+      return;
+    }
+    if (!cwd) {
+      addNotice({ type: "error", message: t("chat.dropNeedsCwd") });
+      return;
+    }
+    const { status, data } = await upload(cwd, files, "skip");
+    if (status !== 200 && status !== 207) throw new Error(data.error ?? `HTTP ${status}`);
+    const uploaded = data.uploaded ?? [];
+    const skipped = data.skipped ?? [];
+    const mentions = dropMentionText(files, [...uploaded, ...skipped]);
+    if (mentions && isCurrent()) {
+      ownChatInputRef.current?.insertText(mentions);
+    }
+    if (uploaded.length > 0) {
+      onFilesChanged?.();
+      addNotice({ type: "success", message: t("chat.dropUploaded", { count: uploaded.length, dir: cwd }) });
+    }
+    if (skipped.length > 0) {
+      addNotice({ type: "warning", message: t("chat.dropAlreadyExists", { names: skipped.join(", "), dir: cwd }) });
+    }
+    for (const failure of data.errors ?? []) {
+      addNotice({ type: "error", message: t("chat.dropFailed", { message: `${failure.name}: ${failure.error}` }) });
+    }
+  } catch (uploadError) {
+    addNotice({ type: "error", message: t("chat.dropFailed", { message: uploadError instanceof Error ? uploadError.message : String(uploadError) }) });
+  }
+}
+
+export function getChatMountRange(totalCount: number, outlineTargetIndex: number, unmountedNewerCount: number, mountLimit: number) {
+  const range = outlineTargetIndex >= 0 ? getOutlineMountedRange(totalCount, outlineTargetIndex)
+    : getMountedRange(totalCount, unmountedNewerCount, mountLimit);
+  return { ...range, totalCount };
+}
+
+export function beginLocate(owner: { current: AbortController | null }): AbortController {
+  owner.current?.abort();
+  return owner.current = new AbortController();
+}
+
+export function formatLocateError(error: unknown, t: Translate, otherBranch = false): string {
+  if (error instanceof OutlineLocateError) {
+    if (error.reason === "stalled") return t("chat.locateHistoryStalled");
+    if (error.reason === "load_failed") return t("chat.locateLoadFailed");
+    if (error.reason === "exhausted" && otherBranch) return t("chat.locateOtherBranch");
+  }
+  return t("chat.locateNotFound");
 }
 
 export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onDraftChange, onKeepTabOpen, onNewSessionCwdChange, onWorktreesChanged, projectPaths = EMPTY_STRINGS, projectNameByRoot, worktreeInfo = null, draftPersistenceWarning = false, onAgentEnd, onToolEnd, onFilesChanged, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, isFocusedPane = false, isVisiblePane = isFocusedPane, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onOutlineViewChange, onSessionStatsChange, onSessionStatsPanelOpen, sessionStatsOpen, onContextUsageChange, onOpenFile, onOpenSession, onOpenMcpSettings, onAskInSideChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = NOOP, unlockAudio, holdAudio, onReviewTurnChanges, onOpenDiff, onTurnFilesChange }: Props) {
@@ -1349,16 +1621,26 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     setMountLimit(MOUNTED_GROUP_LIMIT);
   }, []);
 
+  const startLocate = useCallback(() => {
+    const controller = beginLocate(outlineJumpControllerRef);
+    setPendingOutlineJump(null);
+    setPendingSearchScroll(null);
+    return controller;
+  }, []);
+  const releaseLocate = useCallback((controller: AbortController) => {
+    if (outlineJumpControllerRef.current === controller) outlineJumpControllerRef.current = null;
+  }, []);
+  const resetToTailWindow = useCallback(() => {
+    setUnmountedNewerCount(0);
+    setMountLimit(MOUNTED_GROUP_LIMIT);
+  }, []);
+
   useEffect(() => {
     const position = pendingScrollRestore;
     const sessionId = session?.id;
     if (!position || !sessionId || loading || (error && !data) || searchTarget || restoreStartedRef.current) return;
     restoreStartedRef.current = true;
-    outlineJumpControllerRef.current?.abort();
-    const controller = new AbortController();
-    outlineJumpControllerRef.current = controller;
-    setPendingOutlineJump(null);
-    setPendingSearchScroll(null);
+    const controller = startLocate();
 
     const revealAfterRestoreCancel = () => {
       setRestoreAnchorReady(false);
@@ -1386,12 +1668,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     void locate();
     return () => {
       controller.abort();
-      if (outlineJumpControllerRef.current === controller) outlineJumpControllerRef.current = null;
+      releaseLocate(controller);
       // A cancelled restore must not leave the chat hidden.
       setPendingScrollRestore(null);
       setRestoreAnchorReady(false);
     };
-  }, [data, error, loading, pendingScrollRestore, scrollToBottom, searchTarget, session?.id]);
+  }, [data, error, loading, pendingScrollRestore, releaseLocate, scrollToBottom, searchTarget, session?.id, startLocate]);
 
   useLayoutEffect(() => {
     const position = pendingScrollRestore;
@@ -1412,11 +1694,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
 
   useEffect(() => {
     if (!searchTarget || loading) return;
-    outlineJumpControllerRef.current?.abort();
-    const controller = new AbortController();
-    outlineJumpControllerRef.current = controller;
-    setPendingOutlineJump(null);
-    setPendingSearchScroll(null);
+    const controller = startLocate();
     const sid = searchTarget.sessionId;
     const locate = async () => {
       try {
@@ -1429,25 +1707,16 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
         const reason = error instanceof OutlineLocateError && error.reason === "exhausted"
           ? classifyMissingChatEntry(searchTarget.entryId, data?.tree, activeLeafId)
           : "not_found";
-        addNotice({
-          type: "warning",
-          message: reason === "other_branch"
-            ? t("chat.locateOtherBranch")
-            : error instanceof OutlineLocateError && error.reason === "stalled"
-              ? t("chat.locateHistoryStalled")
-              : error instanceof OutlineLocateError && error.reason === "load_failed"
-                ? t("chat.locateLoadFailed")
-                : t("chat.locateNotFound"),
-        });
+        addNotice({ type: "warning", message: formatLocateError(error, t, reason === "other_branch") });
         onSearchTargetHandled?.(searchTarget);
       }
     };
     void locate();
     return () => {
       controller.abort();
-      if (outlineJumpControllerRef.current === controller) outlineJumpControllerRef.current = null;
+      releaseLocate(controller);
     };
-  }, [activeLeafId, addNotice, data?.tree, loading, onSearchTargetHandled, searchTarget, t]);
+  }, [activeLeafId, addNotice, data?.tree, loading, onSearchTargetHandled, releaseLocate, searchTarget, startLocate, t]);
 
   useLayoutEffect(() => {
     const selector = pendingSearchScroll
@@ -1478,10 +1747,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     onSearchTargetHandled?.(pendingSearchScroll);
   }, [entryIds, keepBoundedWindow, messages.length, mountLimit, pendingSearchScroll, searchTarget, searchMessage, scrollContainerRef, scrollToMessage, onSearchTargetHandled, unmountedNewerCount]);
 
-  useEffect(() => {
-    setUnmountedNewerCount(0);
-    setMountLimit(MOUNTED_GROUP_LIMIT);
-  }, [session?.id]);
+  useEffect(resetToTailWindow, [resetToTailWindow, session?.id]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -1512,8 +1778,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       if (content?.clientWidth === contentWidth) captureAnchor();
       if (outlineJumpControllerRef.current || unmountedNewerCount > 0) return;
       if (isScrollAtTail(container.scrollTop, container.clientHeight, container.scrollHeight)) {
-        setUnmountedNewerCount(0);
-        setMountLimit(MOUNTED_GROUP_LIMIT);
+        resetToTailWindow();
       }
     };
     // Nested scrollers (process details, tool output) move the anchored text without scrolling the chat.
@@ -1542,7 +1807,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       container.removeEventListener("scroll", onScroll);
       container.removeEventListener("scroll", onNestedScroll, { capture: true });
     };
-  }, [isEmptyNew, isNearBottomRef, loading, scrollContainerRef, scrollToBottom, session?.id, unmountedNewerCount]);
+  }, [isEmptyNew, isNearBottomRef, loading, resetToTailWindow, scrollContainerRef, scrollToBottom, session?.id, unmountedNewerCount]);
 
   // Sentinel trigger to slide the mounted window toward older in-memory
   // groups first; only then fetch the previous server page.
@@ -1690,47 +1955,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   // path, for phones that cannot drop files.
   const uploadTargetRef = useRef({ cwd: session?.cwd ?? newSessionCwd, draftKey: session?.id ?? newSessionDraftKey });
   uploadTargetRef.current = { cwd: session?.cwd ?? newSessionCwd, draftKey: session?.id ?? newSessionDraftKey };
-  const onDrop = useCallback(async (items: DroppedItem[]) => {
-    const { cwd, draftKey } = uploadTargetRef.current;
-    const isCurrent = () => uploadTargetRef.current.cwd === cwd && uploadTargetRef.current.draftKey === draftKey;
-    try {
-      const { images, files, failedFolders } = await splitDroppedItems(items);
-      if (images.length && isCurrent()) ownChatInputRef.current?.addImages(images);
-      if (failedFolders.length) addNotice({ type: "error", message: t("files.folderReadFailed", { names: failedFolders.join(", ") }) });
-      if (!files.length) {
-        if (!failedFolders.length && items.some((item) => item.kind === "folder")) addNotice({ type: "warning", message: t("files.noUploadableFiles") });
-        return;
-      }
-      if (!cwd) {
-        addNotice({ type: "error", message: t("chat.dropNeedsCwd") });
-        return;
-      }
-      const { status, data } = await uploadFiles(cwd, files, "skip");
-      if (status !== 200 && status !== 207) throw new Error(data.error ?? `HTTP ${status}`);
-      const uploaded = data.uploaded ?? [];
-      const skipped = data.skipped ?? [];
-      const mentions = dropMentionText(files, [...uploaded, ...skipped]);
-      if (mentions && isCurrent()) {
-        ownChatInputRef.current?.insertText(mentions);
-      }
-      if (uploaded.length > 0) {
-        onFilesChanged?.();
-        addNotice({ type: "success", message: t("chat.dropUploaded", { count: uploaded.length, dir: cwd }) });
-      }
-      if (skipped.length > 0) {
-        addNotice({ type: "warning", message: t("chat.dropAlreadyExists", { names: skipped.join(", "), dir: cwd }) });
-      }
-      for (const failure of data.errors ?? []) {
-        addNotice({ type: "error", message: t("chat.dropFailed", { message: `${failure.name}: ${failure.error}` }) });
-      }
-    } catch (uploadError) {
-      addNotice({ type: "error", message: t("chat.dropFailed", { message: uploadError instanceof Error ? uploadError.message : String(uploadError) }) });
-    }
-  }, [addNotice, onFilesChanged, t]);
-
-  const onAttachFiles = useCallback((files: File[]) => {
-    void onDrop(files.map((file) => ({ kind: "file", file })));
-  }, [onDrop]);
+  const onDrop = useCallback((items: DroppedItem[]) => uploadChatDrop(items, {
+    uploadTargetRef, ownChatInputRef, addNotice, onFilesChanged, t,
+  }), [addNotice, onFilesChanged, t]);
+  const onAttachFiles = useCallback((files: File[]) => { void onDrop(pickedFileItems(files)); }, [onDrop]);
 
   const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
 
@@ -1779,31 +2007,20 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     const processByBoundary = new Map<number, { writtenFileCount: number; activity: TurnActivity }>();
     for (let idx = 0; idx < messages.length;) {
       const boundaryIdx = groupBoundaries.has(idx) ? idx : -1;
-      let endIdx = boundaryIdx >= 0 ? idx + 1 : idx;
-      while (endIdx < messages.length && !groupBoundaries.has(endIdx)) endIdx += 1;
+      const endIdx = turnEndIndex(messages, groupBoundaries, idx);
       const finalAssistantIdx = findFinalAssistantIndex(messages, boundaryIdx, endIdx);
-      if (finalAssistantIdx >= 0 && completedAssistantParts[finalAssistantIdx]?.answerMessage) {
-        const turnMessages = messages.slice(boundaryIdx + 1, finalAssistantIdx + 1)
-          .filter((message): message is AssistantMessage => message.role === "assistant");
+      const hasAnswer = finalAssistantIdx >= 0 && completedAssistantParts[finalAssistantIdx]?.answerMessage;
+      const turnMessages = assistantMessages(messages, boundaryIdx + 1, hasAnswer ? finalAssistantIdx + 1 : endIdx);
+      if (turnMessages.length) {
         const turnBlocks = turnMessages.flatMap((message) => message.content);
-        filesByIndex.set(
-          finalAssistantIdx,
-          extractTurnWrittenFiles(turnBlocks, persistedToolResultsMap, messageCwd),
-        );
-        routinesByIndex.set(finalAssistantIdx, extractTurnCreatedRoutines(turnBlocks, persistedToolResultsMap));
-        activityByIndex.set(finalAssistantIdx, summarizeTurnActivity(turnMessages, persistedToolResultsMap));
-      } else {
-        const turnMessages = messages.slice(boundaryIdx + 1, endIdx)
-          .filter((message): message is AssistantMessage => message.role === "assistant");
-        if (turnMessages.length > 0) {
-          processByBoundary.set(boundaryIdx, {
-            writtenFileCount: extractTurnWrittenFiles(
-              turnMessages.flatMap((message) => message.content),
-              persistedToolResultsMap,
-              messageCwd,
-            ).length,
-            activity: summarizeTurnActivity(turnMessages, persistedToolResultsMap),
-          });
+        const writtenFiles = extractTurnWrittenFiles(turnBlocks, persistedToolResultsMap, messageCwd);
+        const activity = summarizeTurnActivity(turnMessages, persistedToolResultsMap);
+        if (hasAnswer) {
+          filesByIndex.set(finalAssistantIdx, writtenFiles);
+          routinesByIndex.set(finalAssistantIdx, extractTurnCreatedRoutines(turnBlocks, persistedToolResultsMap));
+          activityByIndex.set(finalAssistantIdx, activity);
+        } else {
+          processByBoundary.set(boundaryIdx, { writtenFileCount: writtenFiles.length, activity });
         }
       }
       idx = endIdx;
@@ -1855,11 +2072,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const jumpToOutlineEntry = useCallback(async (entryId: string) => {
     const sid = session?.id ?? sessionIdRef.current;
     if (!sid) return;
-    outlineJumpControllerRef.current?.abort();
-    const controller = new AbortController();
-    outlineJumpControllerRef.current = controller;
-    setPendingOutlineJump(null);
-    setPendingSearchScroll(null);
+    const controller = startLocate();
     try {
       prevScrollDistanceRef.current = null;
       pendingWindowAnchorRef.current = null;
@@ -1871,21 +2084,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       });
     } catch (error) {
       if (isLocateAbortError(error, controller.signal)) return;
-      addNotice({
-        type: "warning",
-        message: error instanceof OutlineLocateError && error.reason === "stalled"
-          ? t("chat.locateHistoryStalled")
-          : error instanceof OutlineLocateError && error.reason === "load_failed"
-            ? t("chat.locateLoadFailed")
-            : t("chat.locateNotFound"),
-      });
+      addNotice({ type: "warning", message: formatLocateError(error, t) });
     } finally {
       setPendingOutlineJump((current) => current?.signal === controller.signal ? null : current);
-      if (outlineJumpControllerRef.current === controller) {
-        outlineJumpControllerRef.current = null;
-      }
+      releaseLocate(controller);
     }
-  }, [addNotice, locateHistoryEntry, session?.id, sessionIdRef, t]);
+  }, [addNotice, locateHistoryEntry, releaseLocate, session?.id, sessionIdRef, startLocate, t]);
   const quoteHighlightTimerRef = useRef<number | null>(null);
   const jumpToQuote = useCallback(async (entryId: string, text: string) => {
     await jumpToOutlineEntry(entryId);
@@ -1993,9 +2197,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     ) {
       return cached;
     }
-    const turnMessages = messages.slice(boundaryIdx + 1)
-      .filter((message): message is AssistantMessage => message.role === "assistant")
-      .concat([processMessage]);
+    const turnMessages = [...assistantMessages(messages, boundaryIdx + 1), processMessage];
     const next = {
       blocks,
       timestamp: processMessage.timestamp,
@@ -2024,14 +2226,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     plan: ReturnType<typeof splitAgyTodo>;
   } | null>(null);
   const streamingPlan = (() => {
-    // Guarded for ChatWindow.test.mjs, which slices from `const streamingPlan =` without outer refs.
-    const cacheRef = typeof streamingPlanCacheRef !== "undefined" ? streamingPlanCacheRef : null;
+    const cacheRef = streamingPlanCacheRef;
     if (!streamingParts.processMessage) {
-      if (cacheRef) cacheRef.current = null;
+      cacheRef.current = null;
       return null;
     }
     const pm = streamingParts.processMessage;
-    const prev = cacheRef?.current;
+    const prev = cacheRef.current;
     if (
       prev
       && prev.timestamp === pm.timestamp
@@ -2043,15 +2244,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       return prev.plan;
     }
     const nextPlan = splitAgyTodo(pm, liveToolResultsMap);
-    if (cacheRef) {
-      cacheRef.current = {
-        blocks: pm.content,
-        timestamp: pm.timestamp,
-        completedAt: pm.completedAt,
-        toolResultsRef: liveToolResultsMap,
-        plan: nextPlan,
-      };
-    }
+    cacheRef.current = {
+      blocks: pm.content,
+      timestamp: pm.timestamp,
+      completedAt: pm.completedAt,
+      toolResultsRef: liveToolResultsMap,
+      plan: nextPlan,
+    };
     return nextPlan;
   })();
 
@@ -2068,206 +2267,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   });
   // Only the presence of a streaming process changes the slot layout, not its text or tool output.
   const hasStreamingProcess = Boolean(streamingParts.processMessage);
-  const { groups, lastBoundaryIdx, outlineTargetIndex } = useMemo(() => {
-    let lastBoundaryIdx = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (groupBoundaries.has(i)) { lastBoundaryIdx = i; break; }
-    }
-
-    const groups: ChatGroup[] = [];
-    let outlineTargetIndex = -1;
-    const markOutlineTarget = (slotEntryIds: Array<string | undefined>) => {
-      outlineTargetIndex = nextOutlineTargetIndex(
-        outlineTargetIndex,
-        groups.length,
-        slotEntryIds,
-        locateEntryId,
-      );
-    };
-    for (let idx = 0; idx < messages.length;) {
-      const boundary = groupBoundaries.get(idx);
-      const hasBoundary = boundary !== undefined;
-      const hasAnchor = boundary?.anchor === true;
-      const boundaryIdx = hasBoundary ? idx : -1;
-      const notificationStartsProcess = boundaryIdx >= 0 && isSubagentNotificationMessage(messages[boundaryIdx]);
-      let endIdx = hasBoundary ? idx + 1 : idx;
-      while (endIdx < messages.length && !groupBoundaries.has(endIdx)) endIdx += 1;
-      const firstIdx = hasBoundary ? boundaryIdx : idx;
-      const processStartIdx = notificationStartsProcess ? boundaryIdx : boundaryIdx + 1;
-
-      const finalAssistantIdx = findFinalAssistantIndex(messages, boundaryIdx, endIdx);
-      const isLiveTail = (sessionBusy || streamState.isStreaming) && endIdx === messages.length && boundaryIdx === lastBoundaryIdx;
-
-      if (finalAssistantIdx === -1 && !notificationStartsProcess) {
-        for (let renderIdx = firstIdx; renderIdx < endIdx; renderIdx++) {
-          if (isHiddenCustomMessage(messages[renderIdx])) continue;
-          markOutlineTarget([entryIds[renderIdx]]);
-          groups.push({ idx: renderIdx });
-        }
-        if (isLiveTail && hasStreamingProcess) {
-          groups.push({ kind: "live", firstIdx, startedAt: boundary?.startedAt });
-        }
-        idx = endIdx;
-        continue;
-      }
-
-      if (hasAnchor) {
-        markOutlineTarget([entryIds[boundaryIdx]]);
-        groups.push({ idx: boundaryIdx });
-      }
-
-      const finalParts = completedAssistantParts[finalAssistantIdx];
-      const finalAnswerMessage = finalParts?.answerMessage ?? null;
-      const processEndIdx = finalAssistantIdx >= 0 ? finalAssistantIdx : endIdx - 1;
-
-      const processMessages: MessageSlot[] = [];
-      let plan: AgyTodoPlan | undefined;
-      let lastPlan: { at: number; idx: number; message: AssistantMessage } | undefined;
-      const processEntryIds: string[] = [];
-      const promotedAnswers: { idx: number; message: AssistantMessage }[] = [];
-      let processToolCount = 0;
-      let revealProcess = false;
-      let processStartTime: number | undefined;
-      let processEndTime: number | undefined;
-
-      for (let processIdx = processStartIdx; processIdx < endIdx; processIdx++) {
-        const processMessage = messages[processIdx];
-        // In-run reports belong to Steps even before the next assistant is saved.
-        if (processIdx > processEndIdx && !isInRunSubagentNotification(processMessage)) continue;
-        if (typeof processMessage.timestamp === "number" && Number.isFinite(processMessage.timestamp)) {
-          processStartTime = processStartTime === undefined ? processMessage.timestamp : Math.min(processStartTime, processMessage.timestamp);
-          processEndTime = processEndTime === undefined ? processMessage.timestamp : Math.max(processEndTime, processMessage.timestamp);
-        }
-        if (processMessage.role === "assistant" && typeof processMessage.completedAt === "number" && Number.isFinite(processMessage.completedAt)) {
-          processEndTime = processEndTime === undefined ? processMessage.completedAt : Math.max(processEndTime, processMessage.completedAt);
-        }
-        if (processMessage.role === "custom") {
-          // Not counted either: a turn whose only extra is a hidden message has no process details.
-          if (isHiddenCustomMessage(processMessage)) continue;
-          revealProcess ||= Boolean(locateEntryId && locateEntryId === entryIds[processIdx]);
-          if (entryIds[processIdx]) processEntryIds.push(entryIds[processIdx]);
-          processMessages.push({ idx: processIdx, options: { keyPrefix: "process", isProcess: true } });
-          continue;
-        }
-        if (processMessage.role === "bashExecution") {
-          // Shell cards between an extension anchor and its answer must not disappear into the fold.
-          markOutlineTarget([entryIds[processIdx]]);
-          groups.push({ idx: processIdx });
-          continue;
-        }
-        if (processMessage.role !== "assistant") continue;
-        const parts = completedAssistantParts[processIdx];
-        if (processIdx !== finalAssistantIdx && parts?.answerMessage) {
-          promotedAnswers.push({ idx: processIdx, message: parts.answerMessage });
-        }
-        const message = parts?.processMessage
-          ?? (processMessage.stopReason === "length" && !parts?.answerMessage ? processMessage : null);
-        if (!message) continue;
-        const blocks = getDisplayableAssistantBlocks(message);
-        const hasError = Boolean(getAssistantErrorMessage(message));
-        if (blocks.length === 0 && !hasError && message.stopReason !== "length") continue;
-        processToolCount += countToolCallBlocks(blocks);
-        revealProcess ||= Boolean(
-          locateEntryId
-          && entryIds[processIdx] === locateEntryId
-          && (!searchBlock || pendingSearchScroll?.entryId !== locateEntryId || blocks.includes(searchBlock)),
-        );
-        if (entryIds[processIdx]) processEntryIds.push(entryIds[processIdx]);
-        const split = splitAgyTodo(message, persistedToolResultsMap);
-        if (split.plan) {
-          plan = split.plan;
-          lastPlan = { at: processMessages.length, idx: processIdx, message };
-        }
-        if (split.timeline) {
-          processMessages.push({ idx: processIdx, options: { keyPrefix: "process", messageOverride: split.timeline, isProcess: true } });
-        }
-      }
-      // A live plan is pinned atop Steps; a settled turn shows its last update as one Plan row in place.
-      if (lastPlan && !isLiveTail) {
-        const timeline = splitAgyTodo(lastPlan.message, persistedToolResultsMap, true).timeline!;
-        processMessages.splice(lastPlan.at, processMessages[lastPlan.at]?.idx === lastPlan.idx ? 1 : 0,
-          { idx: lastPlan.idx, options: { keyPrefix: "process", messageOverride: timeline, isProcess: true } });
-      }
-      // A run cut by a steering message ends mid tool use with the steer as the next group;
-      // it gets the same footer as a stopped turn instead of a bare header.
-      const steered = !finalAnswerMessage && finalAssistantIdx >= 0 && !isLiveTail
-        && (messages[finalAssistantIdx] as AssistantMessage).stopReason === "toolUse"
-        && messages[endIdx]?.role === "user";
-      // A turn a steer or a subagent report cut after its tool calls ends with their results.
-      for (let resultIdx = processEndIdx + 1; resultIdx < endIdx; resultIdx++) {
-        const result = messages[resultIdx];
-        if (result.role === "toolResult" && typeof result.timestamp === "number" && Number.isFinite(result.timestamp)) {
-          processEndTime = processEndTime === undefined ? result.timestamp : Math.max(processEndTime, result.timestamp);
-        }
-      }
-      const turnStartTime = typeof boundary?.startedAt === "number" && Number.isFinite(boundary.startedAt)
-        ? boundary.startedAt
-        : processStartTime;
-      const processDurationSeconds = elapsedProcessSeconds(turnStartTime ?? processStartTime, processEndTime);
-      if (processMessages.length || plan || (isLiveTail && hasStreamingProcess)) {
-        markOutlineTarget(processEntryIds);
-        groups.push({ kind: "process", firstIdx, boundaryIdx, endIdx, finalAssistantIdx, processStartIdx,
-          turnStartTime, processDurationSeconds, processMessages, processToolCount, revealProcess, steered, isLiveTail,
-          plan: isLiveTail ? plan : undefined });
-      }
-      for (let imageIdx = firstIdx; imageIdx <= processEndIdx; imageIdx++) {
-        const imageMessage = messages[imageIdx];
-        if (imageMessage.role !== "toolResult" || imageMessage.isError || !getImageGenerationResult(imageMessage.details)) continue;
-        markOutlineTarget([entryIds[imageIdx]]);
-        groups.push({ idx: imageIdx });
-      }
-
-      for (const promoted of promotedAnswers) {
-        markOutlineTarget([entryIds[promoted.idx]]);
-        groups.push({ idx: promoted.idx, options: {
-          keyPrefix: "promoted",
-          messageOverride: promoted.message,
-        } });
-      }
-      if (finalAnswerMessage) {
-        const timing = formatModelTiming(turnModelTiming(
-          messages.slice(processStartIdx, processEndIdx + 1).filter((m): m is AssistantMessage => m.role === "assistant"),
-        ));
-        markOutlineTarget([entryIds[finalAssistantIdx]]);
-        groups.push({ idx: finalAssistantIdx, options: {
-          isTurnEnd: true,
-          messageOverride: finalAnswerMessage,
-          writtenFiles: writtenFilesByAssistantIndex.get(finalAssistantIdx),
-          createdRoutines: routinesByAssistantIndex.get(finalAssistantIdx),
-          turnDurationSeconds: elapsedProcessSeconds(
-            turnStartTime ?? processStartTime,
-            (messages[finalAssistantIdx] as AssistantMessage).completedAt ?? messages[finalAssistantIdx].timestamp,
-          ),
-          turnTiming: timing?.text,
-        } });
-      }
-      if (steered) {
-        const steeredMessage = messages[finalAssistantIdx] as AssistantMessage;
-        groups.push({ idx: finalAssistantIdx, options: {
-          keyPrefix: "steered",
-          isTurnEnd: true,
-          steered: true,
-          messageOverride: { ...steeredMessage, content: [] },
-          turnDurationSeconds: processDurationSeconds,
-          turnTiming: formatModelTiming(turnModelTiming(
-            messages.slice(processStartIdx, processEndIdx + 1).filter((m): m is AssistantMessage => m.role === "assistant"),
-          ))?.text,
-        } });
-      }
-      if (finalAssistantIdx >= 0) {
-        for (let renderIdx = finalAssistantIdx + 1; renderIdx < endIdx; renderIdx++) {
-          const message = messages[renderIdx];
-          if (isHiddenCustomMessage(message) || isInRunSubagentNotification(message)) continue;
-          markOutlineTarget([entryIds[renderIdx]]);
-          groups.push({ idx: renderIdx });
-        }
-      }
-      idx = endIdx;
-    }
-    return { groups, lastBoundaryIdx, outlineTargetIndex };
-  }, [messages, groupBoundaries, entryIds, completedAssistantParts, locateEntryId,
-    sessionBusy, streamState.isStreaming, hasStreamingProcess, pendingSearchScroll?.entryId, searchBlock,
-    writtenFilesByAssistantIndex, routinesByAssistantIndex, persistedToolResultsMap]);
+  const searchEntryId = pendingSearchScroll?.entryId;
+  const live = sessionBusy || streamState.isStreaming;
+  const { groups, lastBoundaryIdx, outlineTargetIndex } = useMemo(() => buildChatGroups({
+    messages, groupBoundaries, entryIds, completedAssistantParts, locateEntryId, live, hasStreamingProcess,
+    searchEntryId, searchBlock, writtenFilesByAssistantIndex, routinesByAssistantIndex, persistedToolResultsMap,
+  }), [messages, groupBoundaries, entryIds, completedAssistantParts, locateEntryId, live, hasStreamingProcess,
+    searchEntryId, searchBlock, writtenFilesByAssistantIndex, routinesByAssistantIndex, persistedToolResultsMap]);
 
   const wasFocusedPaneRef = useRef(isFocusedPane);
   useLayoutEffect(() => {
@@ -2299,10 +2305,9 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     outlineJumpControllerRef.current?.abort();
     setPendingOutlineJump(null);
     setPendingSearchScroll(null);
-    setUnmountedNewerCount(0);
-    setMountLimit(MOUNTED_GROUP_LIMIT);
+    resetToTailWindow();
     await handleSend(message, images);
-  }, [handleSend, keepTabOpen]);
+  }, [handleSend, keepTabOpen, resetToTailWindow]);
 
   const handleChatFork = useCallback((entryId: string, message: UserMessage) => {
     keepTabOpen();
@@ -2765,45 +2770,13 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
 
               const renderGroup = (group: ChatGroup) => {
                 if (!("kind" in group)) return renderMessage(group.idx, group.options);
-                const { firstIdx } = group;
-                if (group.kind === "live") {
-                  if (!streamingParts.processMessage) return null;
-                  const liveProcessActive = isLiveProcessActivity(true, streamState.isStreaming, streamingAssistant, agentPhase, Boolean(streamingParts.answerMessage), isCompacting);
-                  const turnStartTime = typeof group.startedAt === "number" && Number.isFinite(group.startedAt)
-                    ? group.startedAt
-                    : streamingParts.processMessage.timestamp;
-                  const streamingDuration = elapsedProcessSeconds(
-                    turnStartTime,
-                    streamingParts.processMessage.completedAt,
-                  );
-                  return (
-                    <div key={`process-group-${messageKeys[firstIdx]}`}>
-                      <ProcessDetailsGroup
-                        messageCount={1}
-                        toolCallCount={countToolCallBlocks(streamingParts.processMessage.content ?? [])}
-                        durationSeconds={streamingDuration}
-                        startTime={turnStartTime}
-                        defaultExpanded
-                        isMobile={isMobile}
-                        plan={streamingPlan?.plan}
-                        isCompacting={isCompacting}
-                        activeStepSummary={latchedLiveProcessSummary(
-                          liveProcessSummary(streamingParts.processMessage, agentPhase, liveToolResultsMap, t, isCompacting),
-                          liveProcessActive,
-                          liveProcessSummaryRef,
-                          t("chat.thinking"),
-                          isCompacting ? t("chat.compacting") : null,
-                        )}
-                        isStreaming={liveProcessActive}
-                        t={t}
-                      >
-                        {streamingTimeline}
-                      </ProcessDetailsGroup>
-                    </div>
-                  );
-                }
-                const { boundaryIdx, endIdx, finalAssistantIdx, processStartIdx, turnStartTime, processDurationSeconds,
-                  processMessages, revealProcess, steered, isLiveTail } = group;
+                const { firstIdx, boundaryIdx, endIdx, finalAssistantIdx, processStartIdx, processMessages,
+                  revealProcess, steered, isLiveTail, streamingOnly } = group;
+                const streamingProcess = isLiveTail ? streamingParts.processMessage : null;
+                const turnStartTime = streamingOnly && !Number.isFinite(group.turnStartTime)
+                  ? streamingProcess?.timestamp : group.turnStartTime;
+                const processDurationSeconds = streamingOnly
+                  ? elapsedProcessSeconds(turnStartTime, streamingProcess?.completedAt) : group.processDurationSeconds;
                 const finalAnswerMessage = completedAssistantParts[finalAssistantIdx]?.answerMessage;
                 let processToolCount = group.processToolCount;
                 const processViews = processMessages.map(({ idx, options }) => renderMessage(idx, options));
@@ -2824,7 +2797,9 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 // Once the answer streams every step has finished, so the header already says what the turn did.
                 const answeringLive = !finalAnswerMessage && isLiveTail && Boolean(streamingParts.answerMessage) && !liveProcessActive;
                 const activeStepSummary = latchedLiveProcessSummary(
-                  liveProcessSummary(streamingAssistant, agentPhase, liveToolResultsMap, t, isCompacting, completedAssistantParts[finalAssistantIdx]?.processMessage),
+                  streamingOnly
+                    ? liveProcessSummary(streamingParts.processMessage, agentPhase, liveToolResultsMap, t, isCompacting)
+                    : liveProcessSummary(streamingAssistant, agentPhase, liveToolResultsMap, t, isCompacting, completedAssistantParts[finalAssistantIdx]?.processMessage),
                   liveProcessActive,
                   liveProcessSummaryRef,
                   t("chat.thinking"),
@@ -2837,7 +2812,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     turnActivityByAssistantIndex.get(finalAssistantIdx),
                     t,
                   );
-                } else if (!liveProcessActive) {
+                } else if (!streamingOnly && !liveProcessActive) {
                   const meta = isLiveTail && streamingParts.processMessage
                     ? getLiveProcessTurnMeta(boundaryIdx, streamingParts.processMessage)
                     : processTurnMetaByBoundary.get(boundaryIdx);
@@ -2852,15 +2827,15 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 return (
                   <div
                     key={`process-group-${messageKeys[firstIdx]}`}
-                    data-entry-id={entryIds[processStartIdx]}
+                    data-entry-id={streamingOnly ? undefined : entryIds[processStartIdx]}
                   >
                     <ProcessDetailsGroup
-                      messageCount={processViews.length}
+                      messageCount={streamingOnly ? 1 : processViews.length}
                       toolCallCount={processToolCount}
-                      durationSeconds={finalAnswerMessage || answeringLive || steered ? undefined : processDurationSeconds}
+                      durationSeconds={!streamingOnly && (finalAnswerMessage || answeringLive || steered) ? undefined : processDurationSeconds}
                       activityLabel={activityLabel}
                       startTime={turnStartTime}
-                      defaultExpanded={!finalAnswerMessage && endIdx === messages.length}
+                      defaultExpanded={streamingOnly || (!finalAnswerMessage && endIdx === messages.length)}
                       reveal={revealProcess}
                       isMobile={isMobile}
                       plan={(isLiveTail ? streamingPlan?.plan : undefined) ?? group.plan}
@@ -2876,10 +2851,9 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
               };
               // Count rendered groups, not raw live-turn messages: expanding the
               // window after a locate prepends content above the aligned target.
-              const { startIndex, endIndex } = outlineTargetIndex >= 0
-                ? getOutlineMountedRange(groups.length, outlineTargetIndex)
-                : getMountedRange(groups.length, unmountedNewerCount, mountLimit);
-              mountedRangeRef.current = { startIndex, endIndex, totalCount: groups.length };
+              const range = getChatMountRange(groups.length, outlineTargetIndex, unmountedNewerCount, mountLimit);
+              const { startIndex, endIndex } = range;
+              mountedRangeRef.current = range;
               const hasMore = startIndex > 0 || hasEarlierMessages;
               return (
                 <>
@@ -2958,8 +2932,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
               outlineJumpControllerRef.current?.abort();
               setPendingOutlineJump(null);
               setPendingSearchScroll(null);
-              setUnmountedNewerCount(0);
-              setMountLimit(MOUNTED_GROUP_LIMIT);
+              resetToTailWindow();
               isNearBottomRef.current = true;
               requestAnimationFrame(scrollToLatest);
             }}
