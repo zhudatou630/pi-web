@@ -130,7 +130,7 @@ test("UI never uses italic; only markdown emphasis may request it", () => {
   assert.deepEqual(violations, []);
 });
 
-// Icon scale (components/iconStroke.ts): an icon's box is its text size + 1
+// Icon scale (components/Icons.tsx): an icon's box is its text size + 1
 // (11->12, 12->13, 13->14, 14->15; icon-only buttons take their bar's text tier), and
 // its stroke stays ~1.1px on screen: strokeWidth = round(1.1 * grid / size, 1).
 // 10px micro glyphs (chevrons, close ×) use 3 on the 24 grid or 1.3 on a 10

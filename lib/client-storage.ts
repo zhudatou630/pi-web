@@ -1,16 +1,20 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { getBrowserStorage, readStorage as readStorageFrom, writeStorage as writeStorageTo } from "./browser-storage";
 
 export function readStorage(key: string): string | null {
-  try { return window.localStorage.getItem(key); } catch { return null; }
+  return readStorageFrom(getBrowserStorage(), key);
 }
 
 export function writeStorage(key: string, value: string | null): void {
-  try {
-    if (value === null) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, value);
-  } catch { /* Browser preferences are best-effort. */ }
+  const storage = getBrowserStorage();
+  if (!storage) return;
+  if (value === null) {
+    try { storage.removeItem(key); } catch { /* Browser preferences are best-effort. */ }
+  } else {
+    writeStorageTo(storage, key, value);
+  }
 }
 
 export function createExternalStore<T>(read: () => T, serverSnapshot: T, onSubscribe?: () => void) {

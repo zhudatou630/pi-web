@@ -61,5 +61,9 @@ export function renderHook(hook, props) {
     rerender(next) { if (next) instance.props = next; render(); },
     flush() { if (instance.dirty) render(); },
     unmount() { for (const entry of instance.slots) if (entry?.effect) entry.cleanup?.(); },
+    remountEffects() {
+      for (const entry of instance.slots) if (entry?.effect) entry.cleanup?.();
+      for (const entry of instance.slots) if (entry?.effect) entry.cleanup = entry.fn() ?? undefined;
+    },
   };
 }

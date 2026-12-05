@@ -874,3 +874,12 @@ test("completion always refreshes AppShell, but only a settled, non-aborted run 
   chat.onBranchDataChange(f.sid, [], null, () => {});
   onForkSession(); await f.flush(); assert.equal(f.commands().at(-1).type, "fork_branch");
 });
+
+test("visible idle session reopens its event stream across StrictMode effect remount", async (t) => {
+  const f = await opened(t);
+  assert.equal(f.sources.length, 1);
+  f.view.remountEffects();
+  await f.flush();
+  assert.equal(f.sources.length, 2);
+  assert.equal(Boolean(f.source.closed), false);
+});

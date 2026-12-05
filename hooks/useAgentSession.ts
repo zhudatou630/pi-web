@@ -768,13 +768,15 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         const stateRes = await statePromise;
         if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
         const agentState = await stateRes.json() as AgentStateSnapshot;
-        if (!read.isCurrent() || endedSessionRef.current === sid) return null;
-        if (agentState.state) {
-          const { thinkingLevel, isCompacting, ...liveState } = agentState.state;
-          const sameSelection = modelSelectionVersionRef.current === modelSelectionVersion
-            && !modelSwitchPendingRef.current && usageRequestId === modelSelectionAppliedIdRef.current;
-          applyLiveAgentState({ ...liveState, isCompacting: showLoading ? isCompacting : undefined, thinkingLevel: sameSelection ? thinkingLevel : undefined }, read);
-        } else if (!agentState.running) setQueuedMessagesIfChanged();
+        if (!isMountedSession(sid) || sessionHookMountIdRef.current !== read.mountId || endedSessionRef.current === sid) return null;
+        if (read.isCurrent()) {
+          if (agentState.state) {
+            const { thinkingLevel, isCompacting, ...liveState } = agentState.state;
+            const sameSelection = modelSelectionVersionRef.current === modelSelectionVersion
+              && !modelSwitchPendingRef.current && usageRequestId === modelSelectionAppliedIdRef.current;
+            applyLiveAgentState({ ...liveState, isCompacting: showLoading ? isCompacting : undefined, thinkingLevel: sameSelection ? thinkingLevel : undefined }, read);
+          } else if (!agentState.running) setQueuedMessagesIfChanged();
+        }
         return agentState;
       } catch (e) {
         console.error("Failed to load agent state:", e);
@@ -1076,19 +1078,6 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const refreshEventStream = useCallback((sid: string) => {
     void eventConnectionRef.current?.reconnect(sid).catch(handleEventStreamError);
   }, [handleEventStreamError]);
-
-  // Sidebar running state can reveal an external run even in an unviewed pane.
-  useEffect(() => {
-    const sid = sessionIdRef.current;
-    if (!sid || !shouldKeepEventStream(sid)) {
-      closeEvents();
-    } else if (isVisiblePane) {
-      cancelEventStreamGrace();
-      void ensureEventsConnected(sid).catch(handleEventStreamError);
-    } else {
-      maintainEventsConnected(sid);
-    }
-  }, [cancelEventStreamGrace, closeEvents, ensureEventsConnected, handleEventStreamError, isVisiblePane, maintainEventsConnected, session?.id, sessionRunning, shouldKeepEventStream]);
 
   const startupRefreshRef = useRef<{ sid: string; mountId: number } | null>(null);
   const refreshStartupState = useCallback(async (sid: string) => {
@@ -2731,6 +2720,20 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Sidebar running state can reveal an external run even in an unviewed pane.
+  // Declared after the mount effect so StrictMode remount sets sessionHookMountedRef first.
+  useEffect(() => {
+    const sid = sessionIdRef.current;
+    if (!sid || !shouldKeepEventStream(sid)) {
+      closeEvents();
+    } else if (isVisiblePane) {
+      cancelEventStreamGrace();
+      void ensureEventsConnected(sid).catch(handleEventStreamError);
+    } else {
+      maintainEventsConnected(sid);
+    }
+  }, [cancelEventStreamGrace, closeEvents, ensureEventsConnected, handleEventStreamError, isVisiblePane, maintainEventsConnected, session?.id, sessionRunning, shouldKeepEventStream]);
 
   useEffect(() => {
     onSystemPromptChange?.(systemPrompt);
