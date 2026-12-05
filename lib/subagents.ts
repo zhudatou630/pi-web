@@ -502,40 +502,33 @@ function profileDirectories(cwd: string): Array<[string, Exclude<SubagentScope, 
   ];
 }
 
-/** Every configured source, including profiles shadowed by a higher-precedence scope. */
-export function listSubagentProfileSources(cwd: string): SubagentProfile[] {
+function collectSubagentProfiles(cwd: string, allSources: boolean): SubagentProfile[] {
+  const trusted = allSources || getProjectTrustStatus(cwd, getAgentDir()).trusted;
   const profiles = BUILTIN_PROFILES.map((profile) => ({ ...profile, tools: [...profile.tools] }));
-  const defined = new Set(profiles.map((profile) => profile.name.toLowerCase()));
+  const byName = new Map(profiles.map((profile) => [profile.name.toLowerCase(), profile]));
   for (const [dir, scope] of profileDirectories(cwd)) {
+    if (scope !== "global" && !trusted) continue;
     for (const profile of readProfileDirectory(dir, scope, cwd)) {
       const key = profile.name.toLowerCase();
       // A disable stub with no lower-precedence definition (e.g. a retired built-in) hides nothing.
-      if (profile.disableStub && !defined.has(key)) continue;
-      profiles.push(profile);
-      if (!profile.disableStub) defined.add(key);
+      if (profile.disableStub && !byName.has(key)) continue;
+      if (allSources) profiles.push(profile);
+      byName.set(key, profile);
     }
   }
-  return profiles.sort((a, b) => compareSubagentProfiles(
+  return (allSources ? profiles : [...byName.values()]).sort((a, b) => compareSubagentProfiles(
     { name: a.name, label: a.displayName },
     { name: b.name, label: b.displayName },
   ));
 }
 
+/** Every configured source, including profiles shadowed by a higher-precedence scope. */
+export function listSubagentProfileSources(cwd: string): SubagentProfile[] {
+  return collectSubagentProfiles(cwd, true);
+}
+
 export function listSubagentProfiles(cwd: string): SubagentProfile[] {
-  const trusted = getProjectTrustStatus(cwd, getAgentDir()).trusted;
-  const byName = new Map(BUILTIN_PROFILES.map((profile) => [profile.name.toLowerCase(), { ...profile, tools: [...profile.tools] }]));
-  for (const [dir, scope] of profileDirectories(cwd)) {
-    if (scope !== "global" && !trusted) continue;
-    for (const profile of readProfileDirectory(dir, scope, cwd)) {
-      const key = profile.name.toLowerCase();
-      if (profile.disableStub && !byName.has(key)) continue;
-      byName.set(key, profile);
-    }
-  }
-  return [...byName.values()].sort((a, b) => compareSubagentProfiles(
-    { name: a.name, label: a.displayName },
-    { name: b.name, label: b.displayName },
-  ));
+  return collectSubagentProfiles(cwd, false);
 }
 
 export function resolveSubagentProfile(cwd: string, name: string): SubagentProfile | undefined {
@@ -548,7 +541,7 @@ export function resolveSubagentProfile(cwd: string, name: string): SubagentProfi
 
 function assertProfileName(name: string): string {
   const normalized = name.trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(normalized)) {
+  if (!isProfileName(normalized)) {
     throw new Error("Agent name may contain only letters, numbers, dots, underscores, and hyphens");
   }
   return normalized;
@@ -717,6 +710,13 @@ export function deleteSubagentProfile(cwd: string, scope: SubagentWritableScope,
   if (existsSync(filePath)) unlinkSync(filePath);
 }
 
+function writeDisableStub(dir: string, name: string, scope: "global" | "project"): void {
+  const stubPath = join(dir, `${name}.md`);
+  assertProfilePathOwned(stubPath, name, scope);
+  mkdirSync(dir, { recursive: true });
+  writePrivateFileAtomicSync(stubPath, DISABLE_STUB, 0o600, { followSymlinks: scope === "global" });
+}
+
 /**
  * Project-page switch: is this agent available in this project? Project state wins over the
  * global default, and flipping back to the inherited state drops the project file again —
@@ -743,10 +743,7 @@ export function setSubagentProjectAvailability(cwd: string, name: string, enable
   }
   // An inherited agent that still runs here is switched off by a stub; already off needs nothing.
   if (!project && top.enabled) {
-    const stubPath = join(dir, `${top.name}.md`);
-    assertProfilePathOwned(stubPath, top.name, "project");
-    mkdirSync(dir, { recursive: true });
-    writePrivateFileAtomicSync(stubPath, DISABLE_STUB);
+    writeDisableStub(dir, top.name, "project");
   }
 }
 
@@ -887,11 +884,7 @@ export function setSubagentProfileEnabled(cwd: string, name: string, enabled: bo
   if (profile.scope === "project" || profile.scope === "workspace") assertProjectScopeTrusted(cwd);
   if (profile.enabled === enabled) return;
   if (profile.scope === "builtin") {
-    const dir = assertWritableProfileDirectory(cwd, "global");
-    const stubPath = join(dir, `${profile.name}.md`);
-    assertProfilePathOwned(stubPath, profile.name, "global");
-    mkdirSync(dir, { recursive: true });
-    writePrivateFileAtomicSync(stubPath, DISABLE_STUB, 0o600, { followSymlinks: true });
+    writeDisableStub(assertWritableProfileDirectory(cwd, "global"), profile.name, "global");
     return;
   }
   if (profile.disableStub) {
@@ -930,8 +923,7 @@ export function readSubagentSessionResources(
   configCwd?: string,
 ): SubagentSessionResources | null {
   const data = subagentMetadataData(entries);
-  if (!data) return null;
-  const snapshot = data.resourceSnapshot;
+  const snapshot = data?.resourceSnapshot;
   if (!isRecord(snapshot) || snapshot.version !== 1) return null;
   const loadSkills = snapshot.loadSkills === true;
   const loadExtensions = snapshot.loadExtensions === true;
@@ -962,7 +954,7 @@ export function readSubagentSessionResources(
     if (exactSystemPrompt === undefined) {
       const chatOnly = tools.length === 0 && !loadSkills && !loadExtensions && mcpServers.length === 0 && providerExtensions.length === 0;
       // shortcut: legacy snapshots without a mode can only recover it from the installed profile; new snapshots record it.
-      const promptMode = snapshot.promptMode ?? (configCwd && typeof data.profile === "string"
+      const promptMode = snapshot.promptMode ?? (configCwd && typeof data?.profile === "string"
         ? resolveSubagentProfile(configCwd, data.profile)?.promptMode
         : undefined);
       if (chatOnly || promptMode === "replace") exactSystemPrompt = snapshot.appendSystemPrompt.join("\n\n");

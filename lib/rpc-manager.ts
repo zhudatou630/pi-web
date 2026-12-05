@@ -529,7 +529,7 @@ export class AgentSessionWrapper {
   }
 
   isRunning(): boolean {
-    return this._alive && (this.pendingPromptCount > 0 || this.directImageAbortController !== null || this.inner.isStreaming || this.inner.isCompacting || this.shellRunning);
+    return this._alive && this.isSessionRunningForReplacement();
   }
 
   /** When the kept-alive prompt cache refreshes next (a scheduled refresh costs money); null when none. */
@@ -1120,7 +1120,9 @@ export class AgentSessionWrapper {
       || this.directImageAbortController !== null;
   }
 
-  private async shutdownAfterSessionReplacement(replacement: "fork" | "clone"): Promise<void> {
+  private async finishSessionReplacement(replacement: "fork" | "clone", newSessionId: string, path: string) {
+    cacheSessionPath(newSessionId, path);
+    invalidateSessionListCache();
     try {
       await this.shutdown();
     } catch (error) {
@@ -1129,6 +1131,17 @@ export class AgentSessionWrapper {
         error instanceof Error ? error.message : error,
       );
     }
+    return { cancelled: false, newSessionId };
+  }
+
+  private expandSkills(message: string): string {
+    return expandMultiSkillCommand(message, this.inner.resourceLoader?.getSkills?.()?.skills ?? []);
+  }
+
+  private markForcedIdleAfterStop(): void {
+    this.forceShutdownOnIdle = true;
+    this.resetIdleTimer();
+    getPausedAutomaticFollowUps().add(this.sessionId);
   }
 
   async send(command: Record<string, unknown>, compactionDelivery?: CompactionQueuedPrompt): Promise<unknown> {
@@ -1239,10 +1252,7 @@ export class AgentSessionWrapper {
           if (!streamingBehavior) this.lastRunAborted = false;
           let prompt: Promise<void>;
           try {
-            const promptMessage = expandMultiSkillCommand(
-              command.message as string,
-              this.inner.resourceLoader?.getSkills?.()?.skills ?? [],
-            );
+            const promptMessage = this.expandSkills(command.message as string);
             prompt = this.inner.prompt(promptMessage, {
               ...(promptImages?.length ? { images: promptImages } : {}),
               ...(streamingBehavior ? { streamingBehavior } : {}),
@@ -1324,9 +1334,7 @@ export class AgentSessionWrapper {
         let recalled: ReturnType<AgentSessionWrapper["recallQueue"]> | undefined;
         let recallError: unknown;
         try { recalled = this.recallQueue(true); } catch (error) { recallError = error; }
-        this.forceShutdownOnIdle = true;
-        this.resetIdleTimer();
-        getPausedAutomaticFollowUps().add(this.sessionId);
+        this.markForcedIdleAfterStop();
         this.directImageAbortController?.abort(new DOMException("Image generation cancelled", "AbortError"));
         // Stop must unwind extension commands that have not started the agent yet.
         this.extensionUiAbortController.abort(new DOMException("Extension UI cancelled by Stop", "AbortError"));
@@ -1426,10 +1434,7 @@ export class AgentSessionWrapper {
           assertSessionFileExists(this.sessionId, currentSessionFile);
 
           const { sessionId: newSessionId, path } = forkSessionBefore(currentSessionFile, entryId, command.name as string | undefined);
-          cacheSessionPath(newSessionId, path);
-          invalidateSessionListCache();
-          await this.shutdownAfterSessionReplacement("fork");
-          return { cancelled: false, newSessionId };
+          return this.finishSessionReplacement("fork", newSessionId, path);
         });
       }
 
@@ -1491,10 +1496,7 @@ export class AgentSessionWrapper {
           writeSessionCopy(sourceManager, clonedPath, sideParentId);
 
           const newSessionId = SessionManager.open(clonedPath, sessionDir).getSessionId();
-          cacheSessionPath(newSessionId, clonedPath);
-          invalidateSessionListCache();
-          await this.shutdownAfterSessionReplacement("clone");
-          return { cancelled: false, newSessionId };
+          return this.finishSessionReplacement("clone", newSessionId, clonedPath);
         });
       }
 
@@ -1564,8 +1566,8 @@ export class AgentSessionWrapper {
       case "steer":
       case "follow_up": {
         const images = command.images as PromptImage[] | undefined;
-        const message = expandMultiSkillCommand(command.message as string, this.inner.resourceLoader?.getSkills?.()?.skills ?? []);
-        const method = command.type === "steer" ? "steer" : "followUp";
+        const message = this.expandSkills(command.message as string);
+        const method = type === "steer" ? "steer" : "followUp";
         await this.inner[method](message, images?.length ? images : undefined, { source: "rpc" });
         return null;
       }
@@ -1589,31 +1591,13 @@ export class AgentSessionWrapper {
       }
 
       case "get_commands": {
-        const commands: SlashCommandInfo[] = [];
-        for (const registered of this.inner.extensionRunner.getRegisteredCommands()) {
-          commands.push({
-            name: registered.invocationName,
-            description: registered.description,
-            source: "extension",
-            sourceInfo: registered.sourceInfo,
-          });
-        }
-        for (const template of this.inner.promptTemplates) {
-          commands.push({
-            name: template.name,
-            description: template.description,
-            source: "prompt",
-            sourceInfo: template.sourceInfo,
-          });
-        }
-        for (const skill of this.inner.resourceLoader.getSkills().skills) {
-          commands.push({
-            name: `skill:${skill.name}`,
-            description: skill.description,
-            source: "skill",
-            sourceInfo: skill.sourceInfo,
-          });
-        }
+        const toCommand = (source: SlashCommandInfo["source"], name: string, { description, sourceInfo }: Pick<SlashCommandInfo, "description" | "sourceInfo">): SlashCommandInfo =>
+          ({ name, description, source, sourceInfo });
+        const commands = [
+          ...this.inner.extensionRunner.getRegisteredCommands().map((entry) => toCommand("extension", entry.invocationName, entry)),
+          ...this.inner.promptTemplates.map((entry) => toCommand("prompt", entry.name, entry)),
+          ...this.inner.resourceLoader.getSkills().skills.map((entry) => toCommand("skill", `skill:${entry.name}`, entry)),
+        ];
         return { commands };
       }
 
@@ -1753,7 +1737,7 @@ export class AgentSessionWrapper {
 
       case "bash": {
         // shortcut: shell/agent work stays mutually exclusive; parallel execution needs pending-result, compaction and Stop reconciliation.
-        if (this.pendingPromptCount > 0 || this.directImageAbortController || this.inner.isStreaming || this.inner.isCompacting || this.shellRunning) {
+        if (this.isRunning()) {
           throw Object.assign(refusal("Cannot run a shell command while the session is busy", 409), { code: "bash_busy" });
         }
         const bashCommand = command.command as string;
@@ -1805,9 +1789,7 @@ export class AgentSessionWrapper {
 
       case "abort_bash": {
         this.bashStopGeneration += 1;
-        this.forceShutdownOnIdle = true;
-        this.resetIdleTimer();
-        getPausedAutomaticFollowUps().add(this.sessionId);
+        this.markForcedIdleAfterStop();
         this.userBashAbortController?.abort();
         this.extensionUiAbortController.abort(new DOMException("Extension UI cancelled by Stop", "AbortError"));
         this.inner.abortBash();
@@ -1875,22 +1857,13 @@ export class AgentSessionWrapper {
     // Always emit session_shutdown before dispose, even when callers skip
     // shutdown() (process exit, direct destroy). Await when possible so
     // extension MCP children can reap before the runner is invalidated.
-    if (this.sessionShutdownEmitted) {
+    const shutdown = this.emitSessionShutdown();
+    if (!shutdown) {
       finishDispose();
       return;
     }
 
-    this.sessionShutdownEmitted = true;
-    const emit = this.inner.extensionRunner?.emit;
-    if (typeof emit !== "function") {
-      finishDispose();
-      return;
-    }
-
-    void withShutdownDeadline((async () => emit.call(
-      this.inner.extensionRunner,
-      { type: "session_shutdown", reason: "quit" },
-    ))())
+    void shutdown
       .catch((error) => {
         console.error(
           "[pi-web] session_shutdown before dispose failed:",
@@ -1898,6 +1871,15 @@ export class AgentSessionWrapper {
         );
       })
       .finally(finishDispose);
+  }
+
+  private emitSessionShutdown(): Promise<void> | undefined {
+    if (this.sessionShutdownEmitted) return;
+    this.sessionShutdownEmitted = true;
+    const runner = this.inner.extensionRunner;
+    const emit = runner?.emit;
+    if (typeof emit !== "function") return;
+    return withShutdownDeadline((async () => emit.call(runner, { type: "session_shutdown", reason: "quit" }))());
   }
 
   async shutdown(): Promise<void> {
@@ -1918,10 +1900,7 @@ export class AgentSessionWrapper {
             error instanceof Error ? error.message : error,
           );
         }
-        if (!this.sessionShutdownEmitted) {
-          this.sessionShutdownEmitted = true;
-          await withShutdownDeadline(this.inner.extensionRunner.emit?.({ type: "session_shutdown", reason: "quit" }));
-        }
+        await this.emitSessionShutdown();
       } finally {
         this.destroy();
       }
@@ -2896,8 +2875,12 @@ export async function destroyRpcSessionsForCwd(cwd: string): Promise<number> {
   return sessions.length;
 }
 
+function collectRpcSessionStats(collect: (session: AgentSessionWrapper, id: string) => void): void {
+  for (const [id, session] of getRegistry()) collect(session, session.sessionId || id);
+}
+
 function collectRpcSessionIds(include: (session: AgentSessionWrapper) => boolean | undefined, ids = new Set<string>()): string[] {
-  for (const [id, session] of getRegistry()) if (include(session)) ids.add(session.sessionId || id);
+  collectRpcSessionStats((session, id) => { if (include(session)) ids.add(id); });
   return [...ids];
 }
 
@@ -2913,20 +2896,20 @@ export function getAwaitingInputRpcSessionIds(): string[] {
 /** Session id -> what a waiting run asks (truncated), for the sidebar row's title and menu header. */
 export function getAwaitingInputRpcSessionReasons(): Record<string, string> {
   const reasons: Record<string, string> = {};
-  for (const [sessionId, session] of getRegistry()) {
+  collectRpcSessionStats((session, id) => {
     const reason = session.awaitingInputReason?.();
-    if (reason) reasons[session.sessionId || sessionId] = reason;
-  }
+    if (reason) reasons[id] = reason;
+  });
   return reasons;
 }
 
 /** Session id -> next scheduled cache refresh, for sessions whose keepalive is actually spending. */
 export function getCacheKeepaliveRpcSessions(): Record<string, number> {
   const sessions: Record<string, number> = {};
-  for (const [sessionId, session] of getRegistry()) {
+  collectRpcSessionStats((session, id) => {
     const next = session.cacheKeepaliveNextRefreshAt?.();
-    if (next != null) sessions[session.sessionId || sessionId] = next;
-  }
+    if (next != null) sessions[id] = next;
+  });
   return sessions;
 }
 

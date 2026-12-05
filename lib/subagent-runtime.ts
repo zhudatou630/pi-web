@@ -725,6 +725,10 @@ interface EnqueueSubagentOptions {
   execute: (stored: StoredSubagentExecution, context: SubagentRunContext) => Promise<SubagentRunInfo>;
 }
 
+function abortedRun(run: SubagentRunInfo): SubagentRunInfo {
+  return { ...run, status: "aborted", completedAt: new Date().toISOString() };
+}
+
 function failedRun(run: SubagentRunInfo, error: unknown): SubagentRunInfo {
   return {
     ...run,
@@ -820,9 +824,7 @@ function enqueueSubagentRun(
   }
 
   const execute = async (): Promise<SubagentRunInfo> => {
-    if (stored.abortRequested) {
-      return settle({ ...stored.run, status: "aborted", completedAt: new Date().toISOString() });
-    }
+    if (stored.abortRequested) return settle(abortedRun(stored.run));
     try {
       return settle(await options.execute(stored, context));
     } catch (error) {
@@ -832,8 +834,7 @@ function enqueueSubagentRun(
 
   const finishQueuedAbort = async () => {
     if (stored.run.status !== "queued") return;
-    const result = settle({ ...stored.run, status: "aborted", completedAt: new Date().toISOString() });
-    resolveCompletion(result);
+    resolveCompletion(settle(abortedRun(stored.run)));
   };
 
   const execution: SubagentExecution = {
@@ -1304,7 +1305,7 @@ export function createSubagentController(
           if (stored.abortRequested) {
             const cleanup = isolated ? await cleanupIsolatedWorktree(parent.cwd, isolated, metadata.description) : undefined;
             isolated = undefined;
-            const result: SubagentRunInfo = { ...stored.run, status: "aborted", completedAt: new Date().toISOString() };
+            const result = abortedRun(stored.run);
             return cleanup ? applyWorktreeCleanup(context.manager, currentMetadata, result, cleanup) : result;
           }
           let result = await runPreparedSubagent(stored, context, inner, request, delegatedTask, turnLimit, () => {
@@ -1421,7 +1422,7 @@ export function createSubagentController(
       delete resumedMetadata.worktreeBranch;
       manager.appendCustomEntry(SUBAGENT_META_TYPE, resumedMetadata);
       manager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "queued" });
-      const execution = enqueueSubagentRun(dependencies, {
+      return enqueueSubagentRun(dependencies, {
         parentSessionId,
         waveKey: parentWaveKey(parentSessionId, request.parentContext),
         initialRun,
@@ -1472,7 +1473,7 @@ export function createSubagentController(
             if (stored.abortRequested) {
               const cleanup = isolated ? await cleanupIsolatedWorktree(parent.cwd, isolated, resumedMetadata.description) : undefined;
               isolated = undefined;
-              const result: SubagentRunInfo = { ...stored.run, status: "aborted", completedAt: new Date().toISOString() };
+              const result = abortedRun(stored.run);
               return cleanup ? applyWorktreeCleanup(context.manager, currentMetadata, result, cleanup) : result;
             }
             if (description && description !== context.manager.getSessionName()) wrapper.inner.setSessionName(description);
@@ -1493,11 +1494,8 @@ export function createSubagentController(
           }
         },
       });
+    } finally {
       claims.delete(request.sessionId);
-      return execution;
-    } catch (error) {
-      claims.delete(request.sessionId);
-      throw error;
     }
   }
 
