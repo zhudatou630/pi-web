@@ -1,2298 +1,876 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm, { Script } from "node:vm";
-import ts from "typescript";
-import { CHAT_SCROLL_REATTACH_TOLERANCE, CHAT_SCROLL_TAIL_TOLERANCE, getLiveFollowAttached } from "../lib/chat-lazy-load.ts";
 import React from "react";
-import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
+import { registerHooks } from "node:module";
+import { join } from "node:path";
+import { jitiJsx, makeTempDir, withAgentDir, writeJsonl } from "../lib/__fixtures__/test-helpers.mjs";
 import * as hooks from "./__fixtures__/react-hook-shim.mjs";
 import { handshakePhase, hasSameTranscriptIdentity, hasTranscriptMessage, recordShownNoticeId } from "../lib/agent-session-helpers.ts";
 
-// === useAgentSession.test.mjs ===
-{
-const source = await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8");
-const chatWindowSource = await readFile(new URL("../components/ChatWindow.tsx", import.meta.url), "utf8");
-const appShellSource = await readFile(new URL("../components/AppShell.tsx", import.meta.url), "utf8");
+const { useAgentSession, keepContextUsage, keepQueuedMessages, normalizeQueuedMessages, isAgentStateBusy, isCurrentAgentRead, noticeReducer } = await jitiJsx.import("@/hooks/useAgentSession.ts");
+const { getDraft, setDraft, getDraftEditTarget, setDraftEditTarget } = await jitiJsx.import("@/lib/draft-store.ts");
+const { toClientAgentEvent } = await jitiJsx.import("@/lib/agent-event-wire.ts");
+const tick = () => new Promise(setImmediate);
+const identity = (key) => key;
+const user = (content = "keep me", timestamp = 1) => ({ role: "user", content, timestamp });
+const assistant = (timestamp = 2) => ({ role: "assistant", timestamp, content: [] });
+const custom = (content, display = true) => ({ role: "custom", customType: "test", content, display, timestamp: Number(content) || 1 });
+const image = { data: "aW1n", mimeType: "image/png" };
+const attached = [{ ...image, previewUrl: "blob:test" }];
+const deliveredImage = user([{ type: "text", text: "keep me" }, { type: "image", ...image }]);
+const evt = (type, fields) => ({ type, ...fields });
+const box = (method, id) => evt("extension_ui_request", { method, id });
+const bash = (id = "A", startedAt = 10, output = id) => evt("bash_output", { id, startedAt, output, command: "pwd" });
+const queue = (steering = [], followUp = []) => ({ steering, followUp });
+const model = (provider, id) => ({ provider, id, name: id });
+const selection = (modelId = "old") => ({ provider: "test", modelId });
+const usage = (tokens) => ({ tokens, contextWindow: 100, percent: tokens });
+const context = (messages = [], entryIds = [], patch) => ({ model: selection(), thinkingLevel: "medium", messages, entryIds, oldestEntryId: entryIds[0] ?? null, hasMore: false, ...patch });
+const reply = (data) => Response.json({ success: true, data });
+const error = (message = "refused", fields = {}, status = 409) => Response.json({ error: message, ...fields }, { status });
+const rejection = (fields) => error("prompt refused", { code: "prompt_rejected", accepted: false, ...fields });
+const status = (state, running = !!state) => ({ running, state });
+const models = (modelList = [], extra) => Response.json({ models: {}, modelList, ...extra });
+let nextId = 0;
 
-test("stopped and unsettled-family runs refresh the UI but never play the done sound or notify the browser", () => {
-  const wrapper = chatWindowSource.slice(
-    chatWindowSource.indexOf("  const wrappedOnAgentEnd = useCallback"),
-    chatWindowSource.indexOf("  const wrappedOnAttentionNeeded"),
-  ).replace("(end: AgentEndInfo)", "(end)");
-  const browser = appShellSource.slice(
-    appShellSource.indexOf("  const handleAgentEnd = useCallback"),
-    appShellSource.indexOf("  const handleAttentionNeeded"),
-  ).replace("(paneSession?: SessionInfo | null, end?: { aborted: boolean; subagentsActive?: boolean })", "(paneSession, end)");
-  let sounds = 0;
-  let notifications = 0;
-  let refreshes = 0;
-  const useCallback = (fn) => fn;
-  const noop = () => {};
-  const onAgentEnd = new Function("useCallback", "setRefreshKey", "setExplorerRefreshKey",
-    "selectedSession", "isAutoSessionTitleEnabled", "shouldShowBrowserNotification",
-    "deliverSessionNotification", "translate", "setFinishedWhileHidden", `${browser}; return handleAgentEnd;`)(
-    useCallback, () => refreshes++, noop, null, () => false, () => true,
-    () => notifications++, (key) => key, noop,
-  );
-  const end = new Function("useCallback", "completionNotificationsEnabled", "soundEnabledRef",
-    "playDoneSoundRef", "onAgentEnd", "sessionRef", "claimDoneChime", "SAME_COMPLETION_MS", `${wrapper}; return wrappedOnAgentEnd;`)(
-    useCallback, true, { current: true }, { current: () => sounds++ }, onAgentEnd, { current: { id: "s1" } },
-    (ids) => ids, 3_000,
-  );
-  end({ aborted: true });
-  assert.equal(refreshes, 1);
-  assert.equal(sounds, 0);
-  assert.equal(notifications, 0);
-  end({ aborted: false, subagentsActive: true });
-  assert.equal(refreshes, 2);
-  assert.equal(sounds, 0);
-  assert.equal(notifications, 0);
-  end({ aborted: false, subagentsActive: false });
-  assert.equal(refreshes, 3);
-  assert.equal(sounds, 1);
-  assert.equal(notifications, 1);
-  assert.match(source, /onAgentEnd\?\.\(\{ aborted, subagentsActive \}\)/);
-  assert.match(source, /finishPromptWithoutStream\(sid, runId, state\?\.lastRunAborted === true, state\?\.subagentsActive === true\)/);
-});
-
-test("every SSE handshake reloads missed history, whether the agent is busy or idle", () => {
-  const connectedSource = source.slice(
-    source.indexOf('case "connected":'),
-    source.indexOf('case "agent_start":'),
-  );
-  const loads = [];
-  const ref = { current: "session-a" };
-  const handle = new Function(
-    "event", "sessionIdRef", "loadSession", "dispatch", "cancelEventStreamGrace",
-    "sdkAgentActiveRef", "agentRunningRef", "setAgentRunning", "setAgentPhase", "handshakePhase",
-    "rpcPromptPendingRef = { current: false }", "promptRunIdRef = { current: 0 }",
-    "setToolClocks = () => {}", "endedToolClocks = (clocks) => clocks",
-    `switch (event.type) { ${connectedSource} }`,
-  );
-  const noop = () => {};
-  const actions = [];
-  const phases = [];
-  const phaseOf = (tools) => ({ tools });
-  for (const isStreaming of [true, true, false]) {
-    handle({ type: "connected", isStreaming, runningTools: [{ id: "c1", name: "bash" }] }, ref,
-      (sid) => loads.push(sid), (action) => actions.push(action.type), noop, {}, {}, noop,
-      (phase) => phases.push(phase), phaseOf);
+function browser(t) {
+  const sources = [], frames = new Map(), requests = [], restored = [], ends = [], attention = [];
+  const window = new EventTarget(), document = new EventTarget();
+  window.matchMedia = () => ({ matches: false });
+  document.visibilityState = "visible";
+  document.documentElement = { style: { setProperty() {} } };
+  let frame = 0;
+  class Source {
+    readyState = 0;
+    constructor(url) { this.url = url; sources.push(this); }
+    emit(event) { if (event.type === "connected") this.readyState = 1; this.onmessage({ data: JSON.stringify(event) }); }
+    close() { this.readyState = 2; }
   }
-  assert.deepEqual(loads, ["session-a", "session-a", "session-a"]);
-  // A busy handshake drops the pre-disconnect partial instead of resuming it.
-  assert.deepEqual(actions, ["reconnect", "reconnect", "end"]);
-  assert.deepEqual(phases, [
-    { tools: [{ id: "c1", name: "bash" }] },
-    { tools: [{ id: "c1", name: "bash" }] },
-  ]);
-  ref.current = null;
-  handle({ type: "connected", isStreaming: false }, ref, (sid) => loads.push(sid),
-    noop, noop, {}, {}, noop, noop, phaseOf);
-  assert.equal(loads.length, 3);
-});
-
-test("handshake phase shows tools already executing, else waits for the model", () => {
-  assert.deepEqual(handshakePhase([{ id: "c1", name: "bash" }]), {
-    kind: "running_tools",
-    tools: [{ id: "c1", name: "bash" }],
-  });
-  assert.deepEqual(handshakePhase([]), { kind: "waiting_model" });
-  assert.deepEqual(handshakePhase(undefined), { kind: "waiting_model" });
-});
-
-test("page restoration replaces a half-open visible stream and removes its listeners on cleanup", () => {
-  const effectSource = source.slice(
-    source.lastIndexOf("  useEffect(() => {", source.indexOf("    const reconnectView =")),
-    source.indexOf("  }, [maintainEventsConnected, refreshEventStream]);")
-      + "  }, [maintainEventsConnected, refreshEventStream]);".length,
-  );
-  const document = new EventTarget();
-  document.visibilityState = "visible";
-  const window = new EventTarget();
-  const refreshed = [];
-  let cleanup;
-  new Function("useEffect", "document", "window", "sessionIdRef", "visiblePaneRef",
-    "agentRunningRef", "eventStreamGraceActiveRef", "sessionPropIdRef", "sessionRunningRef",
-    "maintainEventsConnected", "refreshEventStream", effectSource)(
-    (effect) => { cleanup = effect(); }, document, window,
-    { current: "session-a" }, { current: true }, {}, {}, {}, {},
-    () => assert.fail("visible recovery must replace the old connection"),
-    (sid) => refreshed.push(sid),
-  );
-  window.dispatchEvent(new Event("pageshow"));
-  document.dispatchEvent(new Event("visibilitychange"));
-  window.dispatchEvent(new Event("online"));
-  assert.deepEqual(refreshed, ["session-a", "session-a", "session-a"]);
-  document.visibilityState = "hidden";
-  window.dispatchEvent(new Event("pageshow"));
-  assert.equal(refreshed.length, 3);
-  cleanup();
-  document.visibilityState = "visible";
-  window.dispatchEvent(new Event("pageshow"));
-  document.dispatchEvent(new Event("visibilitychange"));
-  window.dispatchEvent(new Event("online"));
-  assert.equal(refreshed.length, 3);
-});
-
-test("recognizes the same transcript message across history and live state", () => {
-  const history = [{ role: "assistant", timestamp: 100, content: [] }];
-  assert.equal(hasTranscriptMessage(history, { role: "assistant", timestamp: 100, content: [] }), true);
-  assert.equal(hasTranscriptMessage(history, { role: "assistant", timestamp: 101, content: [] }), false);
-  assert.equal(hasTranscriptMessage(history, { role: "user", timestamp: 100, content: "same time" }), false);
-  assert.equal(hasTranscriptMessage(history, { role: "assistant", content: [] }), false);
-  assert.equal(hasSameTranscriptIdentity(history, { role: "assistant", timestamp: 100, content: [] }), true);
-  assert.equal(hasSameTranscriptIdentity(history, { role: "assistant", timestamp: 101, content: [] }), false);
-  assert.equal(hasSameTranscriptIdentity(history, { role: "user", timestamp: 100, content: "same time" }), false);
-  assert.equal(hasSameTranscriptIdentity(history, { role: "assistant", content: [] }), false);
-});
-
-test("one paint publishes the latest partial per tool without resurrecting ended calls", async () => {
-  const { stripTypeScriptTypes } = await import("node:module");
-  const cases = source.slice(source.indexOf('case "tool_execution_update"'), source.indexOf('case "queue_update"'));
-  let active = new Map();
-  const frames = [];
-  const scope = { pendingToolProgressRef: { current: new Map() }, toolProgressFrameRef: { current: null },
-    toolPresentation: () => ({ as: "bash" }), requestAnimationFrame: (paint) => frames.push(paint),
-    setActiveToolResults: (update) => { active = update(active); }, setAgentPhase() {}, setToolClocks() {}, onToolEnd() {},
+  const views = new Set();
+  t.after(() => { for (const view of views) view.unmount(); });
+  const globals = { window, document, EventSource: Source, requestAnimationFrame: (fn) => { frames.set(++frame, fn); return frame; }, cancelAnimationFrame: (id) => frames.delete(id) };
+  for (const [key, value] of Object.entries(globals)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    t.after(() => { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; });
+  }
+  for (const name of ["useState", "useRef", "useEffect", "useLayoutEffect", "useMemo", "useCallback", "useReducer"]) t.mock.method(React, name, hooks[name]);
+  t.mock.method(React, "useContext", () => ({ t: identity }));
+  t.mock.method(console, "error", () => {});
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1000 });
+  const uid = ++nextId, sid = `s${uid}`, draftKey = `draft${uid}`, cwd = `/project-${uid}`;
+  const server = {
+    snapshot: { sessionId: sid, totalActiveMs: 0, tree: [], leafId: null, context: context() },
+    status: status(), full: status(), models: () => models(), page: () => Response.json({ context: server.snapshot.context }),
+    history: () => Response.json(server.snapshot), live: () => Response.json(server.status),
+    agent: (full) => Response.json(full ? server.full : server.status),
+    create: () => Response.json({ sessionId: sid }), command: () => reply({}),
   };
-  const send = new Function(...Object.keys(scope), 'return ' + stripTypeScriptTypes(
-    '(event) => { switch (event.type) {' + cases + '} };', { mode: 'transform' },
-  ));
-  const dispatch = send(...Object.values(scope));
-  for (const [toolCallId, text] of [["a", "old"], ["b", "ended"], ["a", "latest"], ["c", "other"]]) {
-    dispatch({ type: "tool_execution_update", toolName: "bash", toolCallId, partialResult: { content: [text] } });
-  }
-  dispatch({ type: "tool_execution_end", toolName: "bash", toolCallId: "b" });
-  assert.equal(frames.length, 1);
-  assert.equal(active.size, 0);
-  frames[0]();
-  assert.deepEqual([...active].map(([id, result]) => [id, result.content]), [["a", ["latest"]], ["c", ["other"]]]);
-});
-
-test("scrolling to latest during a reply immediately reattaches live follow", () => {
-  assert.match(chatWindowSource, /isNearBottomRef\.current = true;\s*requestAnimationFrame\(scrollToLatest\);/);
-  const callbacks = source.slice(source.indexOf("  const scrollToBottom ="), source.indexOf("  const currentModel ="))
-    + source.slice(source.indexOf("  const handleScrollPositionChange ="), source.indexOf("  // Load session on mount"));
-  const follow = source.slice(source.indexOf("useLayoutEffect(() => {\n    if (messages.length > 0)"), source.indexOf("  // A draft shows the default model"));
-  const isNearBottomRef = { current: false };
-  const scrolls = [];
-  const container = {
-    scrollTop: 100, scrollHeight: 1500, clientHeight: 500,
-    scrollTo: ({ top, behavior }) => {
-      scrolls.push([top, behavior]);
-      if (behavior === "instant") container.scrollTop = top;
+  const fetch = t.mock.method(globalThis, "fetch", async (path, init) => {
+    const url = new URL(path, "https://test.invalid");
+    const cmd = init?.body && JSON.parse(init.body);
+    const kind = url.pathname.endsWith("/state") ? "live" : url.pathname.endsWith("/context") ? "page"
+      : url.pathname.startsWith("/api/sessions/") ? "history" : url.pathname === "/api/models" ? "models"
+      : url.pathname === "/api/agent/new" ? "create" : cmd ? "command" : "agent";
+    requests.push({ kind, url, cmd });
+    if (url.pathname === "/api/notes") return Response.json({ notes: [] });
+    if (url.pathname === "/api/image-generation") return Response.json({});
+    if (kind === "command") return server.command(cmd, url);
+    if (kind === "agent") return server.agent(!url.searchParams.has("systemPrompt"));
+    return server[kind](url);
+  });
+  const input = { current: { restoreSubmission: (...args) => restored.push(args), rekeyDraft() {} } };
+  const mount = (options = {}) => {
+    const props = { session: { id: sid, cwd }, newSessionCwd: null, newSessionDraftKey: null, chatInputRef: input,
+      isVisiblePane: true, modelsRefreshKey: 0, onAgentEnd: (end) => ends.push(end), onAttentionNeeded: (request) => attention.push(request), ...options };
+    const view = hooks.renderHook(useAgentSession, props);
+    views.add(view);
+    return Object.assign(view, { props, stop: () => { if (views.delete(view)) view.unmount(); }, update: (p) => view.rerender(Object.assign(props, p)) });
+  };
+  return { sid, draftKey, cwd, server, window, document, sources, frames, requests, restored, ends, attention, fetch, input, mount,
+    get source() { return sources.at(-1); },
+    cleanup: (view) => views.add(view),
+    flush: async (ms = 0) => { if (ms) t.mock.timers.tick(ms); await tick(); for (const view of views) view.flush(); },
+    paint: () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(); } for (const view of views) view.flush(); },
+    emit(event) { this.source.emit(event); for (const view of views) view.flush(); },
+    ready(fields) { this.emit(evt("connected", fields)); },
+    online: () => window.dispatchEvent(new Event("online")),
+    count: (kind) => requests.filter((r) => r.kind === kind).length,
+    commands: () => requests.filter((r) => r.kind === "command").map((r) => r.cmd),
+    transcript(messages, entryIds = messages.map((_, i) => String(i + 1)), patch) {
+      server.snapshot = { ...server.snapshot, leafId: entryIds.at(-1) ?? null, context: context(messages, entryIds, patch) };
     },
   };
-  let streamUpdate;
-  const { scrollToLatest, handleScrollPositionChange } = new Script(ts.transpileModule(
-    callbacks + follow + "\n({ scrollToLatest, handleScrollPositionChange });",
-    { compilerOptions: { target: ts.ScriptTarget.ES2020 } },
-  ).outputText).runInNewContext({
-    useCallback: (callback) => callback, useLayoutEffect: (callback) => { streamUpdate = callback; },
-    scrollContainerRef: { current: container }, previousScrollTopRef: { current: container.scrollTop },
-    isNearBottomRef, agentRunningRef: { current: true }, messages: [{}], agentRunning: true, streamState: {},
-    pendingScrollToBottomRef: { current: false }, initialScrollDoneRef: { current: true },
-    getLiveFollowAttached, CHAT_SCROLL_REATTACH_TOLERANCE, CHAT_SCROLL_TAIL_TOLERANCE,
-  });
-  scrollToLatest();
-  assert.equal(isNearBottomRef.current, true);
-  container.scrollHeight = 2100;
-  container.scrollTop = 300; // A smooth-scroll tick still far from the new tail.
-  handleScrollPositionChange();
-  assert.equal(isNearBottomRef.current, true);
-  streamUpdate();
-  assert.deepEqual(scrolls, [[1000, "smooth"], [1600, "instant"]]);
-  container.scrollTop -= 250;
-  handleScrollPositionChange();
-  assert.equal(isNearBottomRef.current, false, "scrolling upward still detaches");
-});
 }
 
-// === ended-session-actions.test.mjs ===
-{
-const { AgentCommandError } = await jiti.import("@/lib/agent-client.ts");
-const file = ts.createSourceFile("hook.ts", await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-function callback(name, scope, sourceFile = file) {
-  const find = (node) => ts.isVariableDeclaration(node) && node.name.getText(sourceFile) === name ? node.initializer.arguments[0] : ts.forEachChild(node, find);
-  const js = ts.transpileModule(`return (${find(sourceFile).getText(sourceFile)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function("scope", `with(scope) { ${js} }`)(scope);
+async function opened(t, options, arrange = () => {}) {
+  const f = browser(t);
+  arrange(f);
+  const view = f.mount(options);
+  if (f.source) f.ready();
+  await f.flush();
+  return Object.assign(f, { view, get: () => view.result });
 }
-const ref = (current) => ({ current });
-function pane() {
-  const posts = [], selections = [];
-  const scope = {
-    endedSessionRef: ref(null), sessionIdRef: ref("saved"), AgentCommandError, t: (key) => key,
-    postAgentCommand: async (sid, command) => { posts.push([sid, command]); return {}; },
-    isCompacting: false, setIsCompacting() {}, setCompactError() {}, setCompactResult() {},
-    readCompactResult() {}, promoteNewSession() {}, loadSession() {},
-    isNew: false, setThinkingLevel: (value) => selections.push(value),
-    setPreferredToolPreset: (value) => selections.push(value), getToolNamesForPreset: () => ["read"],
-    setToolPresetState: (value) => selections.push(value),
-    bashRunningRef: ref(false), agentRunningRef: ref(false), sessionRunningRef: ref(false),
-    navigationPendingRef: ref(false), historyBranchRef: ref(0),
-    console: { error() {} },
-  };
-  scope.sendAgentCommand = callback("sendAgentCommand", scope);
-  return { scope, posts, selections, run: (name, ...args) => callback(name, scope)(...args) };
+
+function draft(f, options) {
+  return f.mount({ session: null, newSessionCwd: f.cwd, newSessionDraftKey: f.draftKey, ...options });
 }
-test("a stale ended-pane action cannot send any agent RPC, while another/reopened view can", async () => {
-  const ended = pane(), other = pane();
-  ended.scope.endedSessionRef.current = "saved";
-  for (const type of ["set_model", "set_thinking_level", "set_tools", "compact", "navigate_tree", "prompt", "reload", "fork", "fork_branch", "get_state"]) {
-    await assert.rejects(ended.scope.sendAgentCommand("saved", { type }), { status: 409 });
+
+function assertRestored(f, text = "keep me", images, key = f.sid) {
+  assert.deepEqual(f.restored, [[text, images, key]]);
+}
+
+test("queue identity, usage identity, busy state and read fencing", () => {
+  const q = queue(["a", ""], ["b"]), u = usage(42), read = { sid: "s", runId: 2, mountId: 3 };
+  assert.deepEqual(normalizeQueuedMessages({ steering: [{ text: "a" }, {}], followUp: ["b"] }), q);
+  assert.deepEqual(normalizeQueuedMessages(null), queue());
+  assert.equal(keepQueuedMessages(q, structuredClone(q)), q);
+  assert.notEqual(keepQueuedMessages(q, queue(["", "a"], ["b"])), q);
+  assert.equal(keepContextUsage(u, usage(42)), u);
+  assert.deepEqual(keepContextUsage(u, usage(5)), usage(5));
+  assert.equal(isAgentStateBusy(status()), false);
+  assert.equal(isAgentStateBusy(status({ isStreaming: true }, false)), false);
+  for (const field of ["isStreaming", "isPromptRunning", "isCompacting"]) assert.equal(isAgentStateBusy(status({ [field]: true })), true);
+  for (const [sid, run, mount, expected] of [["s", 2, 3, true], ["s", 1, 3, false], ["other", 2, 3, false], ["s", 2, 4, false]]) {
+    assert.equal(isCurrentAgentRead(read, sid, run, mount), expected);
   }
-  assert.deepEqual(ended.posts, []);
-  await other.scope.sendAgentCommand("saved", { type: "set_model" });
-  assert.equal(other.posts.length, 1);
-  const reopened = pane();
-  await reopened.scope.sendAgentCommand("saved", { type: "prompt" });
-  assert.equal(reopened.posts.length, 1, "there is no session-id-wide ban");
-});
-test("pane-header RPCs cannot bypass the ended-view gate, which resets when the view is reopened", async () => {
-  const shell = ts.createSourceFile("shell.tsx", await readFile(new URL("../components/AppShell.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const posts = [];
-  const cache = new Map([["saved", { onLeafChange: undefined }]]);
-  const send = callback("sendAgentCommand", { branchDataCacheRef: ref(cache), translate: (key) => key, postAgentCommand: async (...args) => posts.push(args) }, shell);
-  for (const type of ["fork_branch", "set_cache_keepalive"]) await assert.rejects(send("saved", { type }), /chat.sessionEnded/);
-  assert.deepEqual(posts, []);
-  cache.set("saved", { onLeafChange() {} });
-  await send("saved", { type: "fork_branch" });
-  assert.equal(posts.length, 1);
 });
 
-test("actual compact/model/thinking/tools/navigation handlers are inert after shutdown", async () => {
-  const p = pane(); p.scope.endedSessionRef.current = "saved";
-  await p.run("handleCompact");
-  await p.run("handleModelChange", "provider", "model");
-  await p.run("handleThinkingLevelChange", "high");
-  await p.run("handleToolPresetChange", "full");
-  assert.equal(await p.run("handleLeafChange", "old-branch"), false);
-  assert.deepEqual(p.posts, []);
-  assert.deepEqual(p.selections, [], "read-only controls cannot change optimistic or persisted preferences");
-});
-}
-
-// === extension-notices.test.mjs ===
-{
-test("notice replay deduplication is pane-local and bounded, not shared between split panes", () => {
-  const left = new Set();
-  const right = new Set();
-  assert.equal(recordShownNoticeId(left, "startup"), true);
-  assert.equal(recordShownNoticeId(left, "startup"), false);
-  assert.equal(recordShownNoticeId(right, "startup"), true);
-  assert.equal(recordShownNoticeId(right, "startup"), false);
+test("transcript identity and pane-local bounded notice deduplication", () => {
+  for (const matches of [hasSameTranscriptIdentity, hasTranscriptMessage]) {
+    for (const [message, expected] of [[assistant(100), true], [assistant(101), false], [user("same time", 100), false], [{ role: "assistant", content: [] }, false]]) {
+      assert.equal(matches([assistant(100)], message), expected);
+    }
+  }
+  const left = new Set(), right = new Set();
+  for (const pane of [left, right]) { assert.equal(recordShownNoticeId(pane, "startup"), true); assert.equal(recordShownNoticeId(pane, "startup"), false); }
   for (let i = 0; i < 200; i++) assert.equal(recordShownNoticeId(left, String(i)), true);
   assert.equal(left.size, 200);
-  assert.equal(recordShownNoticeId(left, "startup"), true, "evicted after exceeding bound");
-  assert.equal(recordShownNoticeId(right, "startup"), false, "independent pane keeps its own set");
+  assert.equal(recordShownNoticeId(left, "startup"), true);
+  assert.equal(recordShownNoticeId(right, "startup"), false);
+  let state = { visible: [], pending: [] };
+  for (const id of ["a", "b", "c", "d", "e", "f", "g"]) state = noticeReducer(state, { type: "add", notice: { id, message: id, type: "info" } });
+  assert.deepEqual(state.pending.map(({ id }) => id), ["f", "g"]);
+  assert.equal(state.visible[0].exiting, true);
+  state = noticeReducer(state, { type: "remove", id: "a" });
+  assert.equal(state.visible[0].exiting, true);
+  assert.deepEqual(state.visible.map(({ id }) => id), ["b", "c", "d", "e", "f"]);
 });
-}
 
-// === extension-shutdown.test.mjs ===
-{
-const source = await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8");
-const file = ts.createSourceFile("hook.ts", source, ts.ScriptTarget.Latest, true);
-function find(node) {
-  if (ts.isVariableDeclaration(node) && node.name.getText(file) === "handleAgentEvent") return node.initializer.arguments[0];
-  return ts.forEachChild(node, find);
-}
-const js = ts.transpileModule(`return (${find(file).getText(file)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-const ref = (current) => ({ current });
-function pane(sid) {
-  const calls = [];
-  const scope = {
-    sessionIdRef: ref(sid), endedSessionRef: ref(null), localAppendSeqRef: ref(0), promptRunIdRef: ref(0),
-    historyBranchRef: ref(0), navigationPendingRef: ref(false), idleMessageReadRef: ref({ dirty: false }),
-    loadSession: () => calls.push("final-history-read"),
-    rpcPromptPendingRef: ref(true), sdkAgentActiveRef: ref(true), bashRunningRef: ref(false),
-    eventConnectionRef: ref({ close: () => calls.push("close") }),
-    setLoading() {}, setError() {},
-    setSessionEnded: (value) => calls.push(["ended", value]), cancelEventStreamGrace: () => calls.push("cancelGrace"),
-    settleUiStage: () => calls.push("settle"), setBashRunning() {}, setPendingBash() {}, setIsCompacting() {},
-    setQueuedMessages() {}, setExtensionDialogs() {}, setExtensionCustomUis() {},
-    flushStreamDeltas() {}, unconfirmedPromptsRef: ref(new Map()),
-  };
-  return { scope, calls, event: new Function("scope", `with(scope) { ${js} }`)(scope) };
-}
-test("explicit exit marks only its pane read-only, cancels reconnect/grace, and ignores late events", () => {
-  const left = pane("left"), right = pane("right");
-  const ended = { type: "session_ended", sessionId: "left" };
-  right.event(ended); assert.deepEqual(right.calls, []);
-  left.event(ended);
-  assert.equal(left.scope.endedSessionRef.current, "left");
-  assert.ok(left.calls.some((call) => Array.isArray(call) && call[0] === "ended" && call[1]));
-  assert.ok(left.calls.includes("close"));
-  assert.ok(left.calls.includes("final-history-read"));
-  const count = left.calls.length;
-  left.event(ended); left.event({ type: "connected", isStreaming: true }); left.event({ type: "agent_start" });
-  assert.equal(left.calls.length, count);
-  assert.equal(right.scope.endedSessionRef.current, null);
-});
-}
-
-// === fork-draft.test.mjs ===
-{
-async function callback(path, name, scope) {
-  const file = ts.createSourceFile(path, await readFile(new URL(path, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  function find(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(file) === name) return node.initializer.arguments[0];
-    return ts.forEachChild(node, find);
+test("all handshakes reload persisted steps and clear stale partials", async (t) => {
+  const f = await opened(t), reads = f.count("history"), tools = [{ id: "c1", name: "bash" }];
+  const partial = { ...assistant(), content: [{ type: "text", text: "stale" }] };
+  f.emit(evt("agent_start"));
+  for (const isStreaming of [true, true, false]) {
+    f.emit(evt("message_start", { message: partial }));
+    assert.ok(f.get().streamState.streamingMessage);
+    f.ready({ isStreaming, runningTools: tools });
+    assert.equal(f.get().streamState.streamingMessage, null);
+    if (isStreaming) assert.deepEqual(f.get().agentPhase, { kind: "running_tools", tools });
   }
-  return new Function("scope", `with(scope) { return ${ts.transpileModule(`(${find(file).getText(file)})`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText} }`)(scope);
-}
-const message = { role: "user", content: "try again" }, image = { data: "aW1n", mimeType: "image/png" };
-for (const scenario of ["success", "running", "image failure", "cancelled", "failed"]) test(`message fork draft: ${scenario}`, async () => {
-  const events = [], media = Promise.withResolvers();
-  const fork = await callback("./useAgentSession.ts", "handleFork", {
-    bashRunningRef: { current: false }, sessionIdRef: { current: "source" }, setForkingEntryId() {}, addNotice() {}, t: (v) => v,
-    sendAgentCommand: async (sid, cmd) => {
-      assert.equal(sid, "source");
-      assert.deepEqual(cmd, { ...(scenario === "running" ? { type: "fork_branch", before: true } : { type: "fork" }), entryId: "entry", name: "Fork of source" });
-      if (scenario === "failed") throw new Error("failed");
-      return scenario === "cancelled" ? { cancelled: true } : { newSessionId: "copy" };
-    },
-    setDraft: (id, draft) => events.push(["draft", id, draft]), onSessionForked: (id) => events.push(["switch", id]),
-  });
-  let imageReads = 0;
-  const click = await callback("../components/ChatWindow.tsx", "handleChatFork", {
-    keepTabOpen() {}, sessionRef: { current: {} }, t: (v) => v, getForkSessionName: () => "Fork of source", handleFork: fork,
-    agentRunning: scenario === "running", sessionRunning: false, isCompacting: false,
-    getUserMessageText: (m) => { assert.equal(m, message); return "try again"; },
-    getUserMessageDraftImages: (m) => { assert.equal(m, message); imageReads++; return media.promise; },
-  });
-  const pending = click("entry", message);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(events, [], "must not switch before deferred images settle");
-  if (scenario === "image failure") media.reject(new Error("missing image")); else media.resolve([image]);
-  await pending;
-  if (["cancelled", "failed"].includes(scenario)) { assert.deepEqual(events, []); assert.equal(imageReads, 0); }
-  else assert.deepEqual(events, [["draft", "copy", { value: "try again", images: scenario === "image failure" ? [] : [image] }], ["switch", "copy"]]);
-});
-}
-
-// === history-edit.test.mjs ===
-{
-const { missingCwdFromBody } = await jiti.import("@/lib/missing-cwd.ts");
-const { PromptRunGate, dispatchPromptRun } = await jiti.import("@/lib/prompt-run-control.ts");
-const files = {};
-for (const [key, path] of Object.entries({ hook: "./useAgentSession.ts", input: "../components/ChatInput.tsx", view: "../components/MessageView.tsx", window: "../components/ChatWindow.tsx" })) {
-  const text = await readFile(new URL(path, import.meta.url), "utf8");
-  files[key] = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-}
-function find(root, predicate) {
-  if (predicate(root)) return root;
-  return ts.forEachChild(root, (child) => find(child, predicate));
-}
-function evaluate(text, bindings) {
-  const js = ts.transpileModule(`return (${text});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function(...Object.keys(bindings), js)(...Object.values(bindings));
-}
-function callback(file, name, bindings) {
-  const declaration = find(files[file], (node) => ts.isVariableDeclaration(node) && node.name.getText(files[file]) === name);
-  assert.ok(declaration, name);
-  return evaluate(declaration.initializer.arguments[0].getText(files[file]), bindings);
-}
-const ref = (current) => ({ current });
-const noop = () => {};
-
-function editHarness(key = "session") {
-  const targets = new Map();
-  let editId = null;
-  let restored = true;
-  const bindings = {
-    composerDraftKey: key, composerDraftKeyRef: ref(key), session: { id: key },
-    getDraftEditTarget: (key) => targets.get(key),
-    setDraftEditTarget: (key, id) => id ? targets.set(key, id) : targets.delete(key),
-    setEditEntryId: (id) => { editId = id; },
-    sessionHookMountedRef: ref(true), addNotice: noop,
-    opts: { chatInputRef: ref({ replaceMessage: async (_message, accept) => restored && accept() }) },
-  };
-  bindings.setEdit = callback("hook", "setEdit", bindings);
-  return {
-    bindings, targets, editId: () => editId, setRestoreResult: (value) => { restored = value; },
-    edit: callback("hook", "handleEditContent", bindings), cancel: callback("hook", "cancelEdit", bindings),
-  };
-}
-
-test("edit selection waits for successful restoration; cancel clears only the draft-keyed target", async () => {
-  const state = editHarness();
-  const message = { role: "user", content: "original" };
-  await state.edit(message, "previous-assistant");
-  assert.equal(state.targets.get("session"), "previous-assistant");
-  state.setRestoreResult(false);
-  await state.edit(message, "other-target");
-  assert.equal(state.editId(), "previous-assistant", "a refused prefill cannot replace the target");
-  state.targets.set("other-draft", "other-target");
-  state.cancel();
-  assert.equal(state.editId(), null);
-  assert.deepEqual([...state.targets], [["other-draft", "other-target"]]);
-
-  const late = Promise.withResolvers();
-  state.bindings.opts.chatInputRef.current.replaceMessage = async (_message, accept) => await late.promise && accept();
-  const editing = state.edit(message, "late-target");
-  state.bindings.composerDraftKeyRef.current = "different-draft";
-  late.resolve(true);
-  await editing;
-  assert.equal(state.targets.has("session"), false);
+  f.get().sessionIdRef.current = null;
+  f.ready();
+  assert.equal(f.count("history"), reads + 3);
+  for (const empty of [[], undefined]) assert.deepEqual(handshakePhase(empty), { kind: "waiting_model" });
 });
 
-test("pending edit follows its saved draft on remount, but a cleared draft drops the target", () => {
-  const effect = find(files.hook, (node) => ts.isCallExpression(node) && node.expression.getText(files.hook) === "useLayoutEffect"
-    && node.arguments[0].getText(files.hook).includes("setDraftEditTarget(composerDraftKey, null)"));
-  const state = editHarness();
-  state.targets.set("session", "target-a");
-  state.targets.set("other", "target-b");
-  let hasDraft = true;
-  const bindings = { ...state.bindings, getDraft: () => hasDraft ? { value: "draft", images: [] } : null };
-  const mount = () => evaluate(effect.arguments[0].getText(files.hook), bindings)();
-  mount();
-  assert.equal(state.editId(), "target-a");
-  bindings.composerDraftKey = "other";
-  mount();
-  assert.equal(state.editId(), "target-b");
-  hasDraft = false;
-  mount();
-  assert.equal(state.editId(), null);
-  assert.deepEqual([...state.targets], [["session", "target-a"]]);
-});
-
-function sendHarness() {
-  const state = editHarness();
-  const calls = [];
-  const restored = [];
-  let messages = [];
-  const bindings = {
-    ...state.bindings, console: { error: noop },
-    agentRunningRef: ref(false), endedSessionRef: ref(null), bashRunningRef: ref(false),
-    handleNavigateRef: ref(async (id) => { calls.push(["navigate", id]); return true; }),
-    restoreSubmission: (...args) => restored.push(args),
-    executeBashRef: ref(async (command) => calls.push(["bash", command])),
-    promptRunIdRef: ref(0), cancelEventStreamGrace: noop, rpcPromptPendingRef: ref(false),
-    setMessages: (update) => { messages = update(messages); calls.push(["messages", messages.length]); },
-    localAppendSeqRef: ref(0), optimisticUserMessageKeyRef: ref(null), optimisticUserMessageRef: ref(null), userMessageKey: () => "key",
-    setAgentRunning: noop, setAgentPhase: noop, dispatch: noop, pendingScrollToBottomRef: ref(false),
-    unconfirmedPromptsRef: ref(new Map()), queuedMessages: { steering: [], followUp: [] },
-    pendingPromptRef: ref(null), loadedHistoryRef: ref({ messages: [], entryIds: [] }), historyBranchRef: ref(0), promptRunGateRef: ref(new PromptRunGate()), dispatchPromptRun,
-    isNew: false, sessionIdRef: ref("session"), isPromptRejectedError: () => true,
-    missingCwdFromBody, setPromptMissingCwd: noop,
-    ensureEventsConnected: async () => calls.push(["connect"]),
-    sendAgentCommand: async (_sid, command) => { calls.push([command.type, command.message]); return {}; },
-    waitForPromptSettlement: noop, reconcileAgentState: noop, closeEvents: noop,
-  };
-  state.targets.set("session", "previous-assistant");
-  return { ...state, bindings, calls, restored, messages: () => messages, send: () => callback("hook", "handleSend", bindings) };
-}
-
-test("busy or failed navigation restores the submission and retains the target before any dispatch", async () => {
-  for (const outcome of ["busy", "cancelled", "missing-handler"]) {
-    const state = sendHarness();
-    if (outcome === "busy") state.bindings.agentRunningRef.current = true;
-    if (outcome === "cancelled") state.bindings.handleNavigateRef.current = async () => false;
-    if (outcome === "missing-handler") state.bindings.handleNavigateRef.current = undefined;
-    const images = [{ data: "image", mimeType: "image/png" }];
-    await state.send()("edited", images);
-    assert.deepEqual(state.calls, []);
-    assert.deepEqual(state.restored, [["edited", images, "session"]]);
-    assert.equal(state.targets.get("session"), "previous-assistant");
+test("page restoration replaces half-open visible streams; hidden online only reconciles; unmount removes listeners", async (t) => {
+  const f = await opened(t);
+  for (const [target, event] of [[f.window, "pageshow"], [f.document, "visibilitychange"], [f.window, "online"]]) {
+    const old = f.source;
+    target.dispatchEvent(new Event(event));
+    assert.equal(old.readyState, 2);
+    assert.notEqual(f.source, old);
+    f.ready();
   }
+  f.emit(evt("agent_start"));
+  const count = f.sources.length;
+  f.document.visibilityState = "hidden";
+  f.window.dispatchEvent(new Event("pageshow")); f.online();
+  assert.equal(f.sources.length, count);
+  assert.equal(f.count("agent"), 1);
+  f.view.stop(); f.document.visibilityState = "visible";
+  for (const [target, event] of [[f.window, "pageshow"], [f.document, "visibilitychange"], [f.window, "online"]]) target.dispatchEvent(new Event(event));
+  assert.equal(f.sources.length, count);
+  assert.equal(f.count("agent"), 1);
 });
 
-test("navigation precedes optimistic append, slash prompt and bash; refused prompt keeps the draft, not atomicity", async () => {
-  for (const message of ["edited", "/compact", "!pwd"]) {
-    const state = sendHarness();
-    await state.send()(message);
-    assert.deepEqual(state.calls[0], ["navigate", "previous-assistant"]);
-    assert.equal(state.targets.has("session"), false);
-    assert.deepEqual(state.calls.at(-1), message === "!pwd" ? ["bash", "pwd"] : ["prompt", message]);
-    assert.deepEqual(state.restored, []);
+test("first agent_end only ends the turn; retry and both compaction spellings preserve the prompt", async (t) => {
+  const f = await opened(t);
+  await f.get().handleSend("hello");
+  f.view.update({ isVisiblePane: false });
+  f.emit(evt("agent_start")); f.emit(evt("agent_end"));
+  assert.equal(f.get().agentRunning, true);
+  assert.equal(f.source.readyState, 1);
+  assert.deepEqual(f.ends, []);
+  f.emit(evt("auto_retry_start", { attempt: 1, maxAttempts: 3, errorMessage: "overloaded" }));
+  assert.equal(f.get().retryInfo.attempt, 1);
+  f.emit(evt("agent_start")); f.emit(evt("auto_retry_end"));
+  assert.equal(f.get().retryInfo, null);
+  for (const prefix of ["", "auto_"]) {
+    f.emit(evt(`${prefix}compaction_start`)); assert.equal(f.get().isCompacting, true);
+    f.emit(evt(`${prefix}compaction_end`, { result: { tokensBefore: 20, estimatedTokensAfter: 5 } }));
+    assert.equal(f.get().compactResult.tokensBefore, 20);
+    assert.equal(f.get().isCompacting, false);
   }
-  const refused = sendHarness();
-  refused.bindings.sendAgentCommand = async () => { throw new Error("prompt refused"); };
-  await refused.send()("keep this");
-  assert.deepEqual(refused.calls[0], ["navigate", "previous-assistant"]);
-  assert.deepEqual(refused.messages(), []);
-  assert.deepEqual(refused.restored, [["keep this", undefined, "session"]]);
-  assert.equal(refused.targets.has("session"), false, "successful navigation is not rolled back");
-});
-
-test("missing-cwd refusals preserve drafts and use the folder banner for send, steer and follow-up", async () => {
-  for (const behavior of [null, "steer", "followUp"]) {
-    const state = sendHarness();
-    state.targets.clear();
-    const folders = [];
-    const notices = [];
-    state.bindings.setPromptMissingCwd = (cwd) => folders.push(cwd);
-    state.bindings.addNotice = (notice) => notices.push(notice);
-    state.bindings.sendAgentCommand = async () => { throw Object.assign(new Error("Gone"), { reason: "cwd-missing", cwd: "/removed" }); };
-    if (behavior) await callback("hook", "sendStreamingPrompt", state.bindings)("keep this", behavior);
-    else await state.send()("keep this");
-    assert.deepEqual(folders, ["/removed"]);
-    assert.deepEqual(notices, []);
-    assert.equal(state.restored.length, 1);
-  }
-});
-
-test("all steer/follow-up entrances restore pending edits rather than queue them", async () => {
-  const state = sendHarness();
-  const streaming = callback("hook", "sendStreamingPrompt", state.bindings);
-  const bindings = { sendStreamingPrompt: streaming };
-  const images = [{ data: "image", mimeType: "image/png" }];
-  await callback("hook", "handleSteer", bindings)("edit", images);
-  await callback("hook", "handleFollowUp", bindings)("edit", images);
-  await bindings.sendStreamingPrompt("edit", "steer", images);
-  await bindings.sendStreamingPrompt("edit", "followUp", images);
-  assert.deepEqual(state.calls, []);
-  assert.equal(state.restored.length, 4);
-  for (const restored of state.restored) assert.deepEqual(restored, ["edit", images, "session"]);
-  assert.equal(state.targets.get("session"), "previous-assistant");
-});
-
-test("replaceMessage returns false for occupied or stale composers and true only after text/media restore", async () => {
-  const method = find(files.input, (node) => ts.isMethodDeclaration(node) && node.name.getText(files.input) === "replaceMessage");
-  for (const refusal of ["text", "skill", "image", "pending-image", "typed-late", "key-changed", "unmounted", null]) {
-    const media = Promise.withResolvers();
-    const writes = [];
-    const bindings = {
-      textareaRef: ref(null), valueRef: ref(refusal === "text" ? "my draft" : ""),
-      attachedImagesRef: ref(refusal === "image" ? [{}] : []), pendingImageCountRef: ref(refusal === "pending-image" ? 1 : 0),
-      draftKeyRef: ref("session"), imageProcessEpochRef: ref(0),
-      attachedSkillsRef: ref(refusal === "skill" ? ["ponytail"] : []), setAttachedSkills: noop,
-      quotesRef: ref([]), setQuotes: noop,
-      splitComposerDraft: (text) => ({ skills: [], quotes: [], message: text }),
-      joinComposerDraft: (_skills, _quotes, text) => text,
-      canRestoreUserMessage: (value, images, pending) => !value.trim() && !images && !pending,
-      getUserMessageText: (message) => message.content,
-      getUserMessageDraftImages: () => media.promise, draftImagesToAttachedImages: (images) => images,
-      setValue: (value) => writes.push(value), setAtQuery: noop, setHistoryMenuOpen: noop,
-      setAttachedImages: (update) => writes.push(update([])), revokeImagePreview: noop,
-      setDraft: (key, draft) => writes.push([key, draft]), requestAnimationFrame: noop,
-    };
-    const replace = evaluate(`({ ${method.getText(files.input)} }).replaceMessage`, bindings);
-    const result = replace({ content: "history" }, () => { writes.push("target"); return true; });
-    if (refusal === "typed-late") bindings.valueRef.current = "new text";
-    if (refusal === "key-changed") bindings.draftKeyRef.current = "other";
-    if (refusal === "unmounted") bindings.imageProcessEpochRef.current++;
-    const images = [{ data: "image", mimeType: "image/png" }];
-    media.resolve(images);
-    assert.equal(await result, refusal === null, refusal);
-    if (refusal) assert.deepEqual(writes, []);
-    else {
-      assert.equal(writes[0], "target", "arm the edit before the draft is written");
-      assert.equal(bindings.valueRef.current, "history");
-      assert.equal(bindings.attachedImagesRef.current, images);
-      assert.deepEqual(writes.at(-1), ["session", { value: "history", images }]);
-    }
-  }
-});
-
-test("history edit UI has no click navigation or draft-clearing cancel, and bypasses composer shortcuts", async () => {
-  const view = files.view.getFullText();
-  const window = files.window.getFullText();
-  assert.doesNotMatch(view, /onNavigate/);
-  assert.match(view, /onClick=\{\(\) => onEditContent!\(editTarget, prevAssistantEntryId!\)\}/);
-  assert.match(view, /onClick=\{onCancelEdit\}/);
-  const { MessageView } = await jitiJsx.import("@/components/MessageView.tsx");
-  const props = { message: { role: "user", content: "draft" }, isEditing: false };
-  assert.equal(MessageView.compare(props, { ...props, isEditing: true }), false);
-  assert.match(window, /isEditing=\{!!prevAssistantEntryId && editEntryId === prevAssistantEntryId\}/);
-  assert.match(window, /isEditing=\{editEntryId !== null\}/);
-  assert.equal(await callback("input", "runBuiltinCommand", { isEditing: true })("/compact"), false);
-  for (const mode of ["steer", "followup"]) callback("input", "sendQueued", { isEditing: true })(mode);
-});
-}
-
-// === idle-extension-message.test.mjs ===
-{
-const { mergeLoadedHistory } = await jiti.import("@/lib/chat-history-merge.ts");
-const { isHiddenCustomMessage } = await jiti.import("@/lib/message-display.ts");
-const file = ts.createSourceFile("hook.ts", await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-function find(root, predicate) { if (predicate(root)) return root; return ts.forEachChild(root, (child) => find(child, predicate)); }
-const js = (code) => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-function callback(name, scope) {
-  const node = find(file, (n) => ts.isVariableDeclaration(n) && n.name.getText(file) === name);
-  return new Function("scope", `with(scope) { ${js(`return (${node.initializer.arguments[0].getText(file)});`)} }`)(scope);
-}
-const clause = find(file, (n) => ts.isCaseClause(n) && n.expression.getText(file) === '"message_end"');
-const eventHandler = new Function("scope", `with(scope) { ${js(`return (event) => { switch(event.type) { ${clause.getText(file)} } };`)} }`);
-const tick = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
-const ref = (current) => ({ current });
-const custom = (text, display = true) => ({ role: "custom", customType: "watcher", content: text, display, timestamp: text.length });
-function fixture() {
-  const server = { messages: [custom("one"), custom("two"), custom("three")], entryIds: ["1", "2", "3"], hold: false, held: [], reads: 0, deleted: false, requests: [] };
-  const previous = { messages: server.messages.slice(), entryIds: server.entryIds.slice(), oldestEntryId: "1", hasMore: true };
-  const writes = { history: previous };
-  const scope = {
-    sessionHookMountedRef: ref(true), endedSessionRef: ref(null), navigationPendingRef: ref(false), historyBranchRef: ref(0), sessionIdRef: ref("s"),
-    promptRunIdRef: ref(0), contextUsageRequestIdRef: ref(0), localAppendSeqRef: ref(0), loadedHistoryRef: ref(previous),
-    agentRunningRef: ref(false), bashRunningRef: ref(false), modelSwitchPendingRef: ref(false), modelSelectionVersionRef: ref(0), modelSelectionAppliedIdRef: ref(0), sessionToolsPinnedRef: ref(false),
-    idleMessageReadRef: ref({ sid: "", dirty: false, reading: false }), mergeLoadedHistory, isHiddenCustomMessage,
-    rpcPromptPendingRef: ref(false), sdkAgentActiveRef: ref(false),
-    eventConnectionRef: ref({ close() {} }),
-    setSessionEnded(value) { writes.ended = value; }, cancelEventStreamGrace() {}, settleUiStage() {},
-    setBashRunning() {}, setPendingBash() {}, setIsCompacting() {}, setQueuedMessages() {}, setExtensionDialogs() {}, setExtensionCustomUis() {},
-    setLoading() {}, setError() {}, setMessageKeyAliases() {}, deliveredUserRef: ref(null), setLiveUserEntryIds() {},
-    setData(value) { writes.data = typeof value === "function" ? value(writes.data) : value; },
-    setActiveLeafId(value) { writes.leaf = value; }, setMessages(value) { writes.messages = value; }, setEntryIds(value) { writes.ids = value; },
-    setHistoryCursor() {}, setHasEarlierMessages() {}, setToolPresetState() {}, setCurrentModelOverride() {}, applyContextUsage() {},
-    CONFIGURED_TOOL_PRESET: "configured", carryMessageKeys: () => new Map(),
-    async fetch(url, init) {
-      server.reads++;
-      server.requests.push([url, init?.method ?? "GET"]);
-      if (server.deleted) return { status: 404, ok: false };
-      const anchor = new URL(url, "http://test").searchParams.get("anchor");
-      const at = anchor ? server.entryIds.indexOf(anchor) : -1;
-      const start = at >= 0 ? at : Math.max(0, server.entryIds.length - 2);
-      const context = { messages: server.messages.slice(start), entryIds: server.entryIds.slice(start), oldestEntryId: server.entryIds[start], hasMore: true };
-      const response = { ok: true, json: async () => ({ context, sessionId: "s", leafId: server.entryIds.at(-1), tree: [] }) };
-      if (server.hold) { const gate = Promise.withResolvers(); server.held.push(gate); await gate.promise; }
-      return response;
-    },
-  };
-  scope.loadSession = callback("loadSession", scope);
-  scope.refreshIdleMessages = callback("refreshIdleMessages", scope);
-  const event = eventHandler(scope);
-  const post = (id, message) => { server.entryIds.push(id); server.messages.push(message); event({ type: "message_end", message }); };
-  const end = () => callback("handleAgentEvent", scope)({ type: "session_ended", sessionId: "s" });
-  return { scope, server, writes, post, end };
-}
-for (const pending of [false, true]) {
-  test(`shutdown recovers the final custom message (${pending ? "idle HTTP already pending" : "same event batch"}) without runtime RPC`, async () => {
-    const f = fixture();
-    f.server.hold = pending;
-    f.post("4", custom("visible immediately before shutdown"));
-    if (pending) await tick();
-    // session_shutdown can append another message without any SSE reaching the page.
-    f.server.messages.push(custom("written by session_shutdown")); f.server.entryIds.push("5");
-    f.server.hold = false;
-    f.end();
-    if (pending) f.server.held.shift().resolve();
-    await tick();
-    assert.equal(f.writes.ended, true);
-    assert.deepEqual(f.writes.ids, ["1", "2", "3", "4", "5"]);
-    assert.equal(f.writes.leaf, "5");
-    assert.deepEqual(f.writes.messages.slice(-2).map((message) => message.content), ["visible immediately before shutdown", "written by session_shutdown"]);
-    assert.ok(f.server.requests.every(([url, method]) => url.startsWith("/api/sessions/s?") && method === "GET"));
-    assert.equal(f.server.reads, pending ? 2 : 1, "queued idle refresh is superseded by one final read");
-  });
-}
-test("a file deleted by shutdown preserves the existing transcript even on a subsequent read", async () => {
-  const f = fixture();
-  await f.scope.loadSession("s");
-  const before = f.writes.messages;
-  f.server.deleted = true;
-  f.end(); await tick();
-  assert.equal(f.writes.messages, before);
-  await f.scope.loadSession("s", true, true);
-  assert.equal(f.writes.messages, before);
-  assert.equal(f.writes.ended, true);
-});
-for (const boundary of ["session", "unmount"]) {
-  test(`the final read stays isolated after ${boundary}`, async () => {
-    const f = fixture(); f.server.hold = true;
-    f.end();
-    if (boundary === "session") f.scope.sessionIdRef.current = "another";
-    else f.scope.sessionHookMountedRef.current = false;
-    f.server.held.shift().resolve(); await tick();
-    assert.equal(f.writes.messages, undefined);
-  });
-}
-
-test("visible idle custom messages merge real ids/leaf without dropping loaded pages or duplicating events", async () => {
-  const f = fixture();
-  f.post("4", custom("four")); await tick();
-  assert.deepEqual(f.writes.ids, ["1", "2", "3", "4"]);
-  assert.equal(f.writes.leaf, "4");
-  assert.equal(f.writes.messages.length, 4);
-  await f.scope.refreshIdleMessages("s");
-  assert.equal(f.writes.messages.length, 4);
-  const reads = f.server.reads;
-  f.post("5", custom("hidden", false)); await tick();
-  assert.equal(f.server.reads, reads);
-  f.post("6", custom("truthy", 1)); await tick();
-  assert.equal(f.writes.ids.at(-1), "6");
-});
-test("an older forced snapshot is fenced; a burst during the idle read shares exactly one follow-up", async () => {
-  const f = fixture(); f.server.hold = true;
-  const stale = f.scope.loadSession("s", true);
-  f.post("4", custom("four")); await tick();
-  f.post("5", custom("five")); f.post("6", custom("six"));
-  assert.equal(f.server.reads, 2);
-  f.server.held.shift().resolve(); await stale;
-  assert.equal(f.writes.messages, undefined, "pre-event snapshot did not apply");
-  f.server.hold = false;
-  f.server.held.shift().resolve(); await tick();
-  assert.equal(f.server.reads, 3);
-  assert.deepEqual(f.writes.ids, ["1", "2", "3", "4", "5", "6"]);
-});
-for (const boundary of ["run", "branch", "session", "unmount"]) {
-  test(`idle read does not land across ${boundary}`, async () => {
-    const f = fixture(); f.server.hold = true;
-    f.post("4", custom("four")); await tick();
-    if (boundary === "run") { f.scope.agentRunningRef.current = true; f.scope.promptRunIdRef.current++; }
-    if (boundary === "branch") f.scope.historyBranchRef.current++;
-    if (boundary === "session") f.scope.sessionIdRef.current = "other";
-    if (boundary === "unmount") f.scope.sessionHookMountedRef.current = false;
-    f.server.held.shift().resolve(); await tick();
-    assert.equal(f.writes.messages, undefined);
-  });
-}
-test("the real session route extends its tail to the loaded anchor, but not across a branch", async () => {
-  const source = await readFile(new URL("../app/api/sessions/[id]/route.ts", import.meta.url), "utf8");
-  const start = source.indexOf("    let tail =");
-  const end = source.indexOf("    const context", start);
-  const branch = Array.from({ length: 2500 }, (_, i) => ({ id: String(i) }));
-  const run = new Function("rawTail", "searchParams", "sm", "leafId", `${js(source.slice(start, end))}; return tail;`);
-  const sm = { getBranch: (leaf) => { assert.equal(leaf, "live-leaf"); return branch; } };
-  assert.equal(run(200, new URLSearchParams({ anchor: "100" }), sm, "live-leaf"), 2400);
-  assert.equal(run(200, new URLSearchParams({ anchor: "other-branch" }), sm, "live-leaf"), 200);
-});
-
-test("bash and navigation defer idle refresh instead of exposing a duplicate pending command", async () => {
-  const f = fixture(); f.scope.bashRunningRef.current = true;
-  f.post("4", custom("four")); await tick(); assert.equal(f.server.reads, 0);
-  f.scope.bashRunningRef.current = false; f.scope.navigationPendingRef.current = true;
-  await f.scope.refreshIdleMessages("s"); assert.equal(f.server.reads, 0);
-  f.scope.navigationPendingRef.current = false;
-  await f.scope.refreshIdleMessages("s");
-  assert.equal(f.writes.ids.at(-1), "4");
-});
-}
-
-// === new-session-switch.test.mjs ===
-{
-// A fresh composer's first send while the user switches away (#1146): unmounting
-// closes the event stream, but the prompt must still reach the new session.
-const { PromptRunGate, dispatchPromptRun } = await jiti.import("@/lib/prompt-run-control.ts");
-const path = "./useAgentSession.ts";
-const file = ts.createSourceFile(path, await readFile(new URL(path, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function find(root, predicate) {
-  if (predicate(root)) return root;
-  return ts.forEachChild(root, (child) => find(child, predicate));
-}
-function evaluate(text, bindings) {
-  const js = ts.transpileModule(`return (${text});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function(...Object.keys(bindings), js)(...Object.values(bindings));
-}
-function callback(name, bindings) {
-  const declaration = find(file, (node) => ts.isVariableDeclaration(node) && node.name.getText(file) === name);
-  assert.ok(declaration, name);
-  return evaluate(declaration.initializer.arguments[0].getText(file), bindings);
-}
-const ref = (current) => ({ current });
-const noop = () => {};
-const settle = async () => { for (let index = 0; index < 5; index++) await new Promise((resolve) => setImmediate(resolve)); };
-
-// The composer's connection waiter is the only thing a test controls: unmounting
-// closes it the way closeEvents() does, and a real failure rejects it while mounted.
-function sendHarness({ mounted, creation = false, visible = true }) {
-  const calls = [];
-  const creating = Promise.withResolvers();
-  const waiter = Promise.withResolvers();
-  const sessionHookMountedRef = ref(mounted);
-  const sessionIdRef = ref(null);
-  const bindings = {
-    composerDraftKey: "new:draft", composerDraftKeyRef: ref("new:draft"), getDraftEditTarget: noop, handleNavigateRef: ref(undefined),
-    setEdit: noop, endedSessionRef: ref(null), agentRunningRef: ref(false), bashRunningRef: ref(false), executeBashRef: ref(undefined),
-    restoreSubmission: (text) => calls.push(["restore", text]),
-    promptRunIdRef: ref(0), cancelEventStreamGrace: noop, rpcPromptPendingRef: ref(false),
-    setMessages: noop, localAppendSeqRef: ref(0), optimisticUserMessageKeyRef: ref(null), optimisticUserMessageRef: ref(null), userMessageKey: () => "key",
-    setAgentRunning: noop, setAgentPhase: noop, dispatch: noop, pendingScrollToBottomRef: ref(false),
-    unconfirmedPromptsRef: ref(new Map()), queuedMessages: { steering: [], followUp: [] },
-    pendingPromptRef: ref(null), loadedHistoryRef: ref({ messages: [], entryIds: [] }), historyBranchRef: ref(0), promptRunGateRef: ref(new PromptRunGate()), dispatchPromptRun,
-    isNew: true, newSessionCwd: "/project", newSessionModel: null, session: null,
-    sessionIdRef, ensuringNewSessionRef: ref(null), sessionHookMountedRef,
-    ensureNewSession: async () => { calls.push(["create"]); sessionIdRef.current = "s1"; return "s1"; },
-    setPendingModel: noop, setThinkingLevel: noop,
-    ensureEventsConnected: (sid) => { calls.push(["connect", sid]); return waiter.promise; },
-    sendAgentCommand: async (sid, command) => { calls.push([command.type, sid]); return {}; },
-    promoteNewSession: () => calls.push(["promote"]), addNotice: (notice) => calls.push(["notice", notice.message]),
-    waitForPromptSettlement: noop, reconcileAgentState: noop, closeEvents: noop, isPromptRejectedError: () => false,
-    missingCwdFromBody: () => null, setPromptMissingCwd: noop,
-    newSessionModelOverrideRef: ref(null), contextUsageRequestIdRef: ref(0), thinkingLevelOverrideRef: ref(null),
-    toolPreset: "default", getToolNamesForPreset: () => undefined, sessionToolsPinnedRef: ref(false),
-    warmCwdRef: ref("/project"), visiblePaneRef: ref(visible),
-    eventConnectionRef: ref({ ensureConnected: async (sid) => { calls.push(["create-connect", sid]); } }),
-    handleEventStreamError: noop, applyContextUsage: noop, setNewSessionDefaultModel: noop,
-    invalidateModelsClientCache: noop,
-    fetch: async () => { calls.push(["create"]); return creating.promise; },
-  };
-  if (creation) bindings.ensureNewSession = callback("ensureNewSession", bindings);
-  const handleSend = callback("handleSend", bindings);
-  return {
-    calls,
-    send: () => handleSend("first message"),
-    unmount: () => {
-      sessionHookMountedRef.current = false;
-      if (calls.some(([type]) => type === "connect")) waiter.reject(Object.assign(new Error("closed"), { status: "closed" }));
-    },
-    finishCreation: () => creating.resolve({ ok: true, json: async () => ({ sessionId: "s1" }) }),
-    finishConnection: () => waiter.resolve(),
-    fail: (message) => waiter.reject(new Error(message)),
-  };
-}
-
-test("unmounting during session creation does not reconnect SSE but still sends the first prompt", async () => {
-  const state = sendHarness({ mounted: true, creation: true });
-  const sending = state.send();
-  await settle();
-  assert.deepEqual(state.calls, [["create"]]);
-  state.unmount();
-  state.finishCreation();
-  await sending;
-  assert.deepEqual(state.calls, [["create"], ["prompt", "s1"], ["promote"]]);
-});
-
-test("visible mounted composers still connect after creation; hidden composers do not auto-connect", async () => {
-  for (const visible of [true, false]) {
-    const state = sendHarness({ mounted: true, creation: true, visible });
-    const sending = state.send();
-    await settle();
-    state.finishCreation();
-    state.finishConnection();
-    await sending;
-    assert.equal(state.calls.some(([type]) => type === "create-connect"), visible);
-    assert.deepEqual(state.calls.filter(([type]) => type === "prompt"), [["prompt", "s1"]]);
-  }
-});
-
-test("a first prompt is posted without waiting for the stream once the composer has unmounted", async () => {
-  const state = sendHarness({ mounted: false });
-  await state.send();
-  assert.deepEqual(state.calls.map(([type]) => type), ["create", "prompt", "promote"]);
-});
-
-test("unmounting while the stream connects still posts the first prompt", async () => {
-  const state = sendHarness({ mounted: true });
-  const sending = state.send();
-  await settle();
-  assert.equal(state.calls[1][0], "connect");
-  state.unmount();
-  await sending;
-  assert.deepEqual(state.calls.filter(([type]) => type === "prompt"), [["prompt", "s1"]]);
-  assert.equal(state.calls.some(([type]) => type === "restore"), false);
-});
-
-test("a connection error while still mounted surfaces and the prompt is not sent", async () => {
-  const state = sendHarness({ mounted: true });
-  const sending = state.send();
-  await settle();
-  state.fail("stream refused");
-  await sending;
-  assert.equal(state.calls.some(([type]) => type === "prompt"), false);
-  assert.deepEqual(state.calls.filter(([type]) => type === "notice"), [["notice", "stream refused"]]);
-  assert.equal(state.calls.some(([type]) => type === "restore"), true);
-});
-}
-
-// === older-page-request.test.mjs ===
-{
-const path = "./useAgentSession.ts";
-const file = ts.createSourceFile(path, await readFile(new URL(path, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-function find(root, predicate) {
-  if (predicate(root)) return root;
-  return ts.forEachChild(root, (child) => find(child, predicate));
-}
-function evaluate(text, bindings) {
-  const js = ts.transpileModule(`return (${text});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function(...Object.keys(bindings), js)(...Object.values(bindings));
-}
-// The first argument of `const <name> = useCallback(fn, deps)`.
-function callback(name, bindings) {
-  const declaration = find(file, (node) => ts.isVariableDeclaration(node) && node.name.getText(file) === name);
-  assert.ok(declaration, name);
-  return evaluate(declaration.initializer.arguments[0].getText(file), bindings);
-}
-const cursorReset = find(file, (node) => ts.isCallExpression(node) && node.expression.getText(file) === "useEffect"
-  && node.arguments[0].getText(file).includes("olderPageRef.current = null")).arguments[0].getText(file);
-
-function harness() {
-  const olderPageRef = { current: null };
-  const calls = [];
-  const resolvers = [];
-  const fetchContextPage = (sid, leafId, before) => {
-    calls.push(`${sid}/${leafId}/${before}`);
-    const { promise, resolve } = Promise.withResolvers();
-    resolvers.push(resolve);
-    return promise;
-  };
-  const isOlderPageRequested = callback("isOlderPageRequested", { olderPageRef });
-  const loadContext = callback("loadContext", { fetchContextPage, isOlderPageRequested, olderPageRef });
-  return {
-    calls, loadContext, isOlderPageRequested,
-    land: (index, context) => resolvers[index](context),
-    renderCursor: (historyCursor) => evaluate(cursorReset, { olderPageRef, historyCursor })(),
-  };
-}
-
-test("an older cursor is fetched once until another cursor renders; a failed page can be asked again", async () => {
-  const h = harness();
-  const page = { oldestEntryId: "C1", hasMore: true, messages: [], entryIds: ["e1"] };
-  const first = h.loadContext("s", "leaf", "C0");
-  // A stale report before React renders the landed cursor shares the request.
-  assert.equal(h.loadContext("s", "leaf", "C0"), first);
-  assert.deepEqual(h.calls, ["s/leaf/C0"]);
-  assert.equal(h.isOlderPageRequested("s", "leaf", "C0"), true);
-
-  h.land(0, page);
-  assert.deepEqual(await first, page);
-  assert.equal(h.loadContext("s", "leaf", "C0"), first, "landed but not rendered yet");
-  h.renderCursor("C0");
-  assert.equal(h.calls.length, 1, "the page is not fetched again while its cursor is still current");
-  h.renderCursor("C1");
-  assert.equal(h.isOlderPageRequested("s", "leaf", "C0"), false);
-  h.loadContext("s", "leaf", "C0");
-  assert.equal(h.calls.length, 2, "a cursor a reload brings back can be asked for again");
-
-  const failed = h.loadContext("s", "leaf", "C1");
-  h.land(2, undefined);
-  assert.equal(await failed, undefined);
-  h.loadContext("s", "leaf", "C1");
-  assert.equal(h.calls.length, 4, "a failed page is retried");
-
-  h.loadContext("s", "other-leaf", "C1");
-  h.loadContext("t", "leaf", "C1");
-  assert.equal(h.calls.length, 6, "another session or leaf is a separate request");
-});
-}
-
-// === retry-banner.test.mjs ===
-{
-const { toClientAgentEvent } = await jiti.import("@/lib/agent-event-wire.ts");
-const source = ts.createSourceFile("hook.ts", await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-const clauses = [];
-function visit(node) {
-  if (ts.isCaseClause(node) && /^("(?:agent_start|agent_end|auto_retry_start|auto_retry_end|summarization_retry_.*|auto_compaction_end|compaction_end)")$/.test(node.expression.getText(source))) clauses.push(node.getText(source));
-  ts.forEachChild(node, visit);
-}
-visit(source);
-function setup() {
-  let banner;
-  const handle = vm.runInNewContext(ts.transpileModule(`(event) => { switch(event.type) { ${clauses.join("\n")} } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText, {
-    setRetryInfo: (value) => { banner = value; }, setIsCompacting() {}, setCompactError() {}, setCompactResult() {}, readCompactResult() {},
-    sessionIdRef: { current: null }, agentRunningRef: { current: true }, sdkAgentActiveRef: { current: true },
-    promptRunIdRef: { current: 0 }, rpcPromptPendingRef: { current: false },
-    cancelEventStreamGrace() {}, setAgentRunning() {}, setAgentPhase() {}, dispatch() {},
-  });
-  return { handle, banner: () => banner };
-}
-test("turn retries still show only during backoff, not during the retried response", () => {
-  const h = setup();
-  h.handle({ type: "agent_end", willRetry: true });
-  h.handle({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 2000, errorMessage: "overloaded" });
-  assert.deepEqual({ ...h.banner() }, { attempt: 1, maxAttempts: 3, errorMessage: "overloaded" });
-  h.handle({ type: "agent_start" });
-  assert.equal(h.banner(), null);
-  h.handle({ type: "auto_retry_end", success: true, attempt: 1 });
-  assert.equal(h.banner(), null);
-});
-
-for (const end of ["summarization_retry_attempt_start", "summarization_retry_finished", "compaction_end", "auto_compaction_end"]) {
-  test(`summarizer wait crosses the wire and clears on ${end}`, () => {
-    const h = setup();
-    const event = { type: "summarization_retry_scheduled", attempt: 2, maxAttempts: 3, delayMs: 4000, errorMessage: "503 overloaded" };
+  for (const type of ["summarization_retry_attempt_start", "summarization_retry_finished", "compaction_end", "auto_compaction_end"]) {
+    const event = evt("summarization_retry_scheduled", { attempt: 2, maxAttempts: 3, delayMs: 4000, errorMessage: "503 overloaded" });
     assert.deepEqual(toClientAgentEvent(event), event);
-    h.handle(event);
-    assert.deepEqual({ ...h.banner() }, { attempt: 2, maxAttempts: 3, errorMessage: "503 overloaded" });
-    h.handle({ type: end });
-    assert.equal(h.banner(), null);
-  });
-}
-}
-
-// === send-recovery.test.mjs ===
-{
-const { PromptRunGate, dispatchPromptRun } = await jiti.import("@/lib/prompt-run-control.ts");
-const { userMessageKey, userMessageReceiptKey } = await jiti.import("@/lib/prompt-recovery.ts");
-const file = ts.createSourceFile("hook.ts", await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-function find(root, predicate) {
-  if (predicate(root)) return root;
-  return ts.forEachChild(root, (child) => find(child, predicate));
-}
-function callback(name, bindings) {
-  const node = find(file, (n) => ts.isVariableDeclaration(n) && n.name.getText(file) === name);
-  assert.ok(node, name);
-  const js = ts.transpileModule(`return (${node.initializer.arguments[0].getText(file)});`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  return new Function(...Object.keys(bindings), js)(...Object.values(bindings));
-}
-const ref = (current) => ({ current });
-const noop = () => {};
-const images = [{ data: "aW1hZ2U=", mimeType: "image/png", previewUrl: "blob:test" }];
-function harness() {
-  let messages = [];
-  const restored = [], notices = [];
-  const bindings = {
-    console: { error: noop }, composerDraftKey: "sending-tab", getDraftEditTarget: noop,
-    agentRunningRef: ref(false), endedSessionRef: ref(null), bashRunningRef: ref(false), sessionIdRef: ref("session"),
-    promptRunIdRef: ref(0), rpcPromptPendingRef: ref(false), sdkAgentActiveRef: ref(false),
-    promptRunGateRef: ref(new PromptRunGate()), pendingPromptRef: ref(null),
-    unconfirmedPromptsRef: ref(new Map()), queuedMessages: { steering: [], followUp: [] }, setQueuedMessages: noop, loadedHistoryRef: ref({ messages: [], entryIds: [] }), historyBranchRef: ref(0),
-    setMessages: (update) => { messages = update(messages); }, localAppendSeqRef: ref(0),
-    optimisticUserMessageKeyRef: ref(null), optimisticUserMessageRef: ref(null), pendingScrollToBottomRef: ref(false),
-    isNew: false, session: { id: "session" }, sessionHookMountedRef: ref(true),
-    cancelEventStreamGrace: noop, setAgentRunning: noop, setAgentPhase: noop, setRetryInfo: noop, dispatch: noop,
-    setPromptMissingCwd: noop, missingCwdFromBody: () => null, closeEvents: noop,
-    ensureEventsConnected: async () => {}, dispatchPromptRun, userMessageKey, userMessageReceiptKey,
-    sendAgentCommand: async () => { throw new TypeError("Failed to fetch"); },
-    isPromptRejectedError: () => false, restoreSubmission: (...args) => restored.push(args),
-    addNotice: (notice) => notices.push(notice), t: (key) => key,
-    waitForPromptSettlement: noop, reconcileAgentState: noop, loadSession: async () => {},
-    settleUiStage: noop, flushStreamDeltas: noop, notifyPromptStage: noop, onAgentEnd: noop, scheduleEventStreamClose: noop,
-    fetch: async () => ({ ok: true, json: async () => ({ context: { messages: [], entryIds: [] } }) }),
-  };
-  // The recovery callback is added by the fix; the baseline still exercises the real send/settlement paths.
-  if (file.getFullText().includes("const recoverUnconfirmedPrompt =")) bindings.recoverUnconfirmedPrompt = callback("recoverUnconfirmedPrompt", bindings);
-  return { bindings, restored, notices, messages: () => messages,
-    send: (text = "keep me") => callback("handleSend", bindings)(text, images),
-    finish: () => callback("finishPromptWithoutStream", bindings)("session", 1),
-    queue: (behavior) => callback("sendStreamingPrompt", bindings)("keep me", behavior, images),
-    event: (event) => callback("handleAgentEvent", bindings)(event),
-  };
-}
-
-test("ambiguous normal send restores text and images only after idle verification, never resends", async () => {
-  const h = harness();
-  await h.send();
-  assert.equal(h.restored.length, 0);
-  await h.finish();
-  assert.deepEqual(h.restored, [["keep me", images, "sending-tab"]]);
-  assert.equal(h.notices.at(-1).type, "warning");
-  assert.deepEqual(h.messages(), [], "the unsent optimistic bubble is removed");
+    f.emit(event); assert.deepEqual(f.get().retryInfo, { attempt: 2, maxAttempts: 3, errorMessage: "503 overloaded" });
+    f.emit(evt(type)); assert.equal(f.get().retryInfo, null);
+  }
+  f.emit(evt("agent_settled")); assert.deepEqual(f.ends, []);
+  f.emit(evt("prompt_done")); f.emit(evt("prompt_done"));
+  assert.equal(f.get().agentRunning, false);
+  assert.deepEqual(f.ends, [{ aborted: false, subagentsActive: false }]);
+  assert.equal(f.source.readyState, 1, "idle grace starts only after logical completion");
 });
 
-test("parked acknowledgements remove only the optimistic bubble, not a delivered one", async () => {
-  for (const delivered of [false, true]) {
-    const h = harness();
-    h.bindings.sendAgentCommand = async () => {
-      if (delivered) h.bindings.optimisticUserMessageKeyRef.current = null;
-      return { queued: true };
-    };
-    await h.send();
-    assert.equal(h.messages().length, delivered ? 1 : 0);
-    assert.equal(h.bindings.rpcPromptPendingRef.current, false);
-    assert.deepEqual(h.restored, []);
+for (const outcome of ["busy", "aborted", "children", "run", "session", "unmount", "http", "network"]) test(`reconcile from a missed terminal event: ${outcome}`, async (t) => {
+  const f = await opened(t), pending = Promise.withResolvers();
+  f.server.agent = (full) => full ? Response.json(status({ systemPrompt: "updated" })) : pending.promise;
+  f.emit(evt("agent_start")); f.emit(evt("compaction_start")); f.online();
+  const request = f.requests.at(-1);
+  assert.equal(request.url.searchParams.get("systemPrompt"), "0");
+  if (outcome === "run") { f.ready(); f.emit(evt("agent_start")); }
+  if (outcome === "session") f.get().sessionIdRef.current = "other";
+  if (outcome === "unmount") f.view.stop();
+  if (outcome === "network") pending.reject(new Error("offline"));
+  else pending.resolve(outcome === "http" ? error("unavailable") : Response.json(status({ isPromptRunning: outcome === "busy", contextUsage: usage(3), lastRunAborted: outcome === "aborted", subagentsActive: outcome === "children" })));
+  await f.flush();
+  const idle = ["aborted", "children"].includes(outcome), accepted = idle || outcome === "busy";
+  assert.equal(f.get().agentRunning, !idle);
+  assert.equal(f.get().isCompacting, !accepted);
+  assert.deepEqual(f.get().contextUsage, accepted ? usage(3) : null);
+  assert.equal(f.count("agent"), idle ? 2 : 1);
+  assert.deepEqual(f.ends, idle ? [{ aborted: outcome === "aborted", subagentsActive: outcome === "children" }] : []);
+  assert.equal(f.get().systemPrompt, idle ? "updated" : null);
+  if (idle) { f.ready(); f.emit(evt("message_end", { message: assistant() })); assert.deepEqual(f.get().messages, []); }
+});
+
+for (const edge of ["same run", "new run", "session", "unmount", "404"]) test(`agent_end live reload fence: ${edge}`, async (t) => {
+  const f = await opened(t), pending = Promise.withResolvers();
+  f.server.agent = () => pending.promise;
+  f.emit(evt("agent_start")); await f.get().handleSteer("queue me"); f.emit(evt("agent_end"));
+  if (edge === "new run") f.emit(evt("agent_start"));
+  if (edge === "session") f.get().sessionIdRef.current = "other";
+  if (edge === "unmount") f.view.stop();
+  pending.resolve(edge === "404" ? error("gone") : Response.json(status({ systemPrompt: "live", queuedMessages: queue(["queued"]), contextUsage: usage(12) })));
+  await f.flush();
+  assert.equal(f.get().systemPrompt, edge === "same run" ? "live" : null);
+  assert.deepEqual(f.get().queuedMessages, edge === "same run" ? queue(["queued"]) : queue());
+});
+
+test("out-of-order usage fences only applied replies; active time merges by max and session", async (t) => {
+  const f = await opened(t, {}, (f) => { f.transcript([user()]); f.server.snapshot.totalActiveMs = 20; });
+  const delayed = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
+  f.server.agent = () => delayed.shift().promise;
+  f.emit(evt("agent_start"));
+  const [first, second, third] = delayed;
+  f.emit(evt("agent_end")); f.emit(evt("agent_end")); f.emit(evt("agent_end"));
+  third.resolve(error("offline")); second.resolve(Response.json(status({ contextUsage: usage(50), totalActiveMs: 22 })));
+  await f.flush();
+  first.resolve(Response.json(status({ contextUsage: usage(1), totalActiveMs: 30 })));
+  await f.flush();
+  assert.deepEqual(f.get().contextUsage, usage(50)); assert.equal(f.get().sessionStats.totalActiveMs, 30);
+  f.get().setData({ ...f.server.snapshot, sessionId: "another", totalActiveMs: 25 }); f.view.flush();
+  assert.equal(f.get().sessionStats.totalActiveMs, 25);
+});
+
+for (const response of ["network", "http", "compacting", "children", "idle", "streaming"]) test(`grace does not revive an unmounted stream: ${response}`, async (t) => {
+  const f = await opened(t), hold = Promise.withResolvers();
+  f.server.agent = () => hold.promise;
+  f.emit(evt("agent_start")); f.view.update({ isVisiblePane: false }); f.emit(evt("agent_settled"));
+  await f.flush(30_000);
+  assert.equal(f.count("agent"), 1);
+  f.view.stop();
+  if (response === "network") hold.reject(new Error("offline"));
+  else hold.resolve(response === "http" ? error() : Response.json(status({ isCompacting: response === "compacting", subagentsActive: response === "children", isStreaming: response === "streaming" }, response !== "idle")));
+  await f.flush(); await f.flush(30_000);
+  assert.equal(f.count("agent"), 1); assert.equal(f.source.readyState, 2); assert.equal(f.get().agentRunning, false);
+});
+
+test("mounted grace retries after 600 ms, keeps child work alive, then closes idle SSE", async (t) => {
+  const f = await opened(t);
+  f.server.agent = () => f.count("agent") === 1 ? error() : Response.json(f.server.status);
+  f.emit(evt("agent_start")); f.view.update({ isVisiblePane: false }); f.emit(evt("agent_settled"));
+  await f.flush(30_000); await f.flush(599); assert.equal(f.count("agent"), 1);
+  f.server.status = status({ subagentsActive: true });
+  await f.flush(1); assert.equal(f.count("agent"), 2); assert.equal(f.source.readyState, 1);
+  f.server.status = status(); await f.flush(30_000); assert.equal(f.source.readyState, 2);
+});
+
+test("tool progress batches one paint, preserves labels and elapsed clocks, and drops completed or disconnected tools", async (t) => {
+  const f = await opened(t);
+  const tool = (suffix, id, props) => evt(`tool_execution_${suffix}`, { toolCallId: id, toolName: "bash", ...props });
+  f.ready({ isStreaming: true, runningTools: [{ id: "a", name: "agy_tool" }] });
+  f.emit(tool("start", "a", { toolName: "agy_tool", args: { title: "pi agent: review", kind: "other" } })); f.emit(tool("start", "b"));
+  assert.deepEqual(f.get().agentPhase.tools.map((v) => v.label), ["pi agent: review", "bash"]);
+  for (const [id, value] of [["p", "old"], ["b", "ended"], ["p", "latest"], ["c", "other"]]) f.emit(tool("update", id, { partialResult: { content: [value] } }));
+  f.emit(tool("end", "b", { durationMs: 215 })); assert.equal(f.frames.size, 1); assert.equal(f.get().activeToolResults.size, 0);
+  f.paint(); assert.deepEqual([...f.get().activeToolResults].map(([id, result]) => [id, result.content]), [["p", ["latest"]], ["c", ["other"]]]);
+  f.ready({ isStreaming: true });
+  assert.deepEqual(f.get().agentPhase, { kind: "waiting_model" });
+});
+
+test("scroll to latest reattaches streaming follow immediately; scrolling up detaches", async (t) => {
+  const f = await opened(t, { deferInitialScroll: true }), calls = [];
+  const container = Object.assign(new EventTarget(), { scrollTop: 100, scrollHeight: 1500, clientHeight: 500, scrollTo({ top, behavior }) { calls.push([top, behavior]); if (behavior === "instant") this.scrollTop = top; } });
+  f.get().scrollContainerRef.current = container;
+  f.get().setMessages([user()]); f.view.flush();
+  f.emit(evt("agent_start")); f.get().scrollToLatest();
+  container.scrollHeight = 2100; container.scrollTop = 300; container.dispatchEvent(new Event("scroll"));
+  assert.equal(f.get().isNearBottomRef.current, true);
+  f.get().setMessages([user(), assistant()]); f.view.flush();
+  assert.deepEqual(calls, [[1000, "smooth"], [1600, "instant"]]);
+  container.scrollTop -= 250; container.dispatchEvent(new Event("scroll")); assert.equal(f.get().isNearBottomRef.current, false);
+});
+
+for (const pending of [false, true, "deleted", "session", "unmount"]) test(`shutdown keeps and recovers read-only history: ${pending}`, async (t) => {
+  const f = await opened(t, {}, (f) => f.transcript([custom("one")], ["1"], { hasMore: true }));
+  const held = Promise.withResolvers(), reads = f.count("history"), before = f.get().messages;
+  if (pending === true) f.server.history = () => held.promise;
+  f.transcript([custom("one"), custom("two")]); f.emit(evt("message_end", { message: custom("two") }));
+  if (pending === true) await f.flush();
+  f.transcript([custom("one"), custom("two"), custom("shutdown")], ["1", "2", "3"], { hasMore: true });
+  f.server.history = () => pending === "deleted" ? error("gone", {}, 404) : ["session", "unmount"].includes(pending) ? held.promise : Response.json(f.server.snapshot);
+  const source = f.source;
+  f.emit(evt("session_ended", { sessionId: "unrelated" })); assert.equal(f.get().sessionEnded, false);
+  f.emit(evt("session_ended", { sessionId: f.sid }));
+  if (pending === "session") f.get().sessionIdRef.current = "other";
+  if (pending === "unmount") f.view.stop();
+  held.resolve(Response.json(f.server.snapshot)); await f.flush();
+  assert.equal(f.get().sessionEnded, true); assert.equal(source.readyState, 2);
+  if (["deleted", "session", "unmount"].includes(pending)) assert.equal(f.get().messages, before);
+  else assert.deepEqual(f.get().entryIds, ["1", "2", "3"]);
+  assert.equal(f.count("history"), reads + (pending === true ? 2 : 1));
+  assert.equal(f.requests.filter((r) => r.kind === "history").at(-1).url.searchParams.get("anchor"), "1");
+  source.emit(evt("agent_start")); f.online(); await f.flush(); assert.equal(f.get().agentRunning, false);
+  assert.equal(f.count("command"), 0);
+  if (pending === "deleted") { f.get().retryLoadSession(); await f.flush(); assert.equal(f.get().messages, before); }
+});
+
+test("ended-pane callers cannot post, but a second or reopened pane for the same session can", async (t) => {
+  const f = await opened(t), other = f.mount({ isVisiblePane: false });
+  f.emit(evt("session_ended", { sessionId: f.sid }));
+  await f.get().handleModelChange("test", "new"); await f.get().handleThinkingLevelChange("high"); await f.get().handleToolPresetChange("full");
+  await f.get().handleCompact(); await f.get().handleSend("text"); await f.get().handleFork("1"); await f.get().handleFork("1", undefined, undefined, true);
+  await f.get().loadTools(f.sid); await f.get().handleBuiltinSlashCommand("/reload");
+  assert.equal(await f.get().handleNavigate("1"), false); assert.deepEqual(f.commands(), []);
+  assert.equal(f.get().thinkingLevel, "medium");
+  f.server.command = () => reply({ provider: "test", id: "new" });
+  await other.result.handleModelChange("test", "new");
+  f.view.stop(); const reopened = f.mount(); f.ready(); await f.flush(); await reopened.result.handleSend("again");
+  assert.deepEqual(f.commands().map((c) => c.type), ["set_model", "prompt"]);
+});
+
+for (const boundary of ["burst", "run", "branch", "session", "unmount"]) test(`idle refresh preserves loaded pages and fences stale history: ${boundary}`, async (t) => {
+  const f = await opened(t, {}, (f) => f.transcript([custom("1"), custom("2")])), held = Promise.withResolvers(), reads = f.count("history");
+  f.server.history = () => held.promise;
+  f.emit(evt("message_end", { message: custom("hidden", false) })); await f.flush(); assert.equal(f.count("history"), reads);
+  if (boundary === "burst") f.get().retryLoadSession();
+  f.emit(evt("message_end", { message: custom("3", 1) })); await f.flush();
+  if (boundary === "run") f.emit(evt("agent_start"));
+  if (boundary === "branch") await f.get().handleNavigate("2");
+  if (boundary === "session") f.get().sessionIdRef.current = "other";
+  if (boundary === "unmount") f.view.stop();
+  if (boundary === "burst") {
+    f.emit(evt("message_end", { message: custom("4") })); f.emit(evt("message_end", { message: custom("5") }));
+    await f.flush(); assert.equal(f.count("history"), reads + 2);
+  }
+  f.transcript([custom("2"), custom("3"), custom("4"), custom("5")], ["2", "3", "4", "5"], { hasMore: true });
+  held.resolve(Response.json(f.server.snapshot)); f.server.history = () => Response.json(f.server.snapshot); await f.flush();
+  assert.deepEqual(f.get().entryIds, boundary === "burst" ? ["1", "2", "3", "4", "5"] : ["1", "2"]);
+  assert.equal(f.count("history"), reads + (boundary === "burst" ? 3 : 1));
+});
+
+test("older page requests share one cursor until render; failed, changed leaf or changed session can retry", async (t) => {
+  const f = await opened(t), page = Promise.withResolvers(), pageContext = context([user()], ["C1"], { hasMore: true });
+  f.server.page = () => page.promise;
+  const load = (cursor, leaf = "leaf", sid = f.sid) => f.get().loadContext(sid, leaf, cursor);
+  const first = load("C0"); assert.equal(load("C0"), first); assert.equal(f.get().isOlderPageRequested(f.sid, "leaf", "C0"), true);
+  page.resolve(Response.json({ context: pageContext })); assert.deepEqual(await first, pageContext); assert.equal(load("C0"), first);
+  f.view.flush(); assert.equal(f.get().isOlderPageRequested(f.sid, "leaf", "C0"), false);
+  f.server.page = () => error();
+  await load("C0"); await load("C1"); await load("C1");
+  f.server.page = () => Promise.withResolvers().promise;
+  load("C1"); load("C1", "other-leaf"); load("C1", "other-leaf", "other");
+  assert.equal(f.count("page"), 7);
+});
+
+for (const outcome of ["success", "running", "image failure", "cancelled", "failed"]) test(`fork saves its draft before switching: ${outcome}`, async (t) => {
+  const f = browser(t), copy = `copy-${f.sid}`, promoted = [], media = Promise.withResolvers();
+  const view = f.mount({ onSessionForked: (id) => promoted.push([id, getDraft(id)]) }); f.ready(); await f.flush();
+  f.server.command = () => outcome === "failed" ? error() : reply(outcome === "cancelled" ? { cancelled: true } : { newSessionId: copy });
+  let reads = 0;
+  const pending = view.result.handleFork("entry", "Fork of source", async () => ({ value: "try again", images: (++reads, await media.promise.catch(() => [])) }), outcome === "running");
+  await f.flush(); assert.deepEqual(promoted, []);
+  if (outcome === "image failure") media.reject(new Error("missing image")); else media.resolve([image]);
+  await pending;
+  assert.deepEqual(f.commands(), [{ ...(outcome === "running" ? { type: "fork_branch", before: true } : { type: "fork" }), entryId: "entry", name: "Fork of source" }]);
+  if (["cancelled", "failed"].includes(outcome)) { assert.equal(reads, 0); assert.deepEqual(promoted, []); }
+  else assert.deepEqual(promoted, [[copy, { value: "try again", images: outcome === "image failure" ? [] : [image] }]]);
+});
+
+function seedEdit(f) { setDraft(f.sid, { value: "draft", images: [] }); setDraftEditTarget(f.sid, "target"); }
+
+test("edit selection follows successful restoration, survives remount, and is draft-keyed", async (t) => {
+  const f = await opened(t, {}, seedEdit);
+  assert.equal(f.get().editEntryId, "target");
+  f.input.current.replaceMessage = async () => false;
+  await f.get().handleEditContent(user(), "refused"); assert.equal(getDraftEditTarget(f.sid), "target");
+  f.input.current.replaceMessage = async (_message, accept) => accept();
+  await f.get().handleEditContent(user(), "new"); f.view.flush(); assert.equal(f.get().editEntryId, "new");
+  const hold = Promise.withResolvers(); f.input.current.replaceMessage = async (_message, accept) => { await hold.promise; assert.equal(accept(), false); };
+  const late = f.get().handleEditContent(user(), "late"); f.view.stop(); hold.resolve(); await late;
+  const mounted = f.mount(); assert.equal(mounted.result.editEntryId, "new");
+  setDraftEditTarget("other", "other-target"); mounted.result.cancelEdit(); assert.equal(getDraftEditTarget(f.sid), undefined); assert.equal(getDraftEditTarget("other"), "other-target");
+  mounted.stop(); setDraft(f.sid, { value: "", images: [] }); setDraftEditTarget(f.sid, "stale"); assert.equal(f.mount().result.editEntryId, null);
+});
+
+for (const scenario of ["busy", "cancelled", "rejected", "edited", "/compact", "!pwd"]) test(`history edit navigates before submitting or restores the draft: ${scenario}`, async (t) => {
+  const f = await opened(t, {}, seedEdit);
+  if (scenario === "busy") f.view.update({ sessionRunning: true });
+  f.server.command = (c) => c.type === "navigate_tree" && scenario === "cancelled" ? reply({ cancelled: true }) : c.type === "prompt" && scenario === "rejected" ? rejection() : reply({});
+  const message = ["/compact", "!pwd"].includes(scenario) ? scenario : "edited";
+  const images = scenario === "rejected" ? attached : undefined;
+  await f.get().handleSend(message, images); await f.flush();
+  assert.deepEqual(f.commands().map((c) => c.type), scenario === "busy" ? [] : scenario === "cancelled" ? ["navigate_tree"] : ["navigate_tree", message.startsWith("!") ? "bash" : "prompt"]);
+  assert.equal(getDraftEditTarget(f.sid), ["busy", "cancelled"].includes(scenario) ? "target" : undefined);
+  if (["busy", "cancelled", "rejected"].includes(scenario)) { assertRestored(f, message, images && [image]); assert.deepEqual(f.get().messages, []); }
+  else assert.deepEqual(f.restored, []);
+});
+
+test("all streaming entrances preserve pending edits; missing cwd is a banner on every dispatch path", async (t) => {
+  const f = await opened(t, {}, seedEdit);
+  const actions = () => [f.get().handleSteer, f.get().handleFollowUp, (text, images) => f.get().handlePromptWithStreamingBehavior(text, "steer", images), (text, images) => f.get().handlePromptWithStreamingBehavior(text, "followUp", images)];
+  for (const action of actions()) await action("keep me", attached);
+  assert.equal(f.restored.length, 4); assert.deepEqual(f.commands(), []); assert.equal(getDraftEditTarget(f.sid), "target");
+  f.get().cancelEdit(); f.server.command = () => rejection({ reason: "cwd-missing", cwd: "/removed" });
+  for (const action of [...actions(), f.get().handleSend]) {
+    f.restored.length = 0; await action("keep me", attached); await f.flush();
+    assertRestored(f, "keep me", [image]); assert.equal(f.get().missingCwd, "/removed"); assert.deepEqual(f.get().notices, []);
   }
 });
 
-test("a parked prompt recalled after a lost POST reply is not returned twice", async () => {
-  const h = harness();
-  await h.send();
-  h.event({ type: "queue_update", steering: ["keep me"], followUp: [] });
-  h.event({ type: "prompt_done" });
-  await h.finish();
-  assert.deepEqual(h.restored, []);
+for (const boundary of ["agent", "bash", "sidebar", "compact", "cancelled", "aborted", "error", "concurrent", "no-context", "session", "unmount", "success"]) test(`navigation admission and result: ${boundary}`, async (t) => {
+  let navigate;
+  const f = await opened(t, { onBranchDataChange: (_tree, _leaf, callback) => { navigate = callback; } });
+  if (boundary === "agent") f.emit(evt("agent_start"));
+  if (boundary === "bash") f.emit(bash());
+  if (boundary === "sidebar") f.view.update({ sessionRunning: true });
+  if (boundary === "compact") f.emit(evt("compaction_start"));
+  const blocked = ["agent", "bash", "sidebar", "compact"].includes(boundary), hold = Promise.withResolvers();
+  f.server.command = () => hold.promise;
+  const moving = navigate("target");
+  if (blocked || boundary === "concurrent") assert.equal(await f.get().handleNavigate("other"), false);
+  if (boundary === "session") f.get().sessionIdRef.current = "elsewhere";
+  if (boundary === "unmount") f.view.stop();
+  if (boundary === "no-context") f.server.page = () => error();
+  hold.resolve(boundary === "error" ? error() : reply({ cancelled: boundary === "cancelled", aborted: boundary === "aborted" }));
+  assert.equal(await moving, ["success", "concurrent"].includes(boundary));
+  assert.equal(f.count("command"), blocked ? 0 : 1);
+  if (!blocked) assert.deepEqual(f.commands()[0], { type: "navigate_tree", targetId: "target" });
 });
 
-test("a queue receipt before a lost POST reply prevents a false restore", async () => {
-  const h = harness();
-  h.bindings.sendAgentCommand = async () => {
-    h.event({ type: "queue_update", steering: ["keep me"], followUp: [] });
-    throw new Error("proxy HTML instead of JSON");
-  };
-  await h.send(); await h.finish();
-  assert.deepEqual(h.restored, []);
-});
-
-test("another tab starting a run, or replaying an existing queue, does not prove our prompt arrived", async () => {
-  for (const event of [{ type: "agent_start" }, { type: "queue_update", steering: ["keep me"], followUp: [] }]) {
-    const h = harness();
-    h.bindings.queuedMessages = { steering: ["keep me"], followUp: [] };
-    await h.send();
-    h.event(event);
-    await h.finish();
-    assert.equal(h.restored.length, 1);
+for (const race of ["unmount during create", "unmount during SSE", "startup error", "visible", "hidden", "stop unsent"]) test(`first draft prompt and readiness: ${race}`, async (t) => {
+  const f = browser(t), created = Promise.withResolvers(), promoted = [];
+  f.server.create = () => created.promise;
+  const view = draft(f, { isVisiblePane: race !== "hidden", onSessionCreated: (session) => promoted.push(session.id) });
+  const sending = view.result.handleSend("keep me", attached);
+  if (race === "unmount during create") view.stop();
+  created.resolve(Response.json({ sessionId: f.sid })); await f.flush();
+  assert.equal(f.sources.length, race === "unmount during create" ? 0 : 1);
+  if (race === "unmount during SSE") view.stop();
+  else if (race === "startup error") f.emit(evt("startup_error", { errorMessage: "stream refused" }));
+  else if (race !== "unmount during create") {
+    assert.deepEqual(f.commands(), []);
+    if (race === "stop unsent") await view.result.handleAbort();
+    f.ready();
+  }
+  await sending; await f.flush();
+  if (["startup error", "stop unsent"].includes(race)) {
+    assertRestored(f, "keep me", [image], f.draftKey); assert.deepEqual(f.commands(), []); assert.deepEqual(view.result.messages, []);
+  } else {
+    assert.deepEqual(f.commands().map((c) => c.type), ["prompt"]); assert.deepEqual(promoted, [f.sid]); assert.deepEqual(f.restored, []);
   }
 });
 
-test("a late terminal event restarts idle verification after the initial settlement poll expired", async () => {
-  const h = harness();
-  const polls = [];
-  h.bindings.waitForPromptSettlement = (...args) => polls.push(args);
-  await h.send();
-  h.event({ type: "prompt_done" });
-  assert.deepEqual(polls, [["session", 1], ["session", 1]]);
-  await h.finish();
-  assert.equal(h.restored.length, 1);
+test("warming an idle draft only opens SSE when visible", async (t) => {
+  const f = browser(t), hidden = draft(f, { isVisiblePane: false });
+  await hidden.result.loadSlashCommands(); assert.equal(f.sources.length, 0); hidden.stop();
+  const visible = draft(f); await visible.result.loadSlashCommands(); assert.equal(f.sources.length, 1);
 });
 
-test("ambiguous steer and follow-up immediately restore to the sending draft", async () => {
-  for (const behavior of ["steer", "followUp"]) {
-    const h = harness();
-    await h.queue(behavior);
-    assert.deepEqual(h.restored, [["keep me", images, "sending-tab"]]);
-    assert.equal(h.notices.at(-1).type, "warning");
+for (const outcome of ["none", "old entry", "new entry", "previous SSE append", "queue after reply", "queue before reply", "old queue", "external start", "user SSE", "history failure", "stopped POST", "late terminal"]) test(`ambiguous delivery never resends: ${outcome}`, async (t) => {
+  const f = await opened(t, {}, (f) => { if (["old entry", "new entry"].includes(outcome)) f.transcript([deliveredImage], ["old"]); });
+  if (outcome === "previous SSE append") { f.emit(evt("agent_start")); f.emit(evt("message_end", { message: deliveredImage })); f.get().setAgentRunning(false); f.view.flush(); }
+  if (outcome === "old queue") f.emit(evt("queue_update", queue(["keep me"])));
+  const post = Promise.withResolvers();
+  f.server.command = (c) => c.type === "prompt" ? post.promise : reply({});
+  const sending = f.get().handleSend("keep me", attached); await f.flush();
+  if (outcome === "queue before reply") f.emit(evt("queue_update", queue(["keep me"])));
+  if (outcome === "stopped POST") await f.get().handleAbort();
+  post.reject(new TypeError("Failed to fetch")); await sending;
+  assert.deepEqual(f.restored, []);
+  if (["queue after reply", "old queue"].includes(outcome)) f.emit(evt("queue_update", queue(["keep me"])));
+  if (outcome === "queue after reply") {
+    f.server.command = () => reply(queue([{ text: "keep me", images: [image] }]));
+    await f.get().handleRecallQueue(); f.emit(evt("prompt_done"));
+  }
+  if (outcome === "external start") f.emit(evt("agent_start"));
+  if (outcome === "user SSE") f.emit(evt("message_end", { message: deliveredImage }));
+  if (outcome === "previous SSE append") f.transcript([deliveredImage], ["previous"]);
+  if (outcome === "new entry") f.transcript([deliveredImage, user([{ type: "text", text: "keep me" }, { type: "image", source: { type: "url", url: "/deferred" } }])], ["old", "new"]);
+  if (outcome === "history failure") f.server.history = () => { throw new Error("offline"); };
+  if (outcome === "late terminal") {
+    f.server.status = status({ isPromptRunning: true });
+    await f.flush(800); await f.flush(20_001); assert.deepEqual(f.restored, []);
+    f.emit(evt("prompt_done")); f.server.status = status();
+  }
+  await f.flush(800);
+  if (outcome === "queue after reply") assertRestored(f, "keep me", [image]);
+  else if (["new entry", "queue before reply", "user SSE"].includes(outcome)) assert.deepEqual(f.restored, []);
+  else { assertRestored(f, "keep me", [image]); assert.equal(f.get().notices.at(-1).type, "warning"); }
+  assert.equal(f.commands().filter((cmd) => cmd.type === "prompt").length, 1);
+  if (outcome === "none") assert.deepEqual(f.get().messages, []);
+});
+
+for (const edge of ["queued", "delivered", "new run"]) test(`queued ACK rolls back only its own optimistic bubble: ${edge}`, async (t) => {
+  const f = await opened(t), post = Promise.withResolvers();
+  f.server.command = (c) => c.type === "prompt" && c.message === "keep me" ? post.promise : reply({});
+  const sending = f.get().handleSend("keep me"); await f.flush();
+  if (edge === "delivered") f.emit(evt("message_end", { message: user() }));
+  if (edge === "new run") { f.emit(evt("prompt_done")); await f.get().handleRecallQueue(); await f.get().handleSend("newer"); }
+  post.resolve(reply({ queued: true })); await sending; f.view.flush();
+  assert.deepEqual(f.get().messages.map((m) => m.content), edge === "queued" ? [] : [edge === "delivered" ? "keep me" : "newer"]);
+  assert.equal(f.get().agentRunning, edge === "new run"); assert.deepEqual(f.restored, []);
+});
+
+test("ambiguous steer and follow-up restore immediately, and use atomic prompt streaming behavior", async (t) => {
+  const f = await opened(t); f.server.command = () => { throw new TypeError("offline"); };
+  for (const [behavior, send] of [["steer", f.get().handleSteer], ["followUp", f.get().handleFollowUp]]) {
+    f.restored.length = 0; await send("keep me", attached); f.view.flush(); assertRestored(f, "keep me", [image]);
+    assert.equal(f.get().notices.at(-1).type, "warning"); assert.equal(f.commands().at(-1).streamingBehavior, behavior);
   }
 });
 
-test("a new matching persisted user entry proves delivery, an old identical entry does not", async () => {
-  for (const landed of [false, true]) {
-    const h = harness();
-    const message = { role: "user", content: [{ type: "text", text: "keep me" }, { type: "image", data: images[0].data, mimeType: "image/png" }] };
-    h.bindings.loadedHistoryRef.current = { messages: [message], entryIds: ["old"] };
-    h.bindings.fetch = async () => ({ ok: true, json: async () => ({ context: { messages: landed ? [message, { ...message, content: [{ type: "text", text: "keep me" }, { type: "image", source: { type: "url", url: "/deferred-image" } }] }] : [message], entryIds: landed ? ["old", "new"] : ["old"] } }) });
-    // callbacks capture fetch when created, just as a mounted hook does.
-    if (h.bindings.recoverUnconfirmedPrompt) h.bindings.recoverUnconfirmedPrompt = callback("recoverUnconfirmedPrompt", h.bindings);
-    await h.send();
-    await h.finish();
-    assert.equal(h.restored.length, landed ? 0 : 1);
+for (const boundary of ["normal", "session", "unmount", "model", "custom", "ordinary"]) test(`blocking startup UI uses one full-ready refresh: ${boundary}`, async (t) => {
+  const f = await opened(t), ready = Promise.withResolvers();
+  f.server.command = ({ type, waitUntilReady }) => type === "get_state" && waitUntilReady ? ready.promise
+    : reply(type === "get_commands" ? { commands: [{ name: "late-command" }] } : type === "get_tools" ? []
+      : type === "set_model" ? { provider: "test", id: "choice", thinkingLevel: "off" } : { startupPending: boundary !== "ordinary" });
+  const confirm = box("confirm", "first"), customPanel = box("custom", "first");
+  if (boundary === "custom") {
+    f.emit(customPanel); await f.get().sendExtensionCustomInput(customPanel, "\r"); await f.get().sendExtensionCustomInput(customPanel, "more");
+  } else {
+    f.emit(confirm); assert.equal(f.get().extensionDialog.id, "first");
+    const answer = f.get().respondToExtensionUi(confirm, { confirmed: true }); f.view.flush();
+    assert.equal(f.get().extensionDialog, null); await answer;
+    const second = box("confirm", "second"); f.emit(second); await f.get().respondToExtensionUi(second, { confirmed: true });
+  }
+  assert.ok(f.attention.length);
+  assert.equal(f.commands().filter((c) => c.type === "get_state" && c.waitUntilReady).length, boundary === "ordinary" ? 0 : 1);
+  assert.equal(f.get().thinkingLevel, "medium");
+  if (boundary === "session") f.get().sessionIdRef.current = "new-session";
+  if (boundary === "unmount") f.view.stop();
+  if (boundary === "model") { f.emit(evt("agent_start")); await f.get().handleModelChange("test", "choice"); }
+  ready.resolve(reply({ model: { provider: "test", id: "ready" }, thinkingLevel: "high", systemPrompt: "after dialogs", contextUsage: usage(5) })); await f.flush();
+  const applies = boundary === "normal" || boundary === "custom";
+  assert.deepEqual(f.get().currentModel, selection(applies ? "ready" : boundary === "model" ? "choice" : "old"));
+  assert.equal(f.get().thinkingLevel, applies ? "high" : boundary === "model" ? "off" : "medium");
+  if (applies) {
+    assert.equal(f.get().systemPrompt, "after dialogs"); assert.deepEqual(f.get().slashCommands, [{ name: "late-command" }]);
+    assert.equal(f.commands().at(-1).type, "get_tools");
   }
 });
 
-test("persisting a previous same-text SSE append is not proof of a later send", async () => {
-  const h = harness();
-  const prior = { role: "user", content: [{ type: "text", text: "keep me" }, { type: "image", data: images[0].data, mimeType: "image/png" }] };
-  const anchor = { role: "assistant", content: [] };
-  h.bindings.loadedHistoryRef.current = { messages: [anchor, prior], entryIds: ["anchor"] };
-  h.bindings.fetch = async () => ({ ok: true, json: async () => ({ context: { messages: [anchor, prior], entryIds: ["anchor", "previous-user"] } }) });
-  h.bindings.recoverUnconfirmedPrompt = callback("recoverUnconfirmedPrompt", h.bindings);
-  await h.send(); await h.finish();
-  assert.equal(h.restored.length, 1);
+test("extension UI reconnect retains live objects and FIFO while clearing closed requests", async (t) => {
+  const f = await opened(t);
+  f.emit(box("confirm", "a")); f.emit(box("confirm", "b")); f.emit(box("confirm", "c"));
+  f.emit(box("custom", "x")); f.emit(box("custom", "y"));
+  const a = f.get().extensionDialog;
+  f.ready({ pendingExtensionUiIds: ["a", "c", "y"] });
+  f.emit({ ...box("confirm", "a"), title: "replay" }); assert.equal(f.get().extensionDialog, a);
+  f.emit(evt("extension_ui_closed", { id: "a" })); assert.equal(f.get().extensionDialog.id, "c");
+  assert.equal(f.get().extensionCustomUi.id, "y");
+  f.emit(box("custom", "z")); f.emit({ ...box("custom", "y"), title: "updated" });
+  assert.equal(f.get().extensionCustomUi.title, "updated");
+  f.emit({ ...box("custom", "z"), closed: true }); f.emit(evt("extension_ui_closed", { id: "y" })); assert.equal(f.get().extensionCustomUi, null);
 });
 
-test("failed history read returns a warning, and late finishes cannot alter a newer run", async () => {
-  const h = harness();
-  h.bindings.fetch = async () => { throw new Error("offline"); };
-  if (h.bindings.recoverUnconfirmedPrompt) h.bindings.recoverUnconfirmedPrompt = callback("recoverUnconfirmedPrompt", h.bindings);
-  await h.send();
-  h.bindings.promptRunIdRef.current = 2;
-  await h.finish();
-  assert.equal(h.restored.length, 0);
-  h.bindings.promptRunIdRef.current = 1;
-  await h.finish();
-  assert.equal(h.restored.length, 1);
-  assert.equal(h.notices.at(-1).type, "warning");
+for (const edge of ["normal", "stop", "SSE failure", "reported", "newer bash"]) test(`local shell admission and recovery: ${edge}`, async (t) => {
+  const f = browser(t), view = draft(f), hold = Promise.withResolvers();
+  f.server.command = (c) => c.type !== "bash" ? reply({}) : edge === "reported" ? error("hook failed", { code: "extension_reported" }, 500) : hold.promise;
+  const sending = view.result.handleSend("!pwd"); await f.flush();
+  assert.deepEqual(f.commands(), []);
+  if (edge === "stop") await view.result.handleAbort();
+  if (edge === "SSE failure") f.emit(evt("startup_error", { errorMessage: "connection failed" }));
+  else f.ready();
+  await f.flush();
+  if (edge === "newer bash") { const { id } = f.commands()[0]; f.emit(bash(id, 10)); f.emit(bash("B", 20)); }
+  hold.resolve(reply({})); await sending; await f.flush();
+  assert.equal(f.commands().some((c) => c.type === "bash"), !["stop", "SSE failure"].includes(edge));
+  if (["stop", "SSE failure", "reported"].includes(edge)) assertRestored(f, "!pwd", undefined, f.draftKey);
+  else assert.deepEqual(f.restored, []);
+  if (edge === "reported") assert.deepEqual(view.result.notices, []);
+  if (edge === "newer bash") { assert.equal(view.result.bashRunning, true); assert.equal(view.result.pendingBash.id, "B"); }
 });
 
-test("the run's own user message_end proves delivery even when history later lacks it", async () => {
-  const h = harness();
-  await h.send();
-  h.bindings.agentRunningRef.current = false; // receipt is read before the reducer; skip rendering here
-  h.event({ type: "message_end", message: { role: "user", content: [{ type: "text", text: "keep me" }, { type: "image", data: images[0].data, mimeType: "image/png" }] } });
-  await h.finish();
-  assert.deepEqual(h.restored, []);
+test("a restored background bash run requests its live output even before the sidebar reports it", async (t) => {
+  const f = await opened(t, { isVisiblePane: false }, (f) => { f.server.status = status({ isBashRunning: true }); });
+  assert.equal(f.get().bashRunning, true);
+  assert.equal(f.sources.length, 1);
+  f.ready(); f.emit(bash()); assert.equal(f.get().pendingBash.liveOutput, "A");
 });
 
-test("Stop during a POST that then fails still verifies and returns the prompt", async () => {
-  const h = harness();
-  h.bindings.sendAgentCommand = async () => {
-    h.bindings.promptRunGateRef.current.cancel(1); // the user pressed Stop meanwhile
-    throw new TypeError("Failed to fetch");
-  };
-  await h.send();
-  assert.equal(h.restored.length, 0, "nothing is returned before the server is idle");
-  await h.finish();
-  assert.deepEqual(h.restored, [["keep me", images, "sending-tab"]]);
+for (const stage of ["sleeping", "status", "history"]) test(`remote bash replaces only older output and fences its ${stage} wait`, async (t) => {
+  const f = await opened(t), held = Promise.withResolvers();
+  for (const bad of [{ id: 1 }, { startedAt: "10" }, { startedAt: null }, { output: null }]) f.emit({ ...bash(), ...bad });
+  assert.equal(f.get().bashRunning, false);
+  f.emit(bash()); f.emit(bash("A", 10, "latest")); f.emit(bash("old", 5));
+  assert.equal(f.get().pendingBash.liveOutput, "latest");
+  await f.get().handleSend("!!pwd"); assertRestored(f, "!!pwd"); f.view.flush(); assert.equal(f.get().notices.at(-1).message, "chat.bashBusy");
+  const history = () => Response.json(f.server.snapshot);
+  const first = { role: "bashExecution", command: "pwd", output: "A result" }, second = { ...first, output: "B result" };
+  f.transcript([first]);
+  if (stage === "status") f.server.agent = () => held.promise;
+  if (stage === "history") f.server.history = () => held.promise;
+  if (stage !== "sleeping") await f.flush(1_000);
+  f.server.agent = () => Response.json(f.server.status); f.server.history = history; f.server.status = status({ isBashRunning: true });
+  f.emit(bash("B", 20)); held.resolve(stage === "status" ? Response.json(status()) : history()); await f.flush();
+  f.emit(bash("A", 10)); assert.equal(f.get().pendingBash.startedAt, 20); assert.equal(f.get().pendingBash.liveOutput, "B");
+  assert.deepEqual(f.get().messages, [first]);
+  await f.flush(1_000); assert.equal(f.get().bashRunning, true);
+  const reads = f.count("history"); f.emit(evt("message_end", { message: custom("idle") })); await f.flush(); assert.equal(f.count("history"), reads);
+  f.server.status = status(); f.transcript([first, second, custom("idle")]); await f.flush(1_000);
+  f.emit(bash("B", 20)); f.emit(bash("A", 10)); assert.equal(f.get().pendingBash, null); assert.equal(f.get().bashRunning, false);
+  assert.deepEqual(f.get().messages, [first, second, custom("idle")]);
 });
 
-test("a late parked ACK after Recall + resend leaves the newer run's state alone", async () => {
-  const h = harness();
-  h.bindings.sendAgentCommand = async () => {
-    // Recall + resend happened while this reply was in flight.
-    h.bindings.promptRunIdRef.current = 2;
-    h.bindings.rpcPromptPendingRef.current = true;
-    h.bindings.optimisticUserMessageKeyRef.current = "newer";
-    return { queued: true };
-  };
-  await h.send();
-  assert.equal(h.bindings.rpcPromptPendingRef.current, true);
-  assert.equal(h.bindings.optimisticUserMessageKeyRef.current, "newer");
-  assert.equal(h.messages().length, 0, "the recalled prompt's own bubble is dropped");
-});
-}
-
-// === session-active-time.test.mjs ===
-{
-const text = await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8");
-const source = ts.createSourceFile("hook.ts", text, ts.ScriptTarget.Latest, true);
-function callback(name, bindings) {
-  let found;
-  function visit(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) found = node.initializer.arguments[0];
-    ts.forEachChild(node, visit);
+for (const action of ["clear_queue", "abort", "abort_bash", "late abort"]) test(`queue recall restores ordered text/images once: ${action}`, async (t) => {
+  const f = await opened(t), hold = Promise.withResolvers();
+  if (action === "abort_bash") f.emit(bash());
+  else if (action === "abort") f.emit(evt("agent_start"));
+  f.emit(evt("queue_update", queue(["first"], ["second"])));
+  const recalled = queue([{ text: "first", images: [image] }], ["second"]);
+  if (action === "late abort") {
+    f.server.command = ({ type }) => type === "prompt" ? hold.promise : reply(f.commands().filter((c) => c.type === "abort").length > 1 ? recalled : queue());
+    const sending = f.get().handleSend("stop me"); await f.flush(); await f.get().handleAbort(); hold.resolve(reply({})); await sending;
+    assert.deepEqual(f.commands().map((c) => c.type), ["prompt", "abort", "abort"]);
+  } else {
+    f.server.command = () => reply(recalled);
+    await (action === "clear_queue" ? f.get().handleRecallQueue() : f.get().handleAbort());
+    assert.deepEqual(f.commands(), [{ type: action }]);
   }
-  visit(source);
-  const js = ts.transpileModule(`return (${found.getText(source)});`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  return new Function(...Object.keys(bindings), js)(...Object.values(bindings));
-}
+  f.view.flush(); assertRestored(f, "first\n\nsecond", [image]);
+  assert.deepEqual(f.get().queuedMessages, action === "abort_bash" ? queue(["first"], ["second"]) : queue());
+});
 
-test("active time merges only the same session, with either live or snapshot leading", () => {
-  for (const override of [null, { sessionId: "one" }]) {
-    for (const [snapshot, live, expected] of [
-      [100, { sessionId: "one", value: 200 }, 200],
-      [300, { sessionId: "one", value: 200 }, 300],
-      [100, { sessionId: "two", value: 900 }, 100],
-      [100, null, 100],
-      [undefined, null, undefined],
-    ]) {
-      const data = { sessionId: "one", totalActiveMs: snapshot, context: { messages: [] } };
-      const messages = [{}];
-      const mergedSessionStats = callback("mergedSessionStats", {
-        hasSessionStatsOverride: Boolean(override),
-        data,
-        messages,
-        mergeSessionStats: () => ({ tokens: { total: 1 } }),
-      })();
-      const stats = callback("sessionStats", {
-        data,
-        liveActiveTime: live, sessionStatsOverride: override, contextUsage: null,
-        messages, sessionIdRef: { current: "one" }, session: { id: "one" },
-        mergedSessionStats,
-      })();
-      assert.equal(stats.totalActiveMs, expected);
-    }
+test("builtin /compact detaches from the composer and restores failed input on the next tick", async (t) => {
+  const f = await opened(t), hold = Promise.withResolvers(); f.server.command = (c) => c.type === "compact" ? hold.promise : reply({});
+  assert.deepEqual(await f.get().handleBuiltinSlashCommand("/compact keep decisions"), { handled: true, action: "compact" });
+  f.view.flush(); assert.equal(f.get().isCompacting, true); assert.equal(f.get().loading, false); assert.deepEqual(f.get().notices, []);
+  await f.get().handleAbortCompaction();
+  assert.deepEqual(f.commands(), [{ type: "compact", customInstructions: "keep decisions" }, { type: "abort_compaction" }]);
+  hold.resolve(error("summary failed")); await f.flush();
+  assert.deepEqual(f.restored, []); assert.equal(f.get().compactError, "summary failed"); assert.equal(f.get().isCompacting, false);
+  await f.flush(1); assertRestored(f, "/compact keep decisions");
+});
+
+test("builtins preserve no-session errors, dispatch arguments, busy gates and unknown command fallthrough", async (t) => {
+  const f = await opened(t), command = (text) => f.get().handleBuiltinSlashCommand(text);
+  f.get().sessionIdRef.current = null;
+  for (const [name, suffix] of [["compact", " to compact"], ["reload", " to reload"], ["name", " to name"], ["clone", " to clone"], ["bug", " to report"], ["session", ""], ["copy", ""], ["auto-compact", ""]]) {
+    assert.deepEqual(await command(`/${name}`), { handled: true, error: `No active session${suffix}` });
   }
+  assert.deepEqual(await command("/constructor"), { handled: false }); assert.deepEqual(await command("hello"), { handled: false });
+  assert.deepEqual(f.commands(), []); f.get().sessionIdRef.current = f.sid;
+  f.emit(evt("agent_start")); assert.match((await command("/clone")).error, /Cannot clone/); assert.match((await command("/bug")).error, /Cannot report/);
+  f.emit(evt("agent_settled")); await f.flush();
+  f.server.command = ({ type }) => reply({ get_state: { autoCompactionEnabled: false }, clone: { newSessionId: "copy" }, bug_report: { delivery: "upload", id: "report" } }[type]);
+  assert.match((await command("/name")).error, /Usage/); assert.match((await command("/name  new name  ")).message, /new name/);
+  assert.equal((await command("/session")).action, "openSessionStats");
+  assert.match((await command("/auto-compact")).message, /enabled/); assert.match((await command("/clone")).message, /Cloned/);
+  assert.match((await command("/bug   details")).message, /report/); assert.match((await command("/reload")).message, /Reloaded/);
+  assert.deepEqual(f.commands().slice(0, 7), [{ type: "set_session_name", name: "new name" }, { type: "get_session_stats" }, { type: "get_state" }, { type: "set_auto_compaction", enabled: true }, { type: "clone", leafId: null }, { type: "bug_report", hint: "details" }, { type: "reload" }]);
+  assert.deepEqual(f.commands().slice(7).map((c) => c.type), ["get_tools", "get_commands"]);
 });
-
-test("live timing follows session/run/mount guards and only grows, even without context usage", () => {
-  const updates = [];
-  const bindings = {
-    sessionHookMountedRef: { current: true }, sessionIdRef: { current: "one" },
-    promptRunIdRef: { current: 2 }, contextUsageAppliedIdRef: { current: 0 },
-    setLiveActiveTime: (value) => updates.push(value), setContextUsage: () => {},
-  };
-  const apply = callback("applyContextUsage", bindings);
-  apply(undefined, "one", 2, 1, 200);
-  apply(undefined, "two", 2, 2, 900);
-  apply(undefined, "one", 1, 2, 900);
-  apply(undefined, "one", 2, 1, 900); // out-of-order request ids are fine: the value merges by max
-  apply(undefined, "one", 2, 3, 500); // an older, smaller live value never lowers it
-  bindings.sessionHookMountedRef.current = false;
-  apply(undefined, "one", 2, 4, 1200);
-  const final = updates.reduce((prev, update) => typeof update === "function" ? update(prev) : update, null);
-  assert.equal(updates.length, 3);
-  assert.deepEqual(final, { sessionId: "one", value: 900 });
-  assert.match(text, /applyContextUsage\(state\?\.contextUsage, sid, runId, usageRequestId, state\?\.totalActiveMs\)/);
-  assert.ok(text.includes('?systemPrompt=0'));
-});
-}
-
-// === session-start-dialog.test.mjs ===
-{
-const source = await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8");
-const file = ts.createSourceFile("hook.ts", source, ts.ScriptTarget.Latest, true);
-function callback(name, scope) {
-  function find(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(file) === name) return node.initializer.arguments[0];
-    return ts.forEachChild(node, find);
-  }
-  const js = ts.transpileModule(`return (${find(file).getText(file)});`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  return new Function("scope", `with(scope) { ${js} }`)(scope);
-}
-const ref = (current) => ({ current });
-function fixture() {
-  const calls = [];
-  const ready = Promise.withResolvers();
-  const scope = {
-    startupRefreshRef: ref(null), sessionHookMountIdRef: ref(1), sessionHookMountedRef: ref(true),
-    sessionIdRef: ref("s"), endedSessionRef: ref(null), modelSelectionVersionRef: ref(0),
-    modelSwitchPendingRef: ref(false), modelSelectionAppliedIdRef: ref(0),
-    newSessionModelOverrideRef: ref(null), thinkingLevelOverrideRef: ref(null),
-    promptRunIdRef: ref(0), contextUsageRequestIdRef: ref(0),
-    setExtensionDialogs: (update) => calls.push(["dialogs", update([{ id: "dialog" }])]),
-    sendAgentCommand: async (sid, cmd) => {
-      calls.push(["command", sid, cmd]);
-      if (cmd.type === "get_state") return ready.promise;
-      if (cmd.type === "get_commands") return { commands: ["late-command"] };
-      return { startupPending: true };
-    },
-    loadTools: async () => calls.push(["tools"]),
-    console: { error: (...args) => calls.push(["error", ...args]) },
-  };
-  for (const name of ["setSlashCommands", "setSystemPrompt", "setAutoCompactionEnabled", "applyContextUsage",
-    "setCurrentModelOverride", "setPendingModel", "setNewSessionDefaultModel", "setNewSessionModel", "setThinkingLevel", "invalidateModelsClientCache"]) {
-    scope[name] = (...args) => calls.push([name, ...args]);
-  }
-  scope.refreshStartupState = callback("refreshStartupState", scope);
-  return { scope, calls, ready, respond: callback("respondToExtensionUi", scope) };
-}
-const finalState = { model: { provider: "late", id: "model" }, thinkingLevel: "high", systemPrompt: "after dialogs", autoCompactionEnabled: true };
-const tick = () => new Promise(setImmediate);
-
-test("answering startup UI removes the dialog immediately and coalesces a full-ready refresh through subsequent dialogs", async () => {
-  const f = fixture();
-  await f.respond({ id: "dialog" }, { confirmed: true });
-  assert.deepEqual(f.calls[0], ["dialogs", []]);
-  const read = f.calls.find(([type, , cmd]) => type === "command" && cmd.type === "get_state");
-  assert.equal(read[2].waitUntilReady, true);
-  assert.ok(!f.calls.some(([type]) => type === "setThinkingLevel"));
-  await f.respond({ id: "second" }, { confirmed: true });
-  assert.equal(f.calls.filter(([type, , cmd]) => type === "command" && cmd.type === "get_state").length, 1);
-  f.ready.resolve(finalState);
-  await tick();
-  assert.deepEqual(f.calls.find(([type]) => type === "setCurrentModelOverride"), ["setCurrentModelOverride", { provider: "late", modelId: "model" }]);
-  assert.ok(f.calls.some(([type, value]) => type === "setThinkingLevel" && value === "high"));
-  assert.ok(f.calls.some(([type, value]) => type === "setSystemPrompt" && value === "after dialogs"));
-  assert.deepEqual(f.calls.find(([type]) => type === "setSlashCommands"), ["setSlashCommands", ["late-command"]]);
-  assert.ok(f.calls.some(([type]) => type === "tools"));
-  assert.equal(f.scope.startupRefreshRef.current, null);
-});
-
-for (const changed of ["session", "mount", "selection"]) {
-  test(`late startup refresh cannot overwrite a newer ${changed}`, async () => {
-    const f = fixture();
-    const reading = f.scope.refreshStartupState("s");
-    if (changed === "session") f.scope.sessionIdRef.current = "other";
-    if (changed === "mount") f.scope.sessionHookMountIdRef.current++;
-    if (changed === "selection") f.scope.modelSelectionVersionRef.current++;
-    f.ready.resolve(finalState);
-    await reading;
-    assert.ok(!f.calls.some(([type]) => type === "setCurrentModelOverride" || type === "setThinkingLevel"));
-  });
-}
-
-test("ordinary extension UI answers do not trigger startup refreshes", async () => {
-  const f = fixture();
-  f.scope.sendAgentCommand = async () => ({ startupPending: false });
-  f.scope.refreshStartupState = () => assert.fail("not startup UI");
-  await f.respond({ id: "dialog" }, { cancelled: true });
-});
-
-test("startup custom input also refreshes final state without blocking further keystrokes", async () => {
-  const f = fixture();
-  await callback("sendExtensionCustomInput", f.scope)({ id: "custom" }, "\r");
-  assert.ok(f.calls.some(([type, , cmd]) => type === "command" && cmd.type === "get_state" && cmd.waitUntilReady));
-  f.ready.resolve(finalState);
-  await tick();
-});
-}
-
-// === bash-command.test.mjs ===
-{
-const { dispatchBashRun } = await jiti.import("@/lib/prompt-run-control.ts");
-const { AgentCommandError, EXTENSION_REPORTED_CODE } = await jiti.import("@/lib/agent-client.ts");
-const file = ts.createSourceFile("hook.ts", await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-function find(root, name) {
-  if (ts.isVariableDeclaration(root) && root.name.getText(file) === name) return root;
-  return ts.forEachChild(root, (child) => find(child, name));
-}
-function callback(name, bindings) {
-  const node = find(file, name);
-  const js = ts.transpileModule(`return (${node.initializer.arguments[0].getText(file)});`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  return new Function(...Object.keys(bindings), js)(...Object.values(bindings));
-}
-const noop = () => {};
-function setup() {
-  const ready = Promise.withResolvers();
-  const calls = [], restored = [], notices = [];
-  const bindings = {
-    agentRunningRef: { current: false }, bashRunningRef: { current: false }, bashAbortRequestedRef: { current: false },
-    bashRunRef: { current: { id: null, settled: true } }, bashRecoveryIdRef: { current: 0 },
-    endedSessionRef: { current: false }, idleMessageReadRef: { current: { dirty: false } }, refreshIdleMessages: noop,
-    localAppendSeqRef: { current: 0 },
-    sessionIdRef: { current: null }, session: null, ensureNewSession: async () => "new-session",
-    ensureEventsConnected: async (sid) => { calls.push(["connect", sid]); await ready.promise; },
-    sendAgentCommand: async (sid, command) => calls.push(["send", sid, command]),
-    loadSession: async (sid) => calls.push(["load", sid]), promoteNewSession: noop,
-    setPendingBash: noop, setBashRunning: noop, dispatchBashRun,
-    restoreSubmission: (...args) => restored.push(args), composerDraftKey: "original-draft",
-    addNotice: (notice) => notices.push(notice), t: (key) => key, console: { error: noop }, AgentCommandError, EXTENSION_REPORTED_CODE,
-  };
-  return { bindings, ready, calls, restored, notices, run: () => callback("executeBash", bindings)("pwd", false) };
-}
-
-test("busy ! input is explicitly refused with a notice and kept in the original draft", async () => {
-  for (const flag of ["agentRunningRef", "bashRunningRef"]) {
-    const h = setup();
-    h.bindings[flag].current = true;
-    await callback("handleSend", h.bindings)("!!pwd");
-    assert.deepEqual(h.calls, []);
-    assert.deepEqual(h.restored, [["!!pwd", undefined, "original-draft"]]);
-    assert.deepEqual(h.notices, [{ type: "warning", message: "chat.bashBusy" }]);
-  }
-});
-
-test("snapshots replace output and an old identical command's late snapshot is ignored", () => {
-  let pending = { id: "current", command: "pwd", startedAt: 1, excludeFromContext: false };
-  const handle = callback("handleAgentEvent", {
-    flushStreamDeltas: noop, unconfirmedPromptsRef: { current: new Map() }, promptRunIdRef: { current: 0 }, endedSessionRef: { current: false },
-    bashRunningRef: { current: true }, bashRunRef: { current: { id: "current", settled: false } }, sessionIdRef: { current: "observed" },
-    setPendingBash: (update) => { pending = update(pending); }, stripAnsi: (text) => text,
-  });
-  handle({ type: "bash_output", id: "current", command: "pwd", startedAt: 2, output: "first" });
-  handle({ type: "bash_output", id: "current", command: "pwd", startedAt: 2, output: "second" });
-  assert.equal(pending.liveOutput, "second");
-  assert.equal(pending.startedAt, 1);
-  handle({ type: "bash_output", id: "old", command: "pwd", startedAt: 0, output: "old" });
-  assert.equal(pending.liveOutput, "second");
-});
-
-test("an idle observer adopts another browser's snapshots and replaces its pending card with persisted history", async () => {
-  const delayed = [], history = [];
-  let pending = null, running = false, reads = 0, loads = 0, idleRefreshes = 0, serverRunning = true;
-  const bindings = {
-    sessionIdRef: { current: "observed" }, endedSessionRef: { current: null }, localAppendSeqRef: { current: 0 },
-    bashRunningRef: { current: false }, bashRecoveryIdRef: { current: 0 },
-    bashRunRef: { current: { id: null, settled: true } },
-    idleMessageReadRef: { current: { sid: "observed", dirty: false } },
-    refreshIdleMessages: () => { idleRefreshes++; bindings.idleMessageReadRef.current.dirty = false; },
-    flushStreamDeltas: noop, unconfirmedPromptsRef: { current: new Map() }, promptRunIdRef: { current: 0 },
-    setBashRunning: (value) => { running = value; },
-    setPendingBash: (value) => { pending = typeof value === "function" ? value(pending) : value; },
-    stripAnsi: (text) => text, BASH_STATE_RECONCILE_MS: 1000,
-    delay: () => new Promise((resolve) => delayed.push(resolve)),
-    fetch: async () => { reads++; return { ok: true, json: async () => ({ state: { isBashRunning: serverRunning } }) }; },
-    loadSession: async () => { loads++; history.splice(0, history.length, { role: "bashExecution", command: "pwd", output: "persisted output" }); },
-  };
-  bindings.waitForBashSettlement = callback("waitForBashSettlement", bindings);
-  bindings.resumeBash = callback("resumeBash", bindings);
-  const handle = callback("handleAgentEvent", bindings);
-  const snapshot = { type: "bash_output", id: "other-browser", command: "pwd", startedAt: 10, output: "first" };
-  const poll = async () => { assert.ok(delayed.length); delayed.shift()(); await new Promise((resolve) => setImmediate(resolve)); };
-
-  for (const invalid of [{ ...snapshot, id: 1 }, { ...snapshot, output: null }, { ...snapshot, startedAt: "10" }, { ...snapshot, startedAt: NaN }]) handle(invalid);
-  assert.equal(running, false);
-  handle(snapshot);
-  assert.equal(running, true, "a snapshot starts observation even without a local send or remount");
-  assert.equal(pending.liveOutput, "first");
-  handle({ ...snapshot, output: "second" });
-  handle({ ...snapshot, id: "old", output: "wrong command" });
-  assert.equal(pending.liveOutput, "second");
-  assert.equal(delayed.length, 1, "chunks do not restart the settlement poll");
-  await poll();
-  assert.equal(reads, 1);
-  assert.equal(loads, 0);
-  assert.equal(running, true);
-  serverRunning = false;
-  bindings.idleMessageReadRef.current.dirty = true;
-  await poll();
-  assert.equal(running, false);
-  assert.equal(bindings.bashRunningRef.current, false);
-  assert.equal(pending, null);
-  assert.deepEqual(history, [{ role: "bashExecution", command: "pwd", output: "persisted output" }]);
-  assert.equal(loads, 1);
-  assert.equal(idleRefreshes, 1, "idle extension messages deferred during bash are resumed");
-  handle({ ...snapshot, output: "late output" });
-  assert.equal(pending, null, "late snapshots must not resurrect a settled command");
-  assert.equal(delayed.length, 0);
-  handle({ ...snapshot, id: "next-command", startedAt: 20, output: "new output" });
-  assert.equal(running, true);
-  assert.equal(pending.id, "next-command");
-  await poll();
-  assert.equal(running, false);
-  assert.equal(pending, null);
-});
-
-for (const oldWait of ["sleeping", "status", "history"]) {
-  test(`an observer follows B without seeing idle after A, fencing A's ${oldWait} wait`, async () => {
-    const delayed = [], persisted = [], history = [];
-    const stale = Promise.withResolvers();
-    let pending = null, running = false, serverRunning = true, reads = 0, loads = 0;
-    const bindings = {
-      sessionIdRef: { current: "observed" }, endedSessionRef: { current: null }, localAppendSeqRef: { current: 0 },
-      bashRunningRef: { current: false }, bashRecoveryIdRef: { current: 0 }, bashRunRef: { current: { id: null, settled: true } },
-      idleMessageReadRef: { current: { dirty: false } }, refreshIdleMessages: noop,
-      flushStreamDeltas: noop, unconfirmedPromptsRef: { current: new Map() }, promptRunIdRef: { current: 0 },
-      setBashRunning: (value) => { running = value; },
-      setPendingBash: (value) => { pending = typeof value === "function" ? value(pending) : value; },
-      stripAnsi: (text) => text, BASH_STATE_RECONCILE_MS: 1000,
-      delay: () => new Promise((resolve) => delayed.push(resolve)),
-      fetch: async () => {
-        const isBashRunning = serverRunning;
-        if (++reads === 1 && oldWait === "status") await stale.promise;
-        return { ok: true, json: async () => ({ state: { isBashRunning } }) };
-      },
-      loadSession: async () => {
-        const snapshot = [...persisted];
-        if (++loads === 1 && oldWait === "history") await stale.promise;
-        history.splice(0, history.length, ...snapshot);
-      },
-    };
-    bindings.waitForBashSettlement = callback("waitForBashSettlement", bindings);
-    bindings.resumeBash = callback("resumeBash", bindings);
-    const handle = callback("handleAgentEvent", bindings);
-    const tick = () => new Promise((resolve) => setImmediate(resolve));
-    const poll = async () => { assert.ok(delayed.length); delayed.shift()(); await tick(); };
-    const snapshot = (id, startedAt, output) => ({ type: "bash_output", id, command: "same command", startedAt, output });
-
-    handle(snapshot("A", 100, "A live"));
-    persisted.push({ role: "bashExecution", output: "A result" });
-    if (oldWait !== "sleeping") {
-      serverRunning = false;
-      await poll();
-    }
-    serverRunning = true; // A's idle interval is over before the observer can settle it.
-    const oldGeneration = bindings.bashRecoveryIdRef.current;
-    handle(snapshot("B", 200, "B live"));
-    assert.equal(pending.id, "B");
-    assert.equal(pending.liveOutput, "B live");
-    assert.equal(pending.startedAt, 200, "B has its own card identity, not A's start time");
-    assert.ok(bindings.bashRecoveryIdRef.current > oldGeneration);
-    if (oldWait === "sleeping") await poll();
-    else { stale.resolve(); await tick(); }
-    assert.equal(pending.id, "B", "A's late status/read must not clear B");
-    assert.equal(running, true);
-    assert.deepEqual(history, persisted, "A's result is shown through persisted history while B runs");
-    handle(snapshot("A", 100, "late A"));
-    handle(snapshot("B", 200, "B later"));
-    assert.equal(pending.liveOutput, "B later");
-    assert.equal(delayed.length, 1, "only B's settlement loop remains active");
-    await poll(); // Still busy, but now it is B, not A.
-    assert.equal(pending.id, "B");
-    persisted.push({ role: "bashExecution", output: "B result" });
-    serverRunning = false;
-    await poll();
-    assert.equal(pending, null);
-    assert.equal(running, false);
-    assert.deepEqual(history, persisted);
-    handle(snapshot("A", 100, "very late A"));
-    handle(snapshot("B", 200, "late B"));
-    assert.equal(pending, null, "neither finished command can be resurrected");
-  });
-}
-
-test("a local A response cannot settle or clear a newer observed B", async () => {
-  const h = setup();
-  const response = Promise.withResolvers();
-  let pending = null, running = false;
-  Object.assign(h.bindings, {
-    sessionIdRef: { current: "new-session" },
-    sendAgentCommand: async () => response.promise,
-    setPendingBash: (value) => { pending = typeof value === "function" ? value(pending) : value; },
-    setBashRunning: (value) => { running = value; },
-    flushStreamDeltas: noop, unconfirmedPromptsRef: { current: new Map() }, promptRunIdRef: { current: 0 }, stripAnsi: (text) => text,
-    waitForBashSettlement: () => { h.bindings.bashRecoveryIdRef.current++; },
-  });
-  h.ready.resolve();
-  const sending = h.run();
-  await new Promise((resolve) => setImmediate(resolve));
-  const handle = callback("handleAgentEvent", h.bindings);
-  const id = h.bindings.bashRunRef.current.id;
-  handle({ type: "bash_output", id, command: "pwd", startedAt: 100, output: "A" });
-  handle({ type: "bash_output", id: "B", command: "pwd", startedAt: 200, output: "B" });
-  assert.equal(pending.id, "B");
-  response.resolve();
-  await sending;
-  assert.equal(pending.id, "B");
-  assert.equal(running, true);
-  assert.equal(h.bindings.bashRunRef.current.settled, false);
-});
-
-test("a first ! command waits for SSE, and Stop during connection restores without sending", async () => {
-  for (const stop of [false, true]) {
-    const h = setup();
-    const running = h.run();
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(h.calls, [["connect", "new-session"]]);
-    h.bindings.bashAbortRequestedRef.current = stop;
-    h.ready.resolve();
-    await running;
-    assert.equal(h.calls.some((call) => call[0] === "send"), !stop);
-    assert.deepEqual(h.restored, stop ? [["!pwd", undefined, "original-draft"]] : []);
-  }
-});
-
-test("an SSE failure refuses the command rather than stranding an extension dialog", async () => {
-  const h = setup();
-  const running = h.run();
-  h.ready.reject(new Error("connection failed"));
-  await running;
-  assert.equal(h.calls.some((call) => call[0] === "send"), false);
-  assert.equal(h.notices.length, 1);
-  assert.deepEqual(h.restored, [["!pwd", undefined, "original-draft"]]);
-});
-
-test("a handler error already reported by the runner only restores the draft", async () => {
-  const h = setup();
-  h.ready.resolve();
-  h.bindings.sendAgentCommand = async () => { throw new AgentCommandError("hook failed", 500, EXTENSION_REPORTED_CODE); };
-  await h.run();
-  assert.deepEqual(h.notices, []);
-  assert.deepEqual(h.restored, [["!pwd", undefined, "original-draft"]]);
-});
-}
-
-// === client-runtime.test.mjs ===
-{
-const { applyToolClockEvent, endedToolClocks } = await jiti.import("@/lib/tool-clock.ts");
-const { toolPresentation } = await jiti.import("@/lib/tool-names.ts");
-
-const source = await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8");
-const between = (start, end) => source.slice(source.indexOf(start), source.indexOf(end));
-function evaluate(code, bindings, result = "") {
-  const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function(...Object.keys(bindings), `${js}\n${result}`)(...Object.values(bindings));
-}
-const noop = () => {};
-const ref = (current) => ({ current });
-const useCallback = (fn) => fn;
-
-function uiHarness() {
-  let dialogs = [];
-  let panels = [];
-  let clocks = new Map();
-  const bindings = {
-    useCallback, t: (key) => key, isBlockingExtensionUiRequest: () => false, addNotice: noop,
-    onAttentionNeeded: noop, opts: {},
-    setExtensionDialogs: (update) => { dialogs = update(dialogs); },
-    setExtensionCustomUis: (update) => { panels = update(panels); },
-    sessionIdRef: ref("session"), loadSession: noop, dispatch: noop,
-    cancelEventStreamGrace: noop, sdkAgentActiveRef: ref(false), rpcPromptPendingRef: ref(false),
-    agentRunningRef: ref(false), setAgentRunning: noop, setAgentPhase: noop, setRetryInfo: noop, handshakePhase: noop,
-    promptRunIdRef: ref(0),
-    setToolClocks: (update) => { clocks = typeof update === "function" ? update(clocks) : update; },
-    applyToolClockEvent, endedToolClocks, toolPresentation, setActiveToolResults: noop, onToolEnd: noop,
-    pendingToolProgressRef: ref(new Map()),
-  };
-  const request = evaluate(between("  const handleExtensionUiRequest", "  const flushStreamDeltas"), bindings, "return handleExtensionUiRequest;");
-  const event = (event) => evaluate(`switch (event.type) { ${between('      case "connected":', '      case "agent_start":')} ${between('      case "tool_execution_start":', '      case "queue_update":')} ${between('      case "extension_ui_closed":', '\n    }\n  }, [addNotice, opts.chatInputRef, applyContextUsage')} }`, { ...bindings, event });
-  return { request, event, bindings, dialogs: () => dialogs, panels: () => panels, clocks: () => clocks };
-}
-
-test("tool events freeze SDK durations until results arrive and reconnect replays only running clocks", (t) => {
-  let now = 1000;
-  t.mock.method(performance, "now", () => now);
-  const ui = uiHarness();
-  ui.event({ type: "tool_execution_start", toolCallId: "first", toolName: "bash" });
-  now = 6000;
-  ui.event({ type: "tool_execution_start", toolCallId: "second", toolName: "read" });
-  ui.event({ type: "tool_execution_end", toolCallId: "second", toolName: "read", durationMs: 1200 });
-  assert.deepEqual([...ui.clocks()], [["first", { startedAt: 1000 }], ["second", { durationMs: 1200 }]]);
-  ui.event({ type: "connected", isStreaming: true });
-  assert.deepEqual([...ui.clocks()], [["second", { durationMs: 1200 }]]);
-  now = 50000;
-  ui.event({ type: "tool_execution_start", toolCallId: "first", toolName: "bash", elapsedMs: 37400 });
-  assert.deepEqual(ui.clocks().get("first"), { startedAt: 12600 });
-});
-
-test("custom panels queue by id, update in place, and closing any id removes only that request", () => {
-  const ui = uiHarness();
-  const first = { method: "custom", id: "a", lines: ["first"] };
-  const second = { method: "custom", id: "b", lines: ["second"] };
-  ui.request(first);
-  ui.request(second);
-  const update = { ...second, lines: ["updated"] };
-  ui.request(update);
-  assert.deepEqual(ui.panels(), [first, update]);
-  ui.request({ ...second, closed: true });
-  assert.deepEqual(ui.panels(), [first]);
-  ui.event({ type: "extension_ui_closed", id: "a" });
-  assert.deepEqual(ui.panels(), []);
-});
-
-test("reconnect drops closed requests but retains live dialog objects and FIFO order on replay", () => {
-  const ui = uiHarness();
-  const stale = { method: "input", id: "stale" };
-  const live = { method: "input", id: "live", prefill: "original" };
-  ui.request(stale);
-  ui.request(live);
-  ui.request({ method: "custom", id: "stale-panel" });
-  ui.request({ method: "custom", id: "live-panel" });
-  ui.event({ type: "connected", isStreaming: false, pendingExtensionUiIds: ["live", "live-panel"] });
-  assert.equal(ui.dialogs()[0], live);
-  ui.request({ ...live, prefill: "must not reset input" });
-  assert.equal(ui.dialogs()[0], live);
-  assert.equal(ui.dialogs().length, 1);
-  assert.deepEqual(ui.panels().map((panel) => panel.id), ["live-panel"]);
-  ui.event({ type: "connected", isStreaming: false }); // Older server: leave live requests alone.
-  assert.equal(ui.dialogs()[0], live);
-  ui.event({ type: "connected", isStreaming: false, pendingExtensionUiIds: [] });
-  assert.deepEqual(ui.dialogs(), []);
-  assert.deepEqual(ui.panels(), []);
-});
-
-test("both navigation callers block busy sessions and only switch after successful navigation", async () => {
-  const calls = [];
-  let result = {};
-  const bindings = {
-    useCallback, endedSessionRef: ref(null), bashRunningRef: ref(false), agentRunningRef: ref(false), sessionRunningRef: ref(false),
-    isCompacting: false, navigationPendingRef: ref(false), idleMessageReadRef: ref({ dirty: false }), refreshIdleMessages: noop, historyBranchRef: ref(0), handleNavigateRef: ref(null), sessionIdRef: ref("session"), sessionHookMountedRef: ref(true),
-    sendAgentCommand: async () => { calls.push("navigate"); if (result instanceof Error) throw result; return result; },
-    setActiveLeafId: (id) => calls.push(["leaf", id]), loadContext: async () => { calls.push("context"); return {}; },
-    addNotice: () => calls.push("error"),
-  };
-  const code = between("  const handleLeafChange", "  const handleModelChange");
-  const make = () => evaluate(code, bindings, "return [handleLeafChange, handleNavigate];");
-  for (const flag of ["bashRunningRef", "agentRunningRef", "sessionRunningRef", "isCompacting"]) {
-    if (flag === "isCompacting") bindings[flag] = true;
-    else bindings[flag].current = true;
-    for (const navigate of make()) assert.equal(await navigate("leaf"), false);
-    assert.deepEqual(calls, []);
-    assert.equal(bindings.historyBranchRef.current, 0);
-    if (flag === "isCompacting") bindings[flag] = false;
-    else bindings[flag].current = false;
-  }
-  const [navigate, alias] = make();
-  assert.equal(navigate, alias);
-  for (const outcome of [new Error("server refused"), { cancelled: true }, { aborted: true }]) {
-    result = outcome;
-    assert.equal(await navigate("leaf"), false);
-    assert.ok(!calls.includes("context"));
-    assert.ok(!calls.some(Array.isArray));
-    calls.length = 0;
-  }
-  result = {};
-  const branch = bindings.historyBranchRef.current;
-  assert.equal(await navigate("leaf"), true);
-  assert.equal(bindings.historyBranchRef.current, branch + 1);
-  assert.deepEqual(calls, ["navigate", ["leaf", "leaf"], "context"]);
-  for (const stale of ["session", "unmount", "no-context", "no-session", "concurrent"]) {
-    calls.length = 0;
-    bindings.sessionIdRef.current = stale === "no-session" ? null : "session";
-    bindings.sessionHookMountedRef.current = stale !== "unmount";
-    bindings.navigationPendingRef.current = stale === "concurrent";
-    bindings.sendAgentCommand = async () => {
-      calls.push("navigate");
-      if (stale === "session") bindings.sessionIdRef.current = "other";
-      return {};
-    };
-    bindings.loadContext = async () => undefined;
-    assert.equal(await make()[0]("leaf"), false, stale);
-    if (stale !== "no-context") assert.ok(!calls.some(Array.isArray), stale);
-  }
-});
-
-test("context usage fences applied replies, not failed newer requests, and checks session/run/mount", () => {
-  const values = [];
-  const bindings = {
-    useCallback, sessionHookMountedRef: ref(true), sessionIdRef: ref("session"), promptRunIdRef: ref(1),
-    contextUsageAppliedIdRef: ref(0), keepContextUsage: (_prev, next) => next,
-    setContextUsage: (update) => values.push(update(null)),
-  };
-  const apply = evaluate(between("  const applyContextUsage", "  const loadSession"), bindings, "return applyContextUsage;");
-  apply(undefined, "session", 1, 2); // Newer non-usage/failed reply must not fence a good older one.
-  apply({ tokens: 10 }, "session", 1, 1);
-  apply({ tokens: 30 }, "session", 1, 3);
-  apply({ tokens: 20 }, "session", 1, 2);
-  apply({ tokens: 40 }, "other-session", 1, 4);
-  apply({ tokens: 50 }, "session", 0, 5);
-  bindings.sessionHookMountedRef.current = false;
-  apply({ tokens: 60 }, "session", 1, 6);
-  bindings.sessionHookMountedRef.current = true;
-  bindings.contextUsageAppliedIdRef.current = 6; // mount invalidates all earlier reads
-  apply({ tokens: 60 }, "session", 1, 6);
-  assert.deepEqual(values, [{ tokens: 10 }, { tokens: 30 }]);
-  assert.match(source, /contextUsageAppliedIdRef\.current = \+\+contextUsageRequestIdRef\.current/);
-  const messageEnd = between('      case "message_end":', '      case "tool_execution_start":');
-  assert.doesNotMatch(messageEnd, /fetch\(/, "assistant usage must not add GET requests");
-});
-
-test("SSE run starts fence external runs without changing the local prompt's run id", () => {
-  const ui = uiHarness();
-  const code = `switch ("agent_start") { ${between('      case "agent_start":', '      case "agent_end":')} }`;
-  ui.bindings.rpcPromptPendingRef.current = true;
-  evaluate(code, ui.bindings);
-  assert.equal(ui.bindings.promptRunIdRef.current, 0);
-  ui.bindings.rpcPromptPendingRef.current = false;
-  evaluate(code, ui.bindings);
-  assert.equal(ui.bindings.promptRunIdRef.current, 1);
-  ui.bindings.sdkAgentActiveRef.current = false;
-  ui.event({ type: "connected", isStreaming: true });
-  assert.equal(ui.bindings.promptRunIdRef.current, 2);
-  ui.event({ type: "connected", isStreaming: true });
-  assert.equal(ui.bindings.promptRunIdRef.current, 2, "reconnect to the same active run is not a new run");
-});
-
-for (const outcome of ["busy", "idle", "run", "session", "unmount", "remount", "http", "network"]) {
-  test(`reconcile uses lightweight status and refreshes the prompt only after settling: ${outcome}`, async () => {
-    const urls = [];
-    const prompts = [];
-    let settled = 0;
-    const bindings = {
-      useCallback, agentRunningRef: ref(true), sessionIdRef: ref("session"), promptRunIdRef: ref(1),
-      contextUsageRequestIdRef: ref(0), sessionHookMountIdRef: ref(1), sessionHookMountedRef: ref(true),
-      setIsCompacting: noop, setQueuedMessages: noop, normalizeQueuedMessages: noop,
-      setAutoCompactionEnabled: noop, applyContextUsage: noop,
-      setSystemPrompt: (prompt) => prompts.push(prompt),
-      finishPromptWithoutStream: async () => { settled++; bindings.agentRunningRef.current = false; },
-      fetch: async (url) => {
-        urls.push(url);
-        if (urls.length === 1) return { ok: true, json: async () => ({ running: true, state: { isStreaming: outcome === "busy" } }) };
-        assert.equal(settled, 1, "full prompt reads must not delay UI settlement");
-        if (outcome === "run") bindings.promptRunIdRef.current++;
-        if (outcome === "session") bindings.sessionIdRef.current = "other";
-        if (outcome === "unmount") bindings.sessionHookMountedRef.current = false;
-        if (outcome === "remount") bindings.sessionHookMountIdRef.current++;
-        if (outcome === "network") throw new Error("offline");
-        return { ok: outcome !== "http", json: async () => ({ state: { systemPrompt: "fresh prompt" } }) };
-      },
-    };
-    const reconcile = evaluate(between("  const reconcileAgentState", "  // Recovery net"), bindings, "return reconcileAgentState;");
-    await reconcile("session");
-    assert.deepEqual(urls, outcome === "busy"
-      ? ["/api/agent/session?systemPrompt=0"]
-      : ["/api/agent/session?systemPrompt=0", "/api/agent/session"]);
-    assert.deepEqual(prompts, outcome === "idle" ? ["fresh prompt"] : []);
-    assert.equal(settled, outcome === "busy" ? 0 : 1);
-  });
-}
-
-test("agent_end ignores late state reads across run/session/unmount/remount boundaries", async () => {
-  const code = between('      case "agent_end":', '      case "agent_settled":');
-  for (const stale of ["run", "session", "unmount", "remount", "http"]) {
-    let finish;
-    const writes = [];
-    const bindings = {
-      agentRunningRef: ref(true), setAgentPhase: noop, setRetryInfo: noop, dispatch: noop,
-      sessionIdRef: ref("session"), promptRunIdRef: ref(1), contextUsageRequestIdRef: ref(0),
-      sessionHookMountIdRef: ref(1), sessionHookMountedRef: ref(true), loadSession: noop,
-      fetch: () => new Promise((resolve) => { finish = resolve; }),
-      applyContextUsage: () => writes.push("usage"), setSystemPrompt: () => writes.push("prompt"),
-      setQueuedMessages: () => writes.push("queue"), normalizeQueuedMessages: noop,
-    };
-    evaluate(`switch ("agent_end") { ${code} }`, bindings);
-    if (stale === "run") bindings.promptRunIdRef.current++;
-    if (stale === "session") bindings.sessionIdRef.current = "other";
-    if (stale === "unmount") bindings.sessionHookMountedRef.current = false;
-    if (stale === "remount") bindings.sessionHookMountIdRef.current++;
-    finish({ ok: stale !== "http", json: async () => ({ state: { contextUsage: {}, systemPrompt: "old" } }) });
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(writes, [], stale);
-  }
-});
-
-function eventStreamGraceHarness(t, loadSession = noop) {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const bindings = {
-    useCallback, sessionHookMountedRef: ref(true), visiblePaneRef: ref(false), sessionIdRef: ref("session"),
-    eventStreamGraceTimerRef: ref(null), eventStreamGraceGenerationRef: ref(0), eventStreamGraceActiveRef: ref(false),
-    sdkAgentActiveRef: ref(false), rpcPromptPendingRef: ref(false), agentRunningRef: ref(false),
-    setAgentRunning: noop, setAgentPhase: noop, setIsCompacting: noop,
-    toolProgressFrameRef: ref(null), pendingToolProgressRef: ref(new Map()),
-    streamDeltaFrameRef: ref(null), pendingStreamDeltasRef: ref([]), bashRecoveryIdRef: ref(0),
-    promptRunIdRef: ref(1), optimisticUserMessageKeyRef: ref(null),
-    recoverUnconfirmedPrompt: noop, loadSession, settleUiStage: noop, notifyPromptStage: noop, onAgentEnd: noop,
-    EVENT_STREAM_IDLE_GRACE_MS: 30_000, PROMPT_SETTLE_POLL_MS: 600,
-    setTimeout: t.mock.fn(setTimeout), clearTimeout,
-    fetch: t.mock.fn(async () => { throw new Error("offline"); }), closeEvents: t.mock.fn(),
-  };
-  bindings.cancelEventStreamGrace = evaluate(between("  const cancelEventStreamGrace", "  const closeEvents"), bindings, "return cancelEventStreamGrace;");
-  bindings.scheduleEventStreamClose = evaluate(between("  const scheduleEventStreamClose", "  const recoverUnconfirmedPrompt"), bindings, "return scheduleEventStreamClose;");
-  const finish = evaluate(between("  const finishPromptWithoutStream", "  const waitForPromptSettlement"), bindings, "return finishPromptWithoutStream;");
-  const unmount = evaluate(between("    return () => {\n      sessionHookMountedRef.current = false;", "    // eslint-disable-next-line react-hooks/exhaustive-deps\n  }, []);"), bindings);
-  const advance = async (ms) => {
-    t.mock.timers.tick(ms);
-    await new Promise((resolve) => setImmediate(resolve));
-  };
-  return { bindings, finish, unmount, advance };
-}
-
-for (const fails of [false, true]) {
-  test(`late prompt history ${fails ? "failure" : "success"} after unmount cannot restart grace timers or polling`, async (t) => {
-    const history = Promise.withResolvers();
-    const enteredHistory = Promise.withResolvers();
-    const f = eventStreamGraceHarness(t, () => { enteredHistory.resolve(); return history.promise; });
-    const pending = f.finish("session", 1);
-    const settled = fails ? assert.rejects(pending, /history failed/) : pending;
-    await enteredHistory.promise;
-    f.unmount();
-    if (fails) history.reject(new Error("history failed"));
-    else history.resolve();
-    await settled;
-    assert.equal(f.bindings.setTimeout.mock.callCount(), 0);
-    assert.equal(f.bindings.eventStreamGraceTimerRef.current, null);
-    assert.equal(f.bindings.eventStreamGraceActiveRef.current, false);
-    await f.advance(30_000);
-    await f.advance(600);
-    assert.equal(f.bindings.fetch.mock.callCount(), 0);
-  });
-}
-
-test("mounted grace retries server failures every 600ms, but unmount cancels the retry", async (t) => {
-  const f = eventStreamGraceHarness(t);
-  f.bindings.scheduleEventStreamClose("session");
-  await f.advance(30_000);
-  await f.advance(600);
-  assert.equal(f.bindings.fetch.mock.callCount(), 2);
-  assert.deepEqual(f.bindings.setTimeout.mock.calls.map(({ arguments: args }) => args[1]), [30_000, 600, 600]);
-  f.unmount();
-  await f.advance(30_000);
-  assert.equal(f.bindings.fetch.mock.callCount(), 2);
-  assert.equal(f.bindings.setTimeout.mock.callCount(), 3);
-  assert.equal(f.bindings.eventStreamGraceTimerRef.current, null);
-});
-
-for (const outcome of ["network", "http", "compacting", "children", "idle", "streaming"]) {
-  test(`in-flight grace ${outcome} response after unmount cannot retry or revive the stream`, async (t) => {
-    const f = eventStreamGraceHarness(t);
-    const response = Promise.withResolvers();
-    f.bindings.fetch.mock.mockImplementation(() => response.promise);
-    f.bindings.scheduleEventStreamClose("session");
-    await f.advance(30_000);
-    f.unmount();
-    if (outcome === "network") response.reject(new Error("offline"));
-    else response.resolve({ ok: outcome !== "http", status: 503, json: async () => ({
-      running: outcome !== "idle", state: { isCompacting: outcome === "compacting", subagentsActive: outcome === "children", isStreaming: outcome === "streaming" },
-    }) });
-    await f.advance(600);
-    await f.advance(30_000);
-    assert.equal(f.bindings.fetch.mock.callCount(), 1);
-    assert.equal(f.bindings.setTimeout.mock.callCount(), 1);
-    assert.equal(f.bindings.eventStreamGraceTimerRef.current, null);
-    assert.equal(f.bindings.eventStreamGraceActiveRef.current, false);
-    assert.equal(f.bindings.agentRunningRef.current, false);
-    assert.equal(f.bindings.closeEvents.mock.callCount(), 1, "only cleanup closes the stream");
-  });
-}
-
-test("a running catch-all tool keeps its title as the live step label", () => {
-  const ui = uiHarness();
-  let phase = null;
-  ui.bindings.setAgentPhase = (update) => { phase = update(phase); };
-  ui.event({ type: "tool_execution_start", toolCallId: "a", toolName: "agy_tool", args: { title: "pi agent: review", kind: "other" } });
-  ui.event({ type: "tool_execution_start", toolCallId: "b", toolName: "bash", args: { command: "ls" } });
-  assert.deepEqual(phase.tools.map((tool) => tool.label), ["pi agent: review", "bash"]);
-  // reconnect: the handshake lists the tool without a label, then the start is replayed
-  phase = { kind: "running_tools", tools: [{ id: "a", name: "agy_tool" }] };
-  ui.event({ type: "tool_execution_start", toolCallId: "a", toolName: "agy_tool", args: { title: "pi agent: review", kind: "other" } });
-  assert.deepEqual(phase.tools, [{ id: "a", name: "agy_tool", label: "pi agent: review" }]);
-});
-}
-
-// === compact-command.test.mjs ===
-{
-const { recalledQueuedPrompts } = await jiti.import("@/lib/queued-messages.ts");
-const { mergeRecalledPromptTexts } = await jiti.import("@/lib/draft-store.ts");
-const file = ts.createSourceFile("hook.ts", await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
-function find(root, predicate) {
-  if (predicate(root)) return root;
-  return ts.forEachChild(root, (child) => find(child, predicate));
-}
-function callback(name, bindings) {
-  const node = find(file, (n) => ts.isVariableDeclaration(n) && n.name.getText(file) === name);
-  assert.ok(node, name);
-  const js = ts.transpileModule(`return (${node.initializer.arguments[0].getText(file)});`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  return new Function(...Object.keys(bindings), js)(...Object.values(bindings));
-}
-const noop = () => {};
-function setup() {
-  const calls = [], notices = [], restored = [], timers = [];
-  const request = Promise.withResolvers();
-  let compacting = false;
-  const bindings = {
-    sessionIdRef: { current: "scratch" }, isCompacting: false,
-    setIsCompacting: (value) => { compacting = value; },
-    setCompactError: (value) => calls.push(["error", value]), setCompactResult: noop,
-    sendAgentCommand: async (_sid, command) => { calls.push(command); return request.promise; },
-    loadSession: async (...args) => { assert.deepEqual(args, ["scratch"], "background refresh must keep the composer mounted"); calls.push("reload"); }, promoteNewSession: () => calls.push("promote"),
-    readCompactResult: (value) => value, composerDraftKey: "sending-draft",
-    restoreSubmission: (...args) => restored.push(args), addNotice: (notice) => notices.push(notice),
-    setTimeout: (fn) => timers.push(fn),
-  };
-  bindings.handleCompact = callback("handleCompact", bindings);
-  return { bindings, request, calls, notices, restored, timers, compacting: () => compacting };
-}
-
-test("/compact detaches the whole request, leaving the composer and Stop usable", async () => {
-  const h = setup();
-  const command = callback("handleBuiltinSlashCommand", h.bindings);
-  const result = await Promise.race([command("/compact keep decisions"), new Promise((_, reject) => setTimeout(() => reject(new Error("blocked by compaction POST")), 100))]);
-  assert.deepEqual(result, { handled: true, action: "compact" });
-  assert.equal(h.compacting(), true);
-  assert.deepEqual(h.calls.find((call) => call?.type === "compact"), { type: "compact", customInstructions: "keep decisions" });
-  assert.deepEqual(h.notices, [], "the compact result banner owns feedback, not a premature success notice");
-  h.request.resolve({ tokensBefore: 10 });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(h.compacting(), false);
-  assert.ok(h.calls.includes("reload"));
-  assert.ok(h.calls.includes("promote"));
-});
-
-test("detached compact failure restores the original command after its caller clears input", async () => {
-  const h = setup();
-  const compact = h.bindings.handleCompact({ customInstructions: "keep decisions", restoreCommand: "/compact keep decisions" });
-  h.request.reject(new Error("summary failed")); await compact;
-  assert.deepEqual(h.restored, []);
-  for (const fn of h.timers) fn();
-  assert.deepEqual(h.restored, [["/compact keep decisions", undefined, "sending-draft"]]);
-  assert.equal(h.compacting(), false);
-});
-
-test("Recall and Stop share text/image restoration into the originating draft", () => {
-  const h = setup();
-  const restore = callback("restoreRecalledQueue", { ...h.bindings, recalledQueuedPrompts, mergeRecalledPromptTexts });
-  const image = { data: "aW1hZ2U=", mimeType: "image/png" };
-  restore({ steering: [{ text: "first", images: [image] }], followUp: [{ text: "second", images: [] }] });
-  assert.deepEqual(h.restored, [["first\n\nsecond", [{ ...image, previewUrl: "" }], "sending-draft"]]);
-});
-}
-
-const { useAgentSession } = await jitiJsx.import("@/hooks/useAgentSession.ts");
-const model = (provider, id) => ({ provider, id, name: id });
-const models = (modelList = [], extra = {}) => Response.json({ models: {}, modelList, ...extra });
-const flushTasks = () => new Promise(setImmediate);
-let draft = 0;
-function modelDraft(t, load) {
-  for (const name of ["useState", "useRef", "useEffect", "useLayoutEffect", "useMemo", "useCallback", "useReducer"]) {
-    t.mock.method(React, name, hooks[name]);
-  }
-  t.mock.method(React, "useContext", () => ({ t: (key) => key }));
-  const window = new EventTarget(), document = new EventTarget();
-  Object.assign(globalThis, { window, document });
-  const fetch = t.mock.method(globalThis, "fetch", (url) => { assert.match(url, /^\/api\/models\?/); return load(); });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const props = { session: null, newSessionCwd: `/project-${++draft}`, newSessionDraftKey: null, modelsRefreshKey: 0 };
-  const view = hooks.renderHook(useAgentSession, props);
-  let mounted = true;
-  const unmount = () => { if (mounted) view.unmount(); mounted = false; };
-  t.after(() => { unmount(); delete globalThis.window; delete globalThis.document; });
-  const flush = async (ms = 0) => { if (ms) t.mock.timers.tick(ms); await flushTasks(); if (mounted) view.flush(); };
-  return { view, fetch, flush, unmount, refresh: () => view.rerender({ ...props, modelsRefreshKey: ++props.modelsRefreshKey }) };
-}
 
 for (const [load, expected] of [
-  [() => { throw new TypeError("Failed to fetch"); }, "Failed to fetch"],
-  [() => Response.json({ error: "Access denied" }, { status: 403 }), "Access denied"],
+  [() => { throw new TypeError("Failed to fetch"); }, "Failed to fetch"], [() => error("Access denied"), "Access denied"],
   [() => new Response("Unavailable", { status: 503 }), "Failed to load models (HTTP 503)"],
   [() => ({ ok: true, json: () => { throw new SyntaxError("Invalid JSON"); } }), "Invalid JSON"],
-]) test(`model errors are visible through bounded retries: ${expected}`, async (t) => {
-  const f = modelDraft(t, load);
-  for (const [i, ms] of [0, 2000, 5000, 10000].entries()) {
-    await f.flush(ms);
-    assert.equal(f.fetch.mock.callCount(), i + 1);
-    assert.equal(f.view.result.modelError, expected);
-  }
-  await f.flush(20000);
-  assert.equal(f.fetch.mock.callCount(), 4);
+]) test(`model failures retry with visible errors: ${expected}`, async (t) => {
+  const f = browser(t); f.server.models = load; const view = draft(f);
+  for (const [i, ms] of [0, 2000, 5000, 10000].entries()) { await f.flush(ms); assert.equal(f.count("models"), i + 1); assert.equal(view.result.modelError, expected); }
+  await f.flush(20000); assert.equal(f.count("models"), 4);
 });
 
-test("model errors clear on recovery and load the default model, provider name and pinned thinking", async (t) => {
-  let attempts = 0;
-  const f = modelDraft(t, () => ++attempts === 1 ? Response.error() : models([model("custom", "test")], {
-    defaultModel: { provider: "custom", modelId: "test" }, providerNames: { custom: "Custom Gateway" }, thinkingLevelPins: { "custom/test": "high" },
-  }));
-  await f.flush();
-  assert.ok(f.view.result.modelError);
-  await f.flush(2000);
-  assert.equal(f.view.result.modelError, null);
-  assert.equal(f.view.result.providerNames.custom, "Custom Gateway");
-  assert.equal(f.view.result.modelList[0].id, "test");
-  assert.equal(f.view.result.displayModel.modelId, "test");
-  assert.equal(f.view.result.thinkingLevel, "high");
+for (const mode of ["network", "missing", "fallback"]) test(`models recover errors and resolve default/pinned effort: ${mode}`, async (t) => {
+  const f = browser(t), list = [model("test", "current")];
+  const pick = { defaultModel: selection("current"), providerNames: { test: "Gateway" }, thinkingLevelPins: { "test/current": "high" } };
+  f.server.models = () => mode === "network" ? Response.error() : mode === "fallback" ? models(list, { missingCwd: "/removed" }) : error("Gone", { reason: "cwd-missing", cwd: "/removed" });
+  const view = draft(f); await f.flush();
+  assert.equal(view.result.missingCwd, mode === "network" ? null : "/removed");
+  if (mode === "network") assert.ok(view.result.modelError); else assert.equal(view.result.modelError, null);
+  if (mode === "fallback") assert.deepEqual(view.result.modelList, list);
+  f.server.models = () => models(list, pick);
+  if (mode === "network") await f.flush(2000); else { view.update({ modelsRefreshKey: 1 }); await f.flush(); }
+  assert.equal(view.result.modelError, null); assert.equal(view.result.missingCwd, null); assert.deepEqual(view.result.displayModel, pick.defaultModel);
+  assert.equal(view.result.providerNames.test, "Gateway"); assert.equal(view.result.thinkingLevel, "high");
 });
 
-for (const fallback of [false, true]) test(`missing cwd has its own banner (fallback=${fallback})`, async (t) => {
-  let missing = true;
-  const f = modelDraft(t, () => !missing ? models() : fallback ? models([model("custom", "test")], { missingCwd: "/removed" })
-    : Response.json({ error: "Gone", reason: "cwd-missing", cwd: "/removed" }, { status: 400 }));
-  await f.flush();
-  assert.equal(f.view.result.missingCwd, "/removed");
-  assert.equal(f.view.result.modelError, null);
-  if (fallback) assert.equal(f.view.result.modelList[0].id, "test");
-  missing = false;
-  f.refresh();
-  await f.flush();
-  assert.equal(f.view.result.missingCwd, null);
-});
-
-for (const [label, list, reset, allModelList] of [
-  ["different provider", [model("new", "same")], true], ["same model", [model("old", "same")], false],
-  ["outside scope", [model("new", "same")], false, [model("old", "same"), model("new", "same")]],
-  ["empty", [], false], ["missing", null, false], ["failed", false, false],
-]) test(`draft model choice vs refreshed scope: ${label}`, async (t) => {
-  let response = () => models();
-  const f = modelDraft(t, () => response());
-  await f.flush();
-  await f.view.result.handleModelChange("old", "same");
-  f.view.flush();
-  response = () => list === false ? Response.error() : models(list ?? undefined, {
-    defaultModel: { provider: "new", modelId: "same" }, defaultThinkingLevel: "medium", allModelList, ...(list === null && { modelList: undefined }),
+for (const scope of ["different provider", "same model", "outside scope", "empty", "missing", "failed"]) test(`a selected draft model survives incomplete scope refreshes: ${scope}`, async (t) => {
+  const f = browser(t), view = draft(f); await f.flush(); await view.result.handleModelChange("old", "same"); view.flush();
+  const fresh = model("test", "same"), old = model("old", "same");
+  f.server.models = () => scope === "failed" ? Response.error() : models(scope === "same model" ? [old] : ["different provider", "outside scope"].includes(scope) ? [fresh] : [], {
+    defaultModel: selection("same"), defaultThinkingLevel: "medium", ...(scope === "missing" ? { modelList: undefined } : scope === "outside scope" ? { allModelList: [old, fresh] } : {}),
   });
-  f.refresh();
-  await f.flush();
-  assert.deepEqual(f.view.result.newSessionModel, reset ? null : { provider: "old", modelId: "same" });
-  if (reset) assert.equal(f.view.result.thinkingLevel, "medium");
+  view.update({ modelsRefreshKey: 1 }); await f.flush();
+  assert.deepEqual(view.result.newSessionModel, scope === "different provider" ? null : { provider: "old", modelId: "same" });
+  if (scope === "different provider") assert.equal(view.result.thinkingLevel, "medium");
 });
 
-for (const status of [200, 403, 503]) test(`unmount during a model request/retry (${status}) prevents further attempts`, async (t) => {
-  const pending = Promise.withResolvers();
-  const f = modelDraft(t, () => status === 503 ? Response.error() : { ok: status === 200, status, json: () => pending.promise });
-  await f.flush();
-  f.unmount();
-  pending.resolve(status === 200 ? { models: {}, modelList: [] } : { error: "Access denied" });
-  await flushTasks();
-  await f.flush(20000);
-  assert.equal(f.fetch.mock.callCount(), 1);
+for (const code of [200, 403, 503]) test(`unmounted model read/retry stops at ${code}`, async (t) => {
+  const f = browser(t), hold = Promise.withResolvers();
+  f.server.models = () => code === 503 ? Response.error() : hold.promise;
+  const view = draft(f); await f.flush(); view.stop(); hold.resolve(code === 200 ? models() : error());
+  await f.flush(); await f.flush(20_000); assert.equal(f.count("models"), 1);
 });
 
-// === model-switching.test.mjs ===
-{
-const { mergeLoadedHistory } = await jiti.import("@/lib/chat-history-merge.ts");
+for (const busy of ["agent", "bash", "idle"]) for (const failure of [false, true]) test(`model switch canonical selection and reload strategy: ${busy}/${failure}`, async (t) => {
+  const f = await opened(t), reads = f.count("history");
+  if (busy === "agent") f.emit(evt("agent_start"));
+  if (busy === "bash") f.emit(bash());
+  f.server.snapshot.context = context([], [], { model: selection("new"), thinkingLevel: "off" });
+  const selected = { provider: "test", id: "new", thinkingLevel: "off" };
+  f.server.command = ({ type }) => type === "get_state" ? reply({ model: selected, thinkingLevel: "off" }) : failure ? error("lost response") : reply(selected);
+  await f.get().handleModelChange("test", "new"); await f.flush();
+  assert.deepEqual(f.get().currentModel, selection("new")); assert.equal(f.get().thinkingLevel, "off"); assert.equal(f.get().modelSwitching, false);
+  assert.equal(f.count("history"), reads + (busy === "idle" ? 1 : 0));
+});
 
-const source = await readFile(new URL("./useAgentSession.ts", import.meta.url), "utf8");
-
-const file = ts.createSourceFile("hook.ts", source, ts.ScriptTarget.Latest, true);
-function callback(name, scope) {
-  function find(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(file) === name) return node.initializer.arguments[0];
-    return ts.forEachChild(node, find);
+for (const edge of ["before switch", "during switch", "while pending", "fresh history", "old history", "old context page", "old 404", "late live state", "same-version live state"]) test(`model selection fencing: ${edge}`, async (t) => {
+  const f = await opened(t, {}, (f) => f.transcript([user("old"), assistant()], ["1", "2"]));
+  const read = Promise.withResolvers(), live = Promise.withResolvers(), command = Promise.withResolvers(), reads = f.count("history");
+  const old = Response.json({ ...f.server.snapshot, context: context([assistant(), user("recovered", 3)], ["2", "3"], { hasMore: true, thinkingLevel: "high" }) });
+  f.server.history = () => read.promise; f.server.live = () => live.promise; f.server.command = () => command.promise;
+  f.emit(evt("agent_start"));
+  const issueOld = () => edge === "old context page" ? f.get().loadContext(f.sid, null) : ["old 404", "late live state", "same-version live state"].includes(edge) ? f.get().retryLoadSession() : f.ready();
+  f.server.page = () => read.promise;
+  if (!["during switch", "fresh history"].includes(edge)) issueOld();
+  if (edge.endsWith("live state")) { read.resolve(old); await f.flush(); }
+  const changing = edge === "same-version live state" ? Promise.resolve() : f.get().handleModelChange("test", "new");
+  if (edge === "during switch") issueOld();
+  if (edge === "while pending") {
+    read.resolve(old); await f.flush(); assert.deepEqual(f.get().currentModel, selection("new")); assert.equal(f.get().thinkingLevel, "medium");
   }
-  return new Function("scope", `with(scope) { return ${ts.transpileModule(`(${find(file).getText(file)})`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText} }`)(scope);
-}
-const compile = (scope) => callback("handleModelChange", scope);
-for (const busy of ["agent", "bash", "idle"]) for (const fails of [false, true]) {
-  test(`${busy} model switch ${fails ? "recovers a lost response" : "syncs the effective choice"} without replacing live history`, async () => {
-    const calls = [], selected = { provider: "faux", id: "new", thinkingLevel: "off" };
-    const scope = {
-      isNew: false, endedSessionRef: { current: null }, sessionIdRef: { current: "s" }, sessionHookMountedRef: { current: true }, modelSwitchPendingRef: { current: false }, modelSelectionVersionRef: { current: 0 },
-      agentRunningRef: { current: busy === "agent" }, bashRunningRef: { current: busy === "bash" }, currentModelOverride: null,
-      setCurrentModelOverride: (v) => calls.push(["model", v]), setModelSwitching() {}, setThinkingLevel: (v) => calls.push(["level", v]),
-      loadSession: async () => calls.push(["reload"]), addNotice: (v) => calls.push(["notice", v]), t: (key) => key, console: { error() {} },
-      sendAgentCommand: async (_sid, cmd) => {
-        if (cmd.type === "get_state") return { model: selected, thinkingLevel: "off" };
-        if (fails) throw new Error("lost response");
-        return selected;
-      },
-    };
-    await compile(scope)("faux", "new");
-    assert.equal(calls.some(([type]) => type === "reload"), busy === "idle");
-    if (busy !== "idle") {
-      assert.deepEqual(calls.filter(([type]) => type === "model").at(-1)[1], { provider: "faux", modelId: "new" });
-      assert.ok(calls.some(([type, value]) => type === "level" && value === "off"));
+  command.resolve(reply({ provider: "test", id: "new", thinkingLevel: "off" })); await changing;
+  if (["fresh history", "old history", "old context page", "old 404", "same-version live state"].includes(edge)) {
+    f.transcript([user("old"), assistant(), user("recovered", 3)], ["1", "2", "3"], { model: selection("new"), thinkingLevel: "off" });
+    f.server.history = () => Response.json(f.server.snapshot); f.ready(); await f.flush();
+  }
+  if (edge === "old 404") read.resolve(error("gone", {}, 404));
+  else if (edge === "old context page") read.resolve(Response.json({ context: context([assistant(), user("recovered", 3)], ["2", "3"], { thinkingLevel: "high" }) }));
+  else read.resolve(old);
+  live.resolve(Response.json(status({ thinkingLevel: "high" }))); await f.flush();
+  assert.deepEqual(f.get().currentModel, selection("new")); assert.equal(f.get().thinkingLevel, "off");
+  assert.equal(f.get().entryIds.at(-1), "3");
+  if (["before switch", "during switch", "while pending"].includes(edge)) assert.equal(f.count("history"), reads + 1);
+});
+
+test("the history route expands a tail to the loaded anchor only on the current branch", async (t) => {
+  await withAgentDir(async (dir) => {
+    const { GET } = await jitiJsx.import("@/app/api/sessions/[id]/route.ts");
+    const { cacheSessionPath } = await jitiJsx.import("@/lib/session-reader.ts");
+    const id = crypto.randomUUID(), timestamp = new Date().toISOString();
+    const entries = Array.from({ length: 2500 }, (_, i) => ({ type: "message", id: String(i), parentId: i ? String(i - 1) : null, timestamp, message: user(`row ${i}`, i) }));
+    const header = { type: "session", version: 3, id, timestamp, cwd: dir };
+    const other = { ...entries[0], id: "other", parentId: null };
+    const path = writeJsonl(join(makeTempDir(t), "history.jsonl"), [header, other, ...entries]);
+    cacheSessionPath(id, path);
+    for (const [anchor, expected] of [["100", 2400], ["other", 200]]) {
+      const res = await GET(new Request(`http://test/api/sessions/${id}?anchor=${anchor}`), { params: Promise.resolve({ id }) });
+      assert.equal(res.status, 200);
+      assert.equal((await res.json()).context.messages.length, expected);
     }
-    assert.equal(scope.modelSwitchPendingRef.current, false);
   });
-}
-
-function historyRace() {
-  const older = { role: "user", content: "older", timestamp: 1 };
-  const previous = { role: "user", content: "previous", timestamp: 2 };
-  const recovered = { role: "user", content: "recovered on reconnect", timestamp: 3 };
-  const history = Promise.withResolvers(), liveState = Promise.withResolvers(), command = Promise.withResolvers();
-  const snapshot = { sessionId: "s", leafId: "3", context: {
-    model: { provider: "faux", modelId: "old" }, thinkingLevel: "high",
-    messages: [previous, recovered], entryIds: ["2", "3"], oldestEntryId: "2", hasMore: true,
-  } };
-  const ref = (current) => ({ current });
-  const state = { override: null, thinkingLevel: "medium", messages: [older, previous], data: null, reads: [] };
-  const scope = {
-    isNew: false, currentModelOverride: null, sessionIdRef: ref("s"), sessionHookMountedRef: ref(true),
-    endedSessionRef: ref(null), navigationPendingRef: ref(false), historyBranchRef: ref(0), promptRunIdRef: ref(1),
-    contextUsageRequestIdRef: ref(0), localAppendSeqRef: ref(0), modelSwitchPendingRef: ref(false), modelSelectionVersionRef: ref(0), modelSelectionAppliedIdRef: ref(0),
-    agentRunningRef: ref(true), bashRunningRef: ref(false), sessionToolsPinnedRef: ref(false),
-    loadedHistoryRef: ref({ messages: [older, previous], entryIds: ["1", "2"], oldestEntryId: "1", hasMore: false }),
-    mergeLoadedHistory, CONFIGURED_TOOL_PRESET: "configured", carryMessageKeys: () => new Map(),
-    setCurrentModelOverride: (value) => { state.override = typeof value === "function" ? value(state.override) : value; },
-    setThinkingLevel: (value) => { state.thinkingLevel = value; },
-    setData: (value) => { state.data = typeof value === "function" ? value(state.data) : value; }, setMessages: (value) => { state.messages = typeof value === "function" ? value(state.messages) : value; },
-    setEntryIds: (value) => { state.entryIds = value; }, setModelSwitching() {}, setLoading() {}, setError() {},
-    setMessageKeyAliases() {}, setActiveLeafId() {}, setHistoryCursor() {}, setHasEarlierMessages() {}, setToolPresetState() {},
-    deliveredUserRef: ref(null), setLiveUserEntryIds() {},
-    applyContextUsage() {}, setSystemPrompt() {}, setQueuedMessages() {}, addNotice() {}, t: (key) => key,
-    sendAgentCommand: async () => command.promise,
-    fetch: async (url) => {
-      state.reads.push(url);
-      return url.endsWith("/state") ? liveState.promise : history.promise;
-    },
-  };
-  scope.loadSession = callback("loadSession", scope);
-  const switchModel = () => callback("handleModelChange", scope)("faux", "new");
-  const finishSwitch = () => command.resolve({ provider: "faux", id: "new", thinkingLevel: "off" });
-  const finishHistory = (response = { ok: true, json: async () => snapshot }) => history.resolve(response);
-  return { scope, state, snapshot, recovered, switchModel, finishSwitch, finishHistory, liveState };
-}
-
-for (const order of ["read before switch", "read during switch", "response during switch"]) {
-  test(`${order}: stale model/thinking cannot replace the selection, but history still merges`, async () => {
-    const f = historyRace();
-    const read = order === "read during switch" ? null : f.scope.loadSession("s");
-    const switching = f.switchModel();
-    const pendingRead = read ?? f.scope.loadSession("s");
-    if (order === "response during switch") {
-      f.finishHistory();
-      await pendingRead;
-      assert.deepEqual(f.state.override, { provider: "faux", modelId: "new" });
-      assert.equal(f.state.thinkingLevel, "medium", "a pending switch also fences historical thinking");
-    }
-    f.finishSwitch();
-    await switching;
-    assert.equal(f.scope.modelSwitchPendingRef.current, false);
-    f.finishHistory();
-    await pendingRead;
-    assert.deepEqual(f.state.override ?? f.state.data.context.model, { provider: "faux", modelId: "new" });
-    assert.equal(f.state.thinkingLevel, "off");
-    assert.deepEqual(f.state.entryIds, ["1", "2", "3"]);
-    assert.equal(f.state.messages.at(-1), f.recovered);
-    assert.equal(f.state.reads.length, 1, "switching mid-run must not reload history");
-  });
-}
-
-test("a delayed includeState response cannot restore the pre-switch thinking level", async () => {
-  const f = historyRace();
-  const read = f.scope.loadSession("s", false, true);
-  f.finishHistory();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(f.state.reads.length, 2, "the live-state read is now pending");
-  const switching = f.switchModel();
-  f.finishSwitch();
-  await switching;
-  f.liveState.resolve({ ok: true, json: async () => ({ running: true, state: { thinkingLevel: "high" } }) });
-  await read;
-  assert.deepEqual(f.state.override, { provider: "faux", modelId: "new" });
-  assert.equal(f.state.thinkingLevel, "off");
 });
 
-test("history requested after a completed switch still aligns canonical model and thinking", async () => {
-  const f = historyRace();
-  const switching = f.switchModel();
-  f.finishSwitch();
-  await switching;
-  f.snapshot.context.model = { provider: "faux", modelId: "new" };
-  f.snapshot.context.thinkingLevel = "low";
-  f.finishHistory();
-  await f.scope.loadSession("s");
-  assert.equal(f.state.override, null, "fresh history may clear the optimistic override");
-  assert.deepEqual(f.state.data.context.model, { provider: "faux", modelId: "new" });
-  assert.equal(f.state.thinkingLevel, "low");
+for (const edge of ["text", "skill", "image", "typed late", "key changed", "unmounted", "success"]) test(`composer restores a history edit only into the still-empty sending draft: ${edge}`, async (t) => {
+  const { ChatInput, canRestoreUserMessage } = await jitiJsx.import("@/components/ChatInput.tsx");
+  assert.equal(canRestoreUserMessage("", 0, 1), false);
+  const f = browser(t), ref = { current: null }, media = Promise.withResolvers();
+  t.mock.method(React, "useSyncExternalStore", (_sub, read) => read());
+  t.mock.method(React, "useId", () => "test-id");
+  t.mock.method(React, "useImperativeHandle", (ref, create) => hooks.useLayoutEffect(() => { ref.current = create(); return () => { ref.current = null; }; }));
+  if (["text", "skill", "image"].includes(edge)) setDraft(f.draftKey, { value: edge === "text" ? "occupied" : edge === "skill" ? "/skill:local\n" : "", images: edge === "image" ? [image] : [] });
+  f.server.agent = () => media.promise;
+  const props = { draftKey: f.draftKey, onSend() {}, toolPreset: "configured" };
+  const view = hooks.renderHook((props) => ChatInput.type.render(props, ref), props);
+  let mounted = true;
+  const stop = () => { if (mounted) view.unmount(); mounted = false; };
+  f.cleanup({ unmount: stop, flush: () => { if (mounted) view.flush(); } });
+  const accepted = t.mock.fn(() => { assert.notEqual(getDraft(f.draftKey)?.value, "history"); return true; });
+  const picture = edge === "success" ? image : { source: { type: "url", url: "/media" } };
+  const pending = ref.current.replaceMessage(user([{ type: "text", text: "history" }, { type: "image", ...picture }]), accepted);
+  if (edge === "typed late") ref.current.setText("typed");
+  if (edge === "key changed") view.rerender({ ...props, draftKey: "another" });
+  if (edge === "unmounted") stop();
+  media.resolve(new Response(Buffer.from(image.data, "base64"), { headers: { "content-type": image.mimeType } }));
+  assert.equal(await pending, edge === "success");
+  assert.equal(accepted.mock.callCount(), edge === "success" ? 1 : 0);
+  if (edge === "success") assert.deepEqual(getDraft(f.draftKey), { value: "history", images: [image] });
 });
 
-for (const [busy, reader, missing = false] of [
-  ["idle", "loadSession"], ["agent", "loadSession"], ["bash", "loadSession"],
-  ["idle", "fetchContextPage"], ["idle", "loadSession", true],
-]) {
-  test(`${busy}/${reader}${missing ? "/404" : ""}: a fresh read clears the override before an older model snapshot returns`, async () => {
-    const f = historyRace();
-    f.scope.agentRunningRef.current = busy === "agent";
-    f.scope.bashRunningRef.current = busy === "bash";
-    const fresh = Promise.withResolvers();
-    const originalFetch = f.scope.fetch;
-    f.scope.fetch = (url) => {
-      if (f.state.reads.length === 0) return originalFetch(url);
-      f.state.reads.push(url);
-      return fresh.promise;
-    };
-    const oldRead = callback(reader, f.scope)("s", missing ? true : undefined);
-    const switching = f.switchModel();
-    f.finishSwitch();
-    const freshRead = busy === "idle" ? switching : switching.then(() => f.scope.loadSession("s"));
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(f.state.reads.length, 2, "idle switch reloads itself; running switch uses the later reconciliation read");
-    const current = { ...f.snapshot, context: { ...f.snapshot.context, model: { provider: "faux", modelId: "new" }, thinkingLevel: "off" } };
-    fresh.resolve({ ok: true, json: async () => current });
-    await freshRead;
-    assert.equal(f.state.override, null);
-    assert.deepEqual(f.state.data.context.model, current.context.model);
-    f.finishHistory(missing ? { status: 404, ok: false } : undefined);
-    await oldRead;
-    assert.equal(f.state.override, null);
-    assert.deepEqual(f.state.override ?? f.state.data.context.model, current.context.model);
-    assert.equal(f.state.data.context.thinkingLevel, "off");
-    assert.equal(f.state.thinkingLevel, "off");
-    assert.deepEqual(f.state.entryIds, reader === "fetchContextPage" ? ["2", "3"] : ["1", "2", "3"]);
-    assert.equal(f.state.messages.at(-1), f.recovered);
-  });
+function findElement(node, predicate) {
+  if (Array.isArray(node)) return node.map((child) => findElement(child, predicate)).find(Boolean);
+  if (React.isValidElement(node)) return predicate(node.props) ? node.props : findElement(node.props.children, predicate);
 }
 
-for (const pending of ["history", "live-state"]) test(`within one selection version, an older ${pending} response cannot overwrite a newer accepted model/thinking snapshot`, async () => {
-  const f = historyRace();
-  const originalFetch = f.scope.fetch;
-  f.scope.fetch = (url) => url.endsWith("/state") ? f.liveState.promise
-    : f.state.reads.length === 0 ? originalFetch(url) : Promise.resolve({
-      ok: true, json: async () => ({ ...f.snapshot, context: { ...f.snapshot.context, model: { provider: "faux", modelId: "new" }, thinkingLevel: "off" } }),
-    });
-  const oldRead = f.scope.loadSession("s", false, true);
-  if (pending === "live-state") {
-    f.finishHistory();
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(f.state.data.context.model.modelId, "old", "R1 history applied before its live-state read stalled");
+test("completion always refreshes AppShell, but only a settled, non-aborted run chimes and notifies", async (t) => {
+  const css = registerHooks({ load: (url, context, next) => url.endsWith(".module.css")
+    ? { shortCircuit: true, format: "module", source: "export default {};" } : next(url, context) });
+  t.after(() => css.deregister());
+  const { ChatWindow } = await jitiJsx.import("@/components/ChatWindow.tsx");
+  const f = browser(t), playDoneSound = t.mock.fn(), notified = [];
+  f.document.documentElement.classList = { toggle() {} };
+  f.document.querySelectorAll = () => [{ removeAttribute() {} }];
+  const notification = class { static permission = "granted"; constructor(title) { notified.push(title); } };
+  f.window.Notification = globalThis.Notification = notification;
+  t.after(() => { delete globalThis.Notification; });
+  const session = { id: f.sid, cwd: f.cwd, name: "Task", firstMessage: "Hello" };
+  const ctx = Object.assign(new URLSearchParams(), { t: identity, locale: "en", replace() {}, parentRenderTree: { data: {} } });
+  t.mock.method(React, "useContext", () => ctx);
+  t.mock.method(React, "use", () => undefined);
+  t.mock.method(React, "useSyncExternalStore", (_sub, read, server) => (server ?? read)());
+  let renderingShell = false;
+  for (const effect of ["useEffect", "useLayoutEffect"]) t.mock.method(React, effect, (...args) => { if (!renderingShell) hooks[effect](...args); });
+  const { AppShell } = await jitiJsx.import("@/components/AppShell.tsx");
+  // Render the shell's real event bindings without starting its unrelated workspace effects.
+  const app = hooks.renderHook(() => { renderingShell = true; try { return AppShell(); } finally { renderingShell = false; } });
+  const sidebar = () => findElement(app.result, (p) => p.onSelectSession);
+  sidebar().onSelectSession(session, true); app.flush();
+  f.document.visibilityState = "hidden";
+  const chat = findElement(app.result, (p) => p.onAgentEnd && p.session?.id === f.sid);
+  const onAgentEnd = t.mock.fn(chat.onAgentEnd);
+  const view = hooks.renderHook(ChatWindow, { ...chat, onAgentEnd, playDoneSound });
+  f.cleanup(view); f.ready(); await f.flush();
+  for (const end of [{ aborted: true }, { subagentsActive: true }, {}]) {
+    const refresh = sidebar().refreshKey;
+    f.emit(evt("agent_start")); f.emit(evt("agent_settled", end)); app.flush();
+    assert.equal(sidebar().refreshKey, refresh + 1);
+    assert.deepEqual(onAgentEnd.mock.calls.at(-1).arguments[1], { aborted: !!end.aborted, subagentsActive: !!end.subagentsActive });
+    const expected = Object.keys(end).length ? 0 : 1;
+    assert.equal(playDoneSound.mock.callCount(), expected);
+    assert.equal(notified.length, expected);
   }
-  await f.scope.loadSession("s");
-  assert.equal(f.state.override, null);
-  assert.equal(f.state.data.context.model.modelId, "new");
-  f.finishHistory();
-  f.liveState.resolve({ ok: true, json: async () => ({ running: true, state: { thinkingLevel: "high" } }) });
-  await oldRead;
-  assert.equal(f.state.data.context.model.modelId, "new");
-  assert.equal(f.state.data.context.thinkingLevel, "off");
-  assert.equal(f.state.thinkingLevel, "off");
+  const { onForkSession } = findElement(app.result, (p) => p.onToggleCacheKeepalive);
+  f.emit(evt("session_ended", { sessionId: f.sid })); app.flush();
+  onForkSession(); await f.flush(); app.flush();
+  assert.equal(findElement(app.result, (p) => p.onToggleCacheKeepalive).error, "chat.sessionEnded");
+  assert.equal(f.commands().some((c) => c.type === "fork_branch"), false);
+  chat.onBranchDataChange(f.sid, [], null, () => {});
+  onForkSession(); await f.flush(); assert.equal(f.commands().at(-1).type, "fork_branch");
 });
-}
