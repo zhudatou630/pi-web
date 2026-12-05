@@ -18,6 +18,8 @@ npm run dev   # port 30143 (remote: https://nuc.tailb8ef79.ts.net:10446)
 
 - Small, local changes: run only directly relevant tests and `git diff --check`.
 - Run the full `npm test` once after a batch of changes, before release, for cross-cutting/high-risk changes, or when asked — not after every edit.
+- Keep tests grouped by module or domain instead of creating a new standalone test file per bugfix.
+- Do not add local source-text regex tests that pin JSX/variable wording (global repo invariants like `Typography.test.mjs` and `ThemeColors.test.mjs` are the exception). When component or hook logic needs unit coverage, export pure helper functions and import them directly instead of extracting callbacks with `ts.createSourceFile` / `new Function`.
 
 ### Stable service protection
 

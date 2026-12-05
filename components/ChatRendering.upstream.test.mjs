@@ -14,7 +14,6 @@ const { ChatInput, replaceTextareaRange } = await jiti.import("./ChatInput.tsx")
 const windowSource = await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
 const viewSource = await readFile(new URL("./MessageView.tsx", import.meta.url), "utf8");
 const inputSource = await readFile(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
 const render = (component, props) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(component, props)));
 const assistant = (content) => ({ role: "assistant", content, stopReason: "length" });
 
@@ -95,20 +94,6 @@ test("compaction overrides stale tool/thinking summaries even when an answer alr
   assert.match(windowSource, /liveProcessSummary\(streamingParts.processMessage, agentPhase, liveToolResultsMap, t, isCompacting\)/);
 });
 
-test("long table cells wrap without fixed layout; long dialog titles shrink/scroll above the options", () => {
-  const cells = css.match(/\.markdown-body th, \.markdown-body td \{([^}]*)\}/)[1];
-  assert.match(cells, /max-width: 32em/);
-  assert.match(cells, /overflow-wrap: anywhere/);
-  assert.match(css, /\.markdown-table-wrap > table \{ width: max-content; \}/);
-  assert.match(css, /\.markdown-table-wrap \{[^}]*overflow-x: auto/);
-  assert.doesNotMatch(css, /table-layout: fixed/);
-  const header = css.match(/\.extension-dialog-header \{([^}]*)\}/)[1];
-  assert.match(header, /min-height: 0/);
-  assert.match(header, /flex-shrink: 1/);
-  assert.match(header, /overflow-y: auto/);
-  assert.match(header, /max-height: min\(30dvh, 180px\)/);
-});
-
 test("reasoning control stays enabled during streaming", async () => {
   const html = render(ChatInput, {
     onSend() {}, onAbort() {}, isStreaming: true, onModelChange() {},
@@ -154,10 +139,4 @@ test("mentions are native undoable range edits, with a working fallback and quot
   }
   assert.match(inputSource, /replaceTextareaRange\(ta, atQuery.start, replaceEnd, insert.text, insert.cursorOffset\)/);
   assert.match(inputSource, /replaceTextareaRange\(ta, start, end, sep \+ text\)/);
-});
-
-test("list continuation listens only to cancellable non-IME native newline edits and shares undo", () => {
-  assert.match(inputSource, /event.inputType !== "insertLineBreak" \|\| !event.cancelable \|\| event.isComposing \|\| isComposingRef.current/);
-  assert.match(inputSource, /replaceTextareaRange\(ta, edit.start, edit.end, edit.text\)/);
-  assert.match(inputSource, /addEventListener\("beforeinput", continueList\)/);
 });

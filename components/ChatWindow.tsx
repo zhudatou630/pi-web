@@ -3,6 +3,7 @@ import type { MessageKey, Translate } from "@/lib/i18n/types";
 import { GeneratedImageResult, PendingGeneratedImage } from "./GeneratedImageResult";
 import { ImageGenerationDialog } from "./ImageGenerationDialog";
 import { agyDelegationLabel, toolPresentation } from "@/lib/tool-names";
+import { hasSameTranscriptIdentity } from "@/lib/agent-session-helpers";
 import { AGY_TODO_TOOL, splitAgyTodo, type AgyTodoPlan } from "@/lib/agy-todo";
 import { encodeFilePathForApi, getFileName, joinFilePath } from "@/lib/file-paths";
 import { getImageGenerationResult, imageToolDisplayKind, IMAGE_RESULT_TYPE, type ImageConfigView, type ImageGenerationRequest, type ImageGenerationResult } from "@/lib/image-generation";
@@ -634,15 +635,6 @@ export function NewSessionCwdControl({
       )}
     </div>
   );
-}
-
-function hasSameTranscriptIdentity(messages: AgentMessage[], message: AgentMessage): boolean {
-  if (typeof message.timestamp !== "number") return false;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const existing = messages[i];
-    if (existing.role === message.role && existing.timestamp === message.timestamp) return true;
-  }
-  return false;
 }
 
 function hasFinalAssistantAnswer(message: AgentMessage): boolean {

@@ -110,17 +110,6 @@ test("neutral ANSI foreground/background pairs retain readable contrast in both 
   }
 });
 
-test("extension plain-text outlets strip ANSI without changing select response values", async () => {
-  const chat = await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
-  const hook = await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
-  for (const value of ["request.title", "request.message", "option", 'request.prefill ?? ""', "request.placeholder"]) {
-    assert.ok(chat.includes(`stripAnsi(${value})`), value);
-  }
-  assert.match(chat, /onRespond\(request, \{ value: option \}\)/);
-  assert.match(chat, /displayLines\.map\(stripAnsi\)/);
-  for (const value of ["request.title", "request.text", "request.message"]) assert.ok(hook.includes(`stripAnsi(${value})`), value);
-});
-
 test("decoration codes render as styles (not dropped)", () => {
   const html = toHtml("\x1b[1m bold \x1b[22m tail");
   assert.match(html, /font-weight:bold/);

@@ -3,9 +3,12 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import React from "react";
 import ts from "typescript";
+import { renderToStaticMarkup } from "react-dom/server";
+import reactSyntaxHighlighter from "react-syntax-highlighter";
 
+// === FileViewer.test.mjs ===
+{
 const source = await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8");
-const fenceSource = await readFile(new URL("./MarkdownFence.tsx", import.meta.url), "utf8");
 
 test("the editor keeps native input, saves with Ctrl+S, and releases Tab on Escape", async () => {
   const { createJiti } = await import("jiti");
@@ -158,45 +161,6 @@ for (const [name, path] of [["ImageViewer", "image.png"], ["AudioViewer", "audio
   });
 }
 
-test("highlighted source gutters use generated digits while keeping their layout styles", async () => {
-  const renderer = source.slice(source.indexOf("function SourceCodeRenderer"), source.indexOf("function getFileApiUrl"));
-  assert.match(renderer, /className="file-source-line-number" data-line-number=\{lineIndex \+ 1\} aria-hidden="true" style=\{lineNumberNode.properties\?\.style\}/);
-  assert.doesNotMatch(renderer, /node: lineNumberNode/);
-  const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
-  assert.match(css, /\.file-source-line-number::before \{\s*content: attr\(data-line-number\)/);
-});
-
-test("large source previews bypass the per-line syntax highlighter", () => {
-  assert.match(source, /const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;/);
-  assert.match(source, /const SOURCE_HIGHLIGHT_MAX_BYTES = 128 \* 1024;/);
-  assert.match(source, /sourceLines\.length > SOURCE_HIGHLIGHT_MAX_LINES/);
-  assert.match(source, /data\?\.size \?\? 0\) > SOURCE_HIGHLIGHT_MAX_BYTES/);
-
-  // Both source trees are memoized so unrelated re-renders (panel open/close,
-  // selection changes) reuse them instead of rebuilding every line element.
-  // Preview/diff skip the highlighter so markdown files do not flash source.
-  assert.match(source, /const showHighlightedSource = !useLightweightSource/);
-  assert.match(source, /const highlightedSource = useMemo\(/);
-  assert.match(source, /showHighlightedSource \? \(/);
-
-  const lightweightStart = source.indexOf("const lightweightSourceLines = useMemo(");
-  const lightweightEnd = source.indexOf("[sourceLines, useLightweightSource, wrapLines]", lightweightStart);
-  assert.notEqual(lightweightStart, -1);
-  assert.notEqual(lightweightEnd, -1);
-
-  const lightweightSource = source.slice(lightweightStart, lightweightEnd);
-  assert.match(lightweightSource, /useLightweightSource \? chunkSourceLines\(sourceLines\.map\(\(line, lineIndex\) =>/);
-  assert.match(lightweightSource, /className="file-source-line"/);
-  assert.match(lightweightSource, /className="file-source-line-content"/);
-  assert.match(lightweightSource, /style=\{FILE_LINE_NUMBER_STYLE\}/);
-
-  // The lightweight branch still wins over the syntax highlighter in the JSX.
-  const branchStart = source.indexOf(") : useLightweightSource ? (");
-  assert.notEqual(branchStart, -1);
-  assert.match(source.slice(branchStart), /className=\{wrapLines \? "file-source-view is-lightweight is-wrapped" : "file-source-view is-lightweight"\}/);
-  assert.notEqual(source.indexOf("highlightedSource", branchStart), -1);
-});
-
 test("lightweight source rows are skipped for highlighted, diff, and preview views", () => {
   // Execute the source-view calculations without mounting the file-fetching component.
   const file = ts.createSourceFile("FileViewer.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -250,85 +214,6 @@ test("lightweight source rows are skipped for highlighted, diff, and preview vie
   }
   assert.equal(render(large, "source", false, false, true)[0].props.children[1].props.style.whiteSpace, "pre-wrap");
   assert.equal(render({ content: "x", language: "text", size: 128 * 1024 + 1 }, "source").length, 1);
-});
-
-test("diff view preserves Git hunk and metadata rows", () => {
-  assert.match(source, /key=\{`hunk-\$\{lineIndex\}`\}/);
-  assert.match(source, /function diffMetadataLines/);
-  assert.doesNotMatch(source, /const CONTEXT = 3/);
-});
-
-test("diff splits at 720px; unified diff, Source and the editor offer a wrap toggle", () => {
-  assert.match(source, /const DIFF_SPLIT_MIN_WIDTH = 720;/);
-  assert.match(source, /const isSplitDiff = effectiveDisplayMode === "diff" && diffSplit;/);
-  assert.match(source, /editing \|\| \(!isSplitDiff && \(effectiveDisplayMode === "source" \|\| effectiveDisplayMode === "diff"\)\)[\s\S]*?onClick=\{toggleWrapLines\}/);
-});
-
-test("diff code tokens inherit the row box, wrap and syntax colors without painting over change backgrounds", () => {
-  const line = source.slice(source.indexOf("const DiffLineCode"), source.indexOf("function DiffView"));
-  for (const rule of [/border: 0/, /backgroundColor: "transparent"/, /fontFamily: "inherit"/, /lineHeight: "inherit"/, /whiteSpace: "inherit"/, /wrapLongLines=\{wrapLines\}/, /isDark \? vscDarkPlus : lightCodeTheme/]) assert.match(line, rule);
-  assert.doesNotMatch(line, /\bbackground:/);
-  assert.match(source, /const language = data\?\.language \?\? getFileLanguage\(filePath\)/);
-  assert.match(source, /usePrismLanguage\(language, \(Boolean\(data\) \|\| hasGitDiff\) && language !== "text"\)/);
-  assert.match(source, /const DiffLineCode = memo\(/);
-  assert.match(source, /const MemoizedDiffView = memo\(DiffView\)/);
-});
-
-test("an explicit diff request bypasses native media viewers", () => {
-  assert.match(source, /const diffRequested = resolveFileDisplayMode\(filePath, mountState, initialDisplayMode\) === "diff";/);
-  assert.match(source, /\(isFilePreviewPath\(filePath\) \|\| isDelimitedTablePath\(filePath\)\) \? "preview"/);
-
-  assert.match(source, /if \(!diffRequested && isImagePath\(filePath\)\)/);
-  assert.match(source, /if \(!editing && error && !data && !\(effectiveDisplayMode === "diff" && hasGitDiff\)\)/);
-  assert.match(source, /if \(!editing && !data && !\(effectiveDisplayMode === "diff" && hasGitDiff\)\) return null;/);
-  assert.match(source, /if \(skipContentLoad\) \{[\s\S]*setLoading\(false\);/);
-  assert.match(source, /if \(!skipContentLoad\) void loadContent\(filePath, /);
-});
-
-test("offscreen skipping starts at once without a position to restore, else after the restored layout", async () => {
-  // Skipping before a full layout restored scrollTop against estimated block heights.
-  assert.match(source, /const offscreenSkipFromStart = initialScrollTop === 0 && initialScrollLeft === 0;/);
-  assert.match(source, /className=\{offscreenSkipFromStart \? "file-viewer-content is-laid-out" : "file-viewer-content"\}/);
-  const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
-  const restore = source.slice(source.lastIndexOf("scrollRestorePendingRef.current = false;"));
-  assert.match(restore, /^scrollRestorePendingRef\.current = false;[\s\S]{0,300}content\.classList\.add\("is-laid-out"\)/);
-  assert.match(css, /\.markdown-file-preview > \* \{ contain: layout; contain-intrinsic-size: auto 4em; \}/);
-  assert.match(css, /\.file-viewer-content\.is-laid-out \.markdown-file-preview > \* \{ content-visibility: auto; \}/);
-  assert.doesNotMatch(css, /^\.markdown-file-preview > \* \{[^}]*content-visibility/m);
-});
-
-test("a failed diff refresh keeps the last diff and offers a retry", () => {
-  assert.match(source, /if \(!response\.ok\) setGitDiffError\([^;]*\);\s*else setGitDiff\(/);
-  assert.match(source, /gitDiffResolved && gitDiffError && !hasGitDiff\)/);
-  assert.match(source, /const refreshError = \(data \? error : null\) \?\? \(hasGitDiff \? gitDiffError : null\);/);
-});
-
-test("a mounted viewer reads its echoed initialState once, so hiding it never reloads the file", () => {
-  assert.match(source, /const \[mountState\] = useState\(initialState\);/);
-  assert.match(source, /resolveFileDisplayMode\(filePath, mountState, initialDisplayMode\)/);
-  assert.match(source, /initialState=\{mountState\}/);
-});
-
-test("file preview delegates zoom only for plain images, not SVG ImagePreview buttons", () => {
-  const preview = source.slice(source.indexOf("const MarkdownFilePreview"), source.indexOf("function TextFileViewer"));
-  assert.equal((preview.match(/closest\("a, button"\)/g) ?? []).length, 4, "gallery, focus, click and keyboard must all leave image components alone");
-  assert.doesNotMatch(preview, /closest\("a"\)/);
-  assert.match(source, /const filePreviewCode:[\s\S]*?return <MarkdownFence/);
-  assert.match(fenceSource, /lang === "svg"\) return <SvgBlock/);
-});
-
-test("file preview retains stable pre and code renderer types across re-parses", () => {
-  const previewStart = source.indexOf("const MarkdownFilePreview");
-  const renderers = source.slice(0, previewStart);
-  for (const [tag, renderer] of [["code", "filePreviewCode"], ["pre", "filePreviewPre"]]) {
-    assert.match(renderers, new RegExp(`^const ${renderer}:`, "m"));
-    assert.match(source.slice(previewStart), new RegExp(`${tag}: ${renderer},`));
-  }
-});
-
-test("the markdown preview gets a stable open-file callback, so shell changes do not re-parse it", () => {
-  assert.match(source, /const openFile = useCallback\(\(path: string, page\?: number, reveal\?: FileReveal\) => onOpenFileRef\.current\?\.\(path, page, reveal\), \[\]\);/);
-  assert.match(source, /onOpenFile=\{onOpenFile \? openFile : undefined\}/);
 });
 
 test("highlighted and bounded diff gutters stay pinned with matching line boxes", () => {
@@ -416,12 +301,74 @@ test("highlighted and bounded diff gutters stay pinned with matching line boxes"
     }
   }
 });
+}
 
-test("a hidden or closed viewer reports its state and stops media playback", () => {
-  assert.match(source, /if \(watchEnabled\) return;\s*onStateChangeRef\.current\?\.\(\{ \.\.\.viewerStateRef\.current \}\);/);
-  assert.equal(source.match(/if \(!watchEnabled\) mediaRef\.current\?\.pause\(\);/g)?.length, 2);
+// === FileViewer.state.test.mjs ===
+{
+const source = await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8");
+const cssSource = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
+const { Prism: SyntaxHighlighter } = reactSyntaxHighlighter;
+
+function functionBlock(name, nextName) {
+  const start = source.indexOf(`function ${name}(`);
+  const end = nextName ? source.indexOf(`function ${nextName}(`, start) : source.length;
+  assert.notEqual(start, -1, `${name} not found`);
+  assert.notEqual(end, -1, `${nextName} not found after ${name}`);
+  return source.slice(start, end);
+}
+
+for (const [name, nextName] of [
+  ["ImageViewer", "formatDuration"],
+  ["AudioViewer", "VideoViewer"],
+  ["VideoViewer", "DocumentViewer"],
+  ["DocumentViewer", "FileViewer"],
+]) {
+  test(`${name} pauses its watcher and synchronizes after connecting`, () => {
+    const block = functionBlock(name, nextName);
+    const guard = block.indexOf("if (!watchEnabled) return;");
+    const eventSource = block.indexOf("new EventSource", guard);
+    const synchronize = block.indexOf("synchronize(seen !== undefined && seen !== version);", eventSource);
+
+    assert.ok(guard >= 0, "watchEnabled guard missing");
+    assert.ok(eventSource > guard, "EventSource created before watchEnabled guard");
+    assert.ok(synchronize > eventSource, "connected synchronization missing");
+    // The first connect would load the file twice; a reconnect or resumed watch reloads only a changed file.
+    assert.match(block, /if \(reload\) setBust/);
+    assert.match(block, /seenVersionRef\.current = d\.version \?\? null;/);
+    assert.match(block, /\}, \[[^\]]*watchEnabled[^\]]*\]\);/);
+  });
+}
+
+test("CSV/TSV files preview as a table while truncated, ahead of the source fallback", () => {
+  const block = functionBlock("TextFileViewer", null);
+  const start = block.indexOf("  const hasPreview = ");
+  const statement = block.slice(start, block.indexOf(";\n", start) + 1);
+  const hasPreview = new Function("data", "isHtml", "isMarkdown", "isDelimitedTable", "HTML_PREVIEW_MAX_BYTES", `${statement}\nreturn hasPreview;`);
+  const cap = 10 * 1024 * 1024;
+  const partial = { truncated: true, size: 6 * 1024 * 1024 };
+  // A truncated table previews its prefix; HTML previews whole up to the cap; markdown waits.
+  assert.equal(hasPreview(partial, false, false, true, cap), true);
+  assert.equal(hasPreview(partial, true, false, false, cap), true);
+  assert.equal(hasPreview({ ...partial, size: cap + 1 }, true, false, false, cap), false);
+  assert.equal(hasPreview({ truncated: false, size: cap + 1 }, true, false, false, cap), true);
+  assert.equal(hasPreview(partial, false, true, false, cap), false);
+  assert.equal(hasPreview({ truncated: false, size: 1 }, false, true, false, cap), true);
+  const branch = block.indexOf(") : isDelimitedTable && effectiveDisplayMode === \"preview\" ? (");
+  assert.notEqual(branch, -1);
+  assert.ok(branch < block.indexOf(") : useLightweightSource ? ("), "table branch must come before the source fallback");
+  assert.match(block.slice(branch, branch + 400), /<DelimitedTable[\s\S]*complete=\{!data\?\.truncated\}[\s\S]*scrollRef=\{contentRef\}/);
 });
 
-test("a hidden Markdown preview pauses its inline media", () => {
-  assert.match(source, /if \(watchEnabled\) return;[\s\S]{0,300}?shellRef\.current\?\.querySelectorAll<HTMLMediaElement>\("audio, video"\)\.forEach\(\(media\) => media\.pause\(\)\)/);
+test("markdown table tokens stay inline despite Tailwind's table utility", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(
+      SyntaxHighlighter,
+      { language: "markdown" },
+      "| Name | Desc |\n| --- | --- |\n| A | first |",
+    ),
+  );
+
+  assert.match(html, /class="token table[ "]/);
+  assert.match(cssSource, /span\.token\.table\s*\{[^}]*display:\s*inline;/);
 });
+}

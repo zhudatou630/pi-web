@@ -5,39 +5,6 @@ import ts from "typescript";
 import { chromium } from "playwright";
 
 const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
-const block = (selector) => css.slice(css.indexOf(selector)).match(/\{([^}]+)\}/)[1];
-const fades = css.slice(css.indexOf("@supports (animation-timeline: scroll(self block))"), css.indexOf("/* react-markdown output styles */"));
-
-test("scroll fades use zero-initialized lengths and guarded, 16px scroll timelines", () => {
-  for (const edge of ["start", "end"]) {
-    const property = block(`@property --scroll-fade-${edge}`);
-    assert.match(property, /syntax: "<length>"/);
-    assert.match(property, /inherits: false/);
-    assert.match(property, /initial-value: 0px/);
-    assert.match(css, new RegExp(`@keyframes scroll-fade-${edge} \\{\\s*from \\{ --scroll-fade-${edge}: ${edge === "start" ? "0px" : "16px"}; \\}\\s*to \\{ --scroll-fade-${edge}: ${edge === "start" ? "16px" : "0px"};`));
-  }
-  const active = block("@property --scroll-fade-active");
-  assert.match(active, /syntax: "<number>"/);
-  assert.match(active, /inherits: false/);
-  assert.match(active, /initial-value: 0/);
-  assert.match(css, /@keyframes scroll-fade-active \{\s*from, to \{ --scroll-fade-active: 1; \}/);
-  assert.match(fades, /and \(animation-range: 0px 16px\)/);
-  assert.match(fades, /animation-fill-mode: both/);
-  assert.match(fades, /animation-range: 0px 16px, calc\(100% - 16px\) 100%, 0px calc\(100% \+ 9999px\)/);
-  assert.match(fades, /animation-timeline: scroll\(self block\)/);
-  assert.match(fades, /animation-timeline: scroll\(self inline\)/);
-  for (const direction of ["bottom", "right"]) {
-    assert.ok(fades.includes(`linear-gradient(to ${direction}, transparent, #000 calc(var(--scroll-fade-start) * var(--scroll-fade-active)), #000 calc(100% - var(--scroll-fade-end) * var(--scroll-fade-active)), transparent)`));
-  }
-  assert.equal(block(".chat-scroll-fade {"), "\n  mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);\n");
-});
-
-test("code blocks scroll sideways like tables, with the same horizontal mask", () => {
-  assert.match(fades, /\.markdown-code-block pre,\n  \.markdown-table-wrap \{\n    --scroll-fade-gutter: 0px;/);
-  assert.match(fades, /\.markdown-code-block pre,\n      \.markdown-table-wrap \{ --scroll-fade-gutter: 5px; \}/);
-  assert.match(block(".markdown-code-line-text {"), /white-space: pre;/);
-  assert.doesNotMatch(block(".markdown-code-line-text {"), /wrap/);
-});
 
 test("scroll fades clear when overflow disappears via fit/wrap toggle or viewport resize", async (t) => {
   const browser = await chromium.launch().catch(() => null);
@@ -115,32 +82,6 @@ test("scroll fades clear when overflow disappears via fit/wrap toggle or viewpor
   assert.equal(widened.wide.end, 0);
 });
 
-test("both axes keep an opaque scrollbar strip", () => {
-  assert.equal((fades.match(/linear-gradient\(#000, #000\)/g) ?? []).length, 2);
-  assert.match(fades, /--scroll-fade-gutter: var\(--sidebar-scrollbar-gutter, 0px\)/);
-  assert.match(fades, /mask-size: calc\(100% - var\(--scroll-fade-gutter\)\) 100%, var\(--scroll-fade-gutter\) 100%/);
-  assert.match(fades, /mask-size: 100% calc\(100% - var\(--scroll-fade-gutter\)\), 100% var\(--scroll-fade-gutter\)/);
-  assert.match(fades, /@supports selector\(::-webkit-scrollbar\)[\s\S]*@media \(pointer: fine\)[\s\S]*--scroll-fade-gutter: 5px/);
-});
-
-test("session and file lists opt in without masking the whole sidebar", async () => {
-  const sidebar = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
-  const panelViews = await readFile(new URL("./PanelViews.tsx", import.meta.url), "utf8");
-  // One per grouping: the projects list and the status list.
-  assert.equal((sidebar.match(/className="sidebar-list-scroll scroll-fade-block"/g) ?? []).length, 2);
-  assert.match(sidebar, /ref=\{listScrollRef\}[\s\S]*?className="sidebar-list-scroll scroll-fade-block"/);
-  // The file panel's Changes and Files lists.
-  assert.equal((panelViews.match(/className="panel-view-scroll scroll-fade-block"/g) ?? []).length, 2);
-});
-
-test("table frame owns the border, not the masked scroller", () => {
-  assert.match(block(".markdown-table-frame {"), /border: 1px solid var\(--border\)/);
-  assert.match(block(".markdown-table-frame {"), /border-radius: var\(--ui-radius-md\)/);
-  const wrap = css.match(/^\.markdown-table-wrap \{([^}]+)\}/m)[1];
-  assert.match(wrap, /overflow-x: auto/);
-  assert.doesNotMatch(wrap, /border|margin/);
-});
-
 test("menus portal to body, while the selection bar stays outside masks", async () => {
   for (const [file, classes] of [
     ["SessionSidebar.tsx", ["project-context-menu menu-surface"]],
@@ -181,15 +122,4 @@ test("menus portal to body, while the selection bar stays outside masks", async 
       assert.match(source, /event\.key === "Escape"/);
     }
   }
-});
-
-test("image export clears masks and animations in the clone and unfolds table and code frames", async () => {
-  const source = await readFile(new URL("../lib/message-image.ts", import.meta.url), "utf8");
-  const exportCss = source.slice(source.indexOf("const EXPORT_CSS"), source.indexOf("const SCROLLERS"));
-  assert.match(exportCss, /mask-image:none!important;-webkit-mask-image:none!important;animation:none!important/);
-  assert.match(exportCss, /\.markdown-table-frame,\.markdown-table-wrap,\.markdown-code-block\{width:max-content!important/);
-  assert.match(exportCss, /\.markdown-code-block>\*\{width:auto!important\}/);
-  assert.match(exportCss, /\.markdown-code-block \.markdown-code-line\{width:auto!important\}/);
-  assert.match(source, /fontEmbedCSS: EXPORT_CSS \+ await buildFontEmbedCSS\(el\)/);
-  assert.match(source, /const SCROLLERS = "\.markdown-table-wrap, \.markdown-code-block pre"/);
 });

@@ -1,6 +1,12 @@
 "use client";
 
 import { stripAnsi } from "@/lib/ansi";
+import {
+  handshakePhase,
+  hasTranscriptMessage,
+  recordShownNoticeId,
+  type AgentPhase,
+} from "@/lib/agent-session-helpers";
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useReducer } from "react";
 import type {
   AgentMessage,
@@ -144,13 +150,7 @@ function keepContextUsage(prev: ContextUsage | null, next: ContextUsage | null):
   return next;
 }
 
-function hasTranscriptMessage(messages: AgentMessage[], message: AgentMessage): boolean {
-  return typeof message.timestamp === "number"
-    && messages.some((existing) => existing.role === message.role
-      && existing.timestamp === message.timestamp
-      // Parallel tool results share one timestamp; only the call id tells them apart.
-      && (existing.role !== "toolResult" || existing.toolCallId === (message as typeof existing).toolCallId));
-}
+export type { AgentPhase };
 
 function assistantUsageTokens(message: AgentMessage): number | null {
   if (message.role !== "assistant") return null;
@@ -184,19 +184,6 @@ type NoticeAction =
   | { type: "add"; notice: NoticeItem }
   | { type: "mark_oldest_exiting" }
   | { type: "remove"; id: string };
-
-export type AgentPhase =
-  | { kind: "waiting_model" }
-  | { kind: "running_command" }
-  /** label: the header text from the call's arguments (a catch-all's title); absent after a handshake. */
-  | { kind: "running_tools"; tools: { id: string; name: string; label?: string }[] }
-  | null;
-
-/** Phase of a busy agent at SSE handshake; the server lists tools already executing. */
-function handshakePhase(runningTools: unknown): AgentPhase {
-  const tools = runningTools as { id: string; name: string }[] | undefined;
-  return tools && tools.length > 0 ? { kind: "running_tools", tools } : { kind: "waiting_model" };
-}
 
 export interface CompactResultInfo {
   reason: "manual" | "threshold" | "overflow" | "auto" | string;
@@ -1267,12 +1254,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const addNotice = useCallback((notice: { id?: string; message: string; type?: NoticeType }) => {
     const message = notice.message.trim();
     if (!message) return;
-    if (notice.id) {
-      const shown = shownNoticeIdsRef.current;
-      if (shown.has(notice.id)) return;
-      shown.add(notice.id);
-      if (shown.size > 200) shown.delete(shown.values().next().value!);
-    }
+    if (notice.id && !recordShownNoticeId(shownNoticeIdsRef.current, notice.id)) return;
     dispatchNotice({
       type: "add",
       notice: {

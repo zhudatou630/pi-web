@@ -6,10 +6,14 @@ import { AGY_PROVIDER_ID, LLAMA_CPP_PROVIDER_ID } from "@/lib/provider-listing";
 import { modelPickerRef, type RuntimeCatalogModel } from "@/lib/model-picker";
 import { ConfigButton } from "../SettingsUi";
 import { ProviderIcon } from "../ProviderIcon";
+import {
+  filterAvailableApiKeyProviders,
+  filterAvailableOAuthProviders,
+  filterCatalogModels,
+  validateCustomProviderId,
+} from "../models-config-helpers";
 import { ModelsDialog, Notice } from "./fields";
 import type { ApiKeyProvider, OAuthProvider } from "./types";
-
-const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 
 function useAutofocus<T extends HTMLElement>() {
   const ref = useRef<T>(null);
@@ -39,16 +43,12 @@ export function AddProviderPicker({
   const inputRef = useAutofocus<HTMLInputElement>();
 
   const q = search.trim().toLowerCase();
-  const availableOAuth = oauthProviders.filter((p) => !p.loggedIn && (!q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)));
-  const availableApiKey = apiKeyProviders.filter((p) => !p.configured && !p.unresolved && (!q || p.displayName.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)));
+  const availableOAuth = filterAvailableOAuthProviders(oauthProviders, search);
+  const availableApiKey = filterAvailableApiKeyProviders(apiKeyProviders, search);
   const showCustom = !q || "custom".includes(q) || "openai-compatible".includes(q) || "anthropic-compatible".includes(q);
   const showAgy = Boolean(agy) && (!q || ["antigravity", "agy", "gemini"].some((word) => word.includes(q)));
   const totalCount = availableOAuth.length + availableApiKey.length + (showCustom ? 1 : 0) + (showAgy ? 1 : 0);
-  const trimmedId = customId.trim();
-  const customIdError = !customId ? null
-    : !PROVIDER_ID_PATTERN.test(trimmedId) ? "models.providerIdFormat"
-      : existingIds.has(trimmedId) ? "models.providerIdTaken" : null;
-  const customIdValid = trimmedId.length > 0 && !customIdError;
+  const { trimmedId, customIdError, customIdValid } = validateCustomProviderId(customId, existingIds);
 
   const card = (key: string, title: string, subtitle: string, icon: React.ReactNode, onClick: () => void) => (
     <button key={key} type="button" className="models-card" onClick={onClick}>
@@ -167,16 +167,9 @@ export function ModelPickerDialog({
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const inputRef = useAutofocus<HTMLInputElement>();
 
-  const normalizedQuery = query.trim().toLocaleLowerCase();
   // Models already in chat stay listed, checked and locked, so the provider's
   // full set is visible and a missing model is not mistaken for an outage.
-  const shown = catalog.filter((model) => !normalizedQuery
-    || normalizedQuery.split(/\s+/).every((term) => (
-      model.id.toLocaleLowerCase().includes(term)
-      || modelPickerRef(model.provider, model.id).toLocaleLowerCase().includes(term)
-      || (typeof providerLabel === "function" && providerLabel(model.provider)?.toLocaleLowerCase().includes(term))
-      || model.name?.toLocaleLowerCase().includes(term)
-    )));
+  const shown = filterCatalogModels(catalog, query, providerLabel);
   const isListed = (model: RuntimeCatalogModel) => listedRefs.has(modelPickerRef(model.provider, model.id));
   const grouped = new Map<string, RuntimeCatalogModel[]>();
   for (const model of shown) {

@@ -2,6 +2,7 @@
 
 import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore, Fragment } from "react";
 import { isImeComposing } from "@/lib/ime";
+import { watchCloseRequest } from "@/lib/close-watcher";
 import { errorMessage } from "@/lib/errors";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -178,21 +179,6 @@ const PANEL_DOCK_MIN_WIDTH = 600;
 // A right/middle press (or ctrl-click) on a tab strip acts on that tab (context menu, close);
 // only a primary press moves focus to the group.
 const isPrimaryPointerPress = (event: React.PointerEvent) => event.button === 0 && !event.ctrlKey;
-
-/**
- * Android's system Back as a close request for a non-dialog overlay (the phone drawer, the
- * full-screen file panel), through Chromium's CloseWatcher, the mechanism <dialog> already gets
- * (docs/ui.md, Modal dialogs). It adds no history entries, so the URL (session, split) and
- * forward/back stay as they are; without CloseWatcher (Firefox) Back still navigates. Returns the
- * cleanup.
- */
-function watchCloseRequest(onClose: () => void): () => void {
-  const Watcher = (window as unknown as { CloseWatcher?: new () => { onclose: (() => void) | null; destroy: () => void } }).CloseWatcher;
-  if (!Watcher) return () => {};
-  const watcher = new Watcher();
-  watcher.onclose = onClose;
-  return () => watcher.destroy();
-}
 
 // Below the inline breakpoint of app/globals.css the file panel covers the chat: full screen on
 // phones (max-width: 640px), an overlay with a scrim at 641–959px. Back and Escape close it there.

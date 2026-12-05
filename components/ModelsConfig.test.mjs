@@ -3,7 +3,10 @@ import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
 import { createJiti } from "jiti";
+import { readFileSync } from "node:fs";
 
+// === ModelsConfig.test.mjs ===
+{
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const {
   moveModelEntry,
@@ -31,6 +34,11 @@ const {
   setThinkingLevelState,
   applyCatalogPreset,
   applyCatalogPresetsById,
+  validateCustomProviderId,
+  filterAvailableOAuthProviders,
+  filterAvailableApiKeyProviders,
+  filterCatalogModels,
+  canSaveModelsConfig,
 } = await jiti.import("./models-config-helpers.ts");
 
 // The panel is split across ModelsConfig.tsx and components/models/; the
@@ -39,7 +47,6 @@ const source = (await Promise.all(
   ["./ModelsConfig.tsx", ...(await readdir(new URL("./models/", import.meta.url))).filter((name) => /\.tsx?$/.test(name)).map((name) => `./models/${name}`)]
     .map((path) => readFile(new URL(path, import.meta.url), "utf8")),
 )).join("\n");
-const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 
 test("model ordering preserves objects and drafts, accepts insertion slots, and sorts naturally", () => {
   const models = [{ id: "ten", name: "Model 10" }, { id: "two", name: "model 2" }, { id: "same", name: "Model 2" }];
@@ -94,15 +101,6 @@ test("bulk removal matches descending single removals and keeps surviving slot i
   assert.equal(removeModelEntries(config, "custom", [NaN, 4]), config);
 });
 
-test("model definition rows expose desktop drag, Alt arrows, stable keys and one-shot sort", () => {
-  assert.match(source, /draggable=\{reorderable && !isMobile\}/);
-  assert.match(source, /Alt\+ArrowUp Alt\+ArrowDown/);
-  assert.match(source, /modelKeys\.current\.set\(m, key\)/);
-  assert.match(source, /models\.indexOf\(selected\)/);
-  assert.match(source, /className="drop-indicator"/);
-  assert.match(source, /applyModelOrder\(row\.id, sortModelEntries\(definitions\)\)/);
-});
-
 test("provider model counts use the existing singular/many key convention", async () => {
   const { getLocalePlugin } = await jiti.import("../lib/i18n/registry.ts");
   const { translateMessage } = await jiti.import("../lib/i18n/format.ts");
@@ -116,203 +114,41 @@ test("provider model counts use the existing singular/many key convention", asyn
   }
 });
 
-test("saving an incomplete provider selects its existing detail page before sending a request", () => {
-  const save = source.slice(source.indexOf("const handleSave = useCallback"), source.indexOf("const discardChanges"));
-  assert.ok(save.indexOf("validateProviderEntries(config.providers)") < save.indexOf('fetch("/api/models-config"'));
-  assert.match(save, /e instanceof InvalidProviderEntryError/);
-  assert.match(save, /openProvider\(e\.provider\)/);
-  assert.match(save, /"models\.providerEmpty" : "models\.providerOAuthBaseUrl"/);
-});
-
-test("the provider name field edits the display name, never the provider id", () => {
-  // The id keys models.json, auth.json, and enabledModels, so renaming it here
-  // silently orphaned the credentials, the chat list, and defaultProvider.
-  assert.match(source, /<ConfigField label=\{t\("models\.displayName"\)\}>/);
-  assert.match(source, /value=\{provider\.name \?\? ""\}/);
-  assert.match(source, /onChange=\{\(v\) => set\("name", v\.trim\(\) \|\| undefined\)\}/);
-  assert.doesNotMatch(source, /onRename/);
-  assert.doesNotMatch(source, /renameProvider/);
-  // The id stays visible, because the user sometimes needs it.
-  assert.match(source, /t\("models\.providerIdHint", \{ id: providerId \}\)/);
-});
-
-test("the provider header and sidebar row show the display name", () => {
-  assert.match(source, /label: providerDisplayName\(id, json\?\.name, oauth\?\.name, apiKey\?\.displayName \?\? ambient\?\.displayName\)/);
-  // A provider signed in outside pi (a local CLI's own login) says where its auth comes from.
-  assert.match(source, /row\.ambient\s*\?\s*row\.ambient\.label \?\? t\("models\.kindExternal"\)/);
-  // Same header as every other item page: title, then a quiet meta line of tags.
-  assert.match(source, /<h2 className="settings-detail-title models-provider-label"><ProviderIcon id=\{row\.id\} size=\{16\} \/>\{row\.label\}<\/h2>/);
-  assert.match(source, /<ProviderIcon id=\{row\.id\} size=\{13\} \/>\{row\.label\}/);
-  assert.match(source, /muted=\{!row\.connected\}/);
-});
-
-test("every model definition is reachable from its provider, connected or not", () => {
-  // Editing a definition writes models.json and has nothing to do with the chat
-  // list, so a definition must not become unreachable just because the provider
-  // is signed out or the model is not in chat.
-  assert.match(source, /const definitions = json\?\.models \?\? \[\]/);
-  assert.match(source, /\.\.\.definitions\.map\(\(model, index\)/);
-  assert.match(source, /if \(!selection\) openProvider\(row\.id, model\.ref\);/);
-  // Every models.json provider gets a sidebar row, connected or not.
-  assert.match(source, /Object\.keys\(config\.providers \?\? \{\}\)\.forEach\(addId\)/);
-});
-
-test("a definition that does not resolve is marked, not hidden", () => {
-  assert.match(source, /usable: usableRefs\.has\(`\$\{row\.id\}\/\$\{model\.id\}`\)/);
-  assert.match(source, /\{!model\.usable && <span className="models-tag is-warning">\{t\("models\.notUsable"\)\}<\/span>\}/);
-});
-
-test("built-in providers edit an override, custom providers a full endpoint", () => {
-  // An override must not silently gain a protocol just by being viewed.
-  assert.doesNotMatch(source, /if \(!builtIn && !provider\.api\) onChange/);
-  assert.match(source, /const builtIn = Boolean\(row\.oauth \|\| row\.apiKey\)/);
-  assert.doesNotMatch(source, /t\("models\.customEndpoint"\)/);
-});
-
-test("model and provider creation have separate reachable actions", () => {
-  assert.match(source, /<ConfigButton size="small" onClick=\{\(\) => setPickerOpen\(true\)\}>\{t\("models\.addProvider"\)\}/);
-  assert.match(source, /onClick=\{\(\) => addModel\(row\.id\)\}>\{t\("models\.newModel"\)\}/);
-  assert.match(source, /onClick=\{\(\) => openAdd\(\)\}/);
-  assert.match(source, /existingIds=\{new Set\(\[/);
-  assert.match(source, /const PROVIDER_ID_PATTERN = \/\^\[a-z0-9\]/);
-  assert.doesNotMatch(source, /let finalName = "new-provider"/);
-});
-
-test("each model row carries its own chat switch", () => {
-  // The provider page is the only place that edits one model's chat membership.
-  assert.match(source, /if \(next\) void saveScope\(\(current\) => appendExactRef\(current\.patterns, ref\)\)/);
-  assert.match(source, /else void removeFromChat\(ref\)/);
-  assert.match(source, /matches: current\.matches/);
-  // In "every model" mode, turning one off writes the rest out as a list.
-  assert.match(source, /disabled=\{scopeDoc\.readOnly \|\| \(!usable && !inChat\)\}/);
-});
-
-test("chat membership comes from the resolved list, not the rules behind it", () => {
-  // No key means every model: membership still comes from the resolved set.
-  assert.match(source, /const chatRefs = scopeDoc\?\.visible \?\? \[\]/);
-  assert.match(source, /const listedRefs = new Set\(chatRefs\.map/);
-  assert.doesNotMatch(source, /models\.rules/);
-  assert.doesNotMatch(source, /scopeInactive/);
-});
-
-test("removing the last model reports instead of silently doing nothing", () => {
-  assert.match(source, /if \(patterns\.length === 0 && !allPatternsUnmatched\(current\.matches\)\) \{\n\s*setScopeError\(t\("models\.keepOneModel"\)\);/);
-});
-
-test("a glob removal says so, so the changed setting is not a surprise", () => {
-  assert.match(source, /const materializes = Boolean\(scopeDoc\) && !isExactList\(scopeDoc\?\.patterns \?\? \[\]\)/);
-  assert.match(source, /setScopeNotice\(t\("models\.listWritten"\)\)/);
-});
-
-test("list writes are serialized and re-derived from the current document", () => {
-  // Two whole-list replacements in flight would let the slower response undo
-  // the faster one, so writes go through one promise chain.
-  assert.match(source, /const scopeWriteRef = useRef<Promise<unknown>>\(Promise\.resolve\(\)\)/);
-  assert.match(source, /const run = scopeWriteRef\.current\.then\(async \(\) => \{/);
-  assert.match(source, /scopeWriteRef\.current = run\.catch\(\(\) => false\)/);
-  // Each write re-reads and receives an updater, never a caller-side snapshot.
-  assert.match(source, /const current = await fetchScopeDocument\(\)/);
-  assert.match(source, /const patterns = update\(current\)/);
-});
-
-test("an out-of-order scope response cannot roll the panel back", () => {
-  assert.match(source, /const scopeRequestIdRef = useRef\(0\)/);
-  assert.match(source, /const requestId = \+\+scopeRequestIdRef\.current/);
-  assert.match(source, /if \(d && requestId === scopeRequestIdRef\.current\) setScopeDoc\(d\)/);
-});
-
-test("the picker refuses to open before the list is loaded", () => {
-  // `scopeDoc === null` used to fall through to "add", which started from an
-  // empty list and replaced the whole list with whatever was picked.
-  assert.match(source, /if \(!cwd \|\| !scopeDoc\) return;/);
-  assert.match(source, /setModelPick\(scopeDoc\.source === "none"/);
-});
-
-test("one picker dialog serves first-time setup and later additions", () => {
-  assert.match(source, /function ModelPickerDialog\(/);
-  assert.match(source, /useState<"replace" \| "add" \| null>/);
-  // The mode decides whether the write replaces the list or appends to it.
-  assert.match(source, /mode === "replace"\n\s*\? refs/);
-  assert.doesNotMatch(source, /function AddChatModelsDialog/);
-});
-
-test("Provider ID errors appear only for invalid drafts and clear after correction; submission stays validated", async () => {
-  const dialogs = await readFile(new URL("./models/dialogs.tsx", import.meta.url), "utf8");
-  const pattern = dialogs.match(/const PROVIDER_ID_PATTERN = (.*);/)?.[1];
-  const logic = dialogs.slice(dialogs.indexOf("  const trimmedId"), dialogs.indexOf("  const card"));
-  assert.ok(pattern);
-  const validate = new Function("customId", "existingIds", `const PROVIDER_ID_PATTERN = ${pattern}; ${logic} return { trimmedId, customIdError, customIdValid };`);
-  const file = ts.createSourceFile("dialogs.tsx", dialogs, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  function findSubmit(node) {
-    if (ts.isJsxAttribute(node) && node.name.getText(file) === "onSubmit") return node.initializer.expression;
-    return ts.forEachChild(node, findSubmit);
-  }
-  const submitNode = findSubmit(file);
-  assert.ok(submitNode);
-  const js = ts.transpileModule(`return (${submitNode.getText(file)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+test("Provider ID errors appear only for invalid drafts and clear after correction", () => {
   const existingIds = new Set(["existing"]);
   for (const [customId, error, valid] of [
     ["", null, false], ["UPPER", "models.providerIdFormat", false],
     ["my-provider", null, true], ["bad/id", "models.providerIdFormat", false],
     ["-bad", "models.providerIdFormat", false], [" ", "models.providerIdFormat", false],
     ["existing", "models.providerIdTaken", false], ["existing-2", null, true],
-    [" 9.my_provider-2 ", null, true], ["", null, false],
+    [" 9.my_provider-2 ", null, true],
   ]) {
-    const state = validate(customId, existingIds);
+    const state = validateCustomProviderId(customId, existingIds);
     assert.equal(state.customIdError, error, customId);
     assert.equal(state.customIdValid, valid, customId);
-    const added = [];
-    let closed = false;
-    let prevented = false;
-    new Function("customIdValid", "trimmedId", "onAddCustom", "onClose", js)(
-      state.customIdValid, state.trimmedId, (id) => added.push(id), () => { closed = true; },
-    )({ preventDefault: () => { prevented = true; } });
-    assert.deepEqual(added, valid ? [customId.trim()] : []);
-    assert.equal(closed, valid);
-    assert.equal(prevented, true);
-  }
-  assert.match(dialogs, /aria-invalid=\{Boolean\(customIdError\) \|\| undefined\}/);
-  assert.match(dialogs, /aria-describedby=\{customIdError \? "custom-provider-id-error" : undefined\}/);
-  assert.match(dialogs, /\{customIdError && \(\s*<span id="custom-provider-id-error" role="alert"/);
-});
-
-test("Models keeps concise status copy, real URL placeholders, and built-in override badges", () => {
-  for (const key of ["deleteOverrideDescription", "deleteEndpointDescription", "deleteDefinitionDescription", "testDescription", "reasoningDescription", "imageInputDescription", "chatSwitchHint", "oauthConnectHint", "pickAddHint", "pickReplaceHint", "providerHeadersHelp", "headersHelp", "endpointKeyHint", "replacesBuiltInHint", "sectionOverrideHint", "baseUrlHelp", "samplingParamsHelp", "catalogFillDescription", "builtInKeyPlaceholder"]) {
-    assert.ok(!source.includes(`models.${key}`), key);
-  }
-  assert.match(source, /className="settings-row-status">\{t\("models\.replacesBuiltIn"\)\}/);
-  assert.match(source, /placeholder=\{builtIn \? undefined : "https:\/\/api\.example\.com\/v1"\}/);
-  assert.match(source, /placeholder=\{'\{"temperature": 0\.6\}'\}/);
-  assert.match(source, /models\.samplingParamsUnsupported/);
-});
-
-test("provider searches match names and ids without exposing connected providers", async () => {
-  const dialogs = await readFile(new URL("./models/dialogs.tsx", import.meta.url), "utf8");
-  const normalize = dialogs.match(/const q = (.*);/)?.[1];
-  const filter = (name, providers, search) => {
-    const expression = dialogs.match(new RegExp(`const available${name} = (.*);`))?.[1];
-    assert.ok(expression);
-    return new Function(name === "OAuth" ? "oauthProviders" : "apiKeyProviders", "search", `const q = ${normalize}; return ${expression};`)(providers, search);
-  };
-  for (const kind of ["OAuth", "ApiKey"]) {
-    const providers = [
-      { id: "fixture-subscription-id", name: "Friendly service", displayName: "Friendly service", loggedIn: false, configured: false },
-      { id: "connected", name: "Friendly service", displayName: "Friendly service", loggedIn: true, configured: true },
-    ];
-    for (const query of [" FRIENDLY ", " FIXTURE-SUBSCRIPTION-ID ", "subscription", "  "]) {
-      assert.deepEqual(filter(kind, providers, query), [providers[0]]);
-    }
-    assert.deepEqual(filter(kind, providers, "missing"), []);
+    assert.equal(state.trimmedId, customId.trim(), customId);
   }
 });
 
-test("add-model search matches provider ids and qualified refs, retaining order", async () => {
-  const dialogs = await readFile(new URL("./models/dialogs.tsx", import.meta.url), "utf8");
-  const { modelPickerRef } = await jiti.import("../lib/model-picker.ts");
-  const normalize = dialogs.match(/const normalizedQuery = (.*);/)?.[1];
-  const expression = dialogs.match(/const shown = ([\s\S]*?);/)?.[1];
-  assert.ok(expression);
-  const filter = new Function("catalog", "query", "modelPickerRef", `const normalizedQuery = ${normalize}; return ${expression};`);
+test("provider searches match names and ids without exposing connected providers", () => {
+  const oauthProviders = [
+    { id: "fixture-subscription-id", name: "Friendly service", loggedIn: false },
+    { id: "connected", name: "Friendly service", loggedIn: true },
+  ];
+  const apiKeyProviders = [
+    { id: "fixture-subscription-id", displayName: "Friendly service", configured: false, unresolved: false },
+    { id: "connected", displayName: "Friendly service", configured: true, unresolved: false },
+    { id: "broken", displayName: "Friendly service", configured: false, unresolved: true },
+  ];
+  for (const query of [" FRIENDLY ", " FIXTURE-SUBSCRIPTION-ID ", "subscription", "  "]) {
+    assert.deepEqual(filterAvailableOAuthProviders(oauthProviders, query), [oauthProviders[0]]);
+    assert.deepEqual(filterAvailableApiKeyProviders(apiKeyProviders, query), [apiKeyProviders[0]]);
+  }
+  assert.deepEqual(filterAvailableOAuthProviders(oauthProviders, "missing"), []);
+  assert.deepEqual(filterAvailableApiKeyProviders(apiKeyProviders, "missing"), []);
+});
+
+test("add-model search matches provider ids and qualified refs, retaining order", () => {
   const catalog = [
     { provider: "relay-a", id: "vendor/model", name: "Friendly model" },
     { provider: "relay-b", id: "vendor/model", name: "Friendly model" },
@@ -324,82 +160,14 @@ test("add-model search matches provider ids and qualified refs, retaining order"
     ["FRIENDLY", catalog.slice(0, 2)], ["claude", [catalog[2]]],
     ["relay-a friendly", [catalog[0]]], ["anthropic test", [catalog[2]]],
     ["  ", catalog], ["missing", []],
-  ]) assert.deepEqual(filter(catalog, query, modelPickerRef), expected);
+  ]) assert.deepEqual(filterCatalogModels(catalog, query), expected);
 });
 
-test("a list entry that no longer resolves stays visible and removable", () => {
-  assert.match(source, /const unresolved = scopeDoc/);
-  assert.match(source, /unresolvedPatterns\(\{ patterns: scopeDoc\.patterns/);
-  assert.match(source, /t\("models\.unavailable", \{ count: unresolved\.length \}\)/);
-  assert.match(source, /<RemovableEntries/);
-  assert.match(source, /onRemove=\{\(pattern\) => void saveScope\(\(current\) => removePattern\(current\.patterns, pattern\)\)\}/);
-});
-
-test("an ambiguous entry is shown separately and cannot mask the unavailable list", () => {
-  assert.match(source, /t\("models\.ambiguous", \{ count: scopeDoc\.ambiguous\?\.length \?\? 0 \}\)/);
-  assert.match(source, /\.filter\(\(pattern\) => !\(scopeDoc\.ambiguous \?\? \[\]\)\.includes\(pattern\)\)/);
-});
-
-test("the chat list has no banner, only notices when something needs attention", () => {
-  assert.match(source, /const renderScopeNotices = \(\) =>/);
-  // Notices follow the reader: above the provider list and above a provider's page.
-  assert.equal(source.match(/\{renderScopeNotices\(\)\}/g)?.length, 2);
-  assert.doesNotMatch(source, /role="tab"/);
-  assert.doesNotMatch(source, /renderScopeBar|renderChatTab/);
-});
-
-test("the provider list is a page; a provider opens as its own page with a way back", () => {
-  assert.match(source, /const \[view, setView\] = useState<View>\(\{ provider: null \}\);/);
-  assert.match(source, /<SettingsLinkRow[\s\S]*?onOpen=\{\(\) => openProvider\(row\.id\)\}/);
-  assert.match(source, /<SettingsBackLink label=\{t\("common\.models"\)\} onClick=\{\(\) => openProvider\(null\)\} \/>/);
-  assert.match(source, /data-settings-back className="models-breadcrumb"/);
-});
-
-test("emptying a resolved scope is refused; a wholly unmatched scope may be cleared explicitly", () => {
-  const saveScope = source.slice(source.indexOf("const saveScope = useCallback"), source.indexOf("const openAdd = useCallback"));
-  assert.match(saveScope, /if \(patterns\.length === 0 && !allPatternsUnmatched\(current\.matches\)\) \{\n\s*setScopeError\(t\("models\.keepOneModel"\)\);/);
-  assert.match(saveScope, /if \(current\.readOnly\) return false;/);
-});
-
-test("picking chat models is a toolbar action next to adding a provider", () => {
-  assert.match(source, /className="settings-toolbar"[\s\S]*?onClick=\{\(\) => openAdd\(\)\} disabled=\{!cwd \|\| !scopeDoc \|\| scopeDoc\.readOnly\}>/);
-  assert.match(source, /t\("models\.pickChatModels"\)/);
-});
-
-test("each provider shows how many of its models are in chat", () => {
-  assert.match(source, /const inChatCount = \(id: string\) => chatRefs\.filter\(\(model\) => model\.provider === id\)\.length/);
-  assert.match(source, /t\("models\.inChatShort", \{ count: inChatCount\(row\.id\), total: row\.models\.length \}\)/);
-});
-
-test("saving models.json drops only definitions that save removed, not outages", () => {
-  const handleSave = source.slice(source.indexOf("const handleSave = useCallback"), source.indexOf("// A models.json that neither layer can parse"));
-  // The diff is over the credential-blind definition set, so a provider that is
-  // merely signed out or unreachable is never mistaken for a deleted model.
-  assert.match(handleSave, /const before = scopeDoc\?\.defined/);
-  assert.match(handleSave, /definitionsLost\(\{ patterns:.*before: new Set\(before\), after: new Set\(after\.defined\) \}\)/);
-  assert.doesNotMatch(handleSave, /nowVisible/);
-  assert.match(handleSave, /setScopeNotice\(t\("models\.removedWithDefinition", \{ count: orphaned\.length \}\)\)/);
-});
-
-test("ignores malformed auth provider responses", () => {
-  assert.match(
-    source,
-    /if \(Array\.isArray\(d\.oauthProviders\)\) setOauthProviders\(d\.oauthProviders\)/,
-  );
-  assert.match(
-    source,
-    /if \(Array\.isArray\(d\.apiKeyProviders\)\) setApiKeyProviders\(d\.apiKeyProviders\)/,
-  );
-});
-
-test("custom model config exposes provider-level request headers", () => {
-  const endpointForm = source.slice(
-    source.indexOf("export function EndpointForm"),
-    source.indexOf("export function ModelDiscovery"),
-  );
-  assert.match(endpointForm, /<HeaderListEditor/);
-  assert.match(endpointForm, /headers=\{provider\.headers\}/);
-  assert.match(endpointForm, /set\("headers", headers\)/);
+test("Save stays disabled after models.json loading fails, even with a draft", () => {
+  assert.equal(canSaveModelsConfig({ saving: false, savedOk: false, loadError: null }), true);
+  assert.equal(canSaveModelsConfig({ saving: false, savedOk: false, loadError: "Failed to read models.json" }), false);
+  assert.equal(canSaveModelsConfig({ saving: true, savedOk: false, loadError: null }), false);
+  assert.equal(canSaveModelsConfig({ saving: false, savedOk: true, loadError: null }), false);
 });
 
 test("custom model config exposes model headers and a developer-role choice", () => {
@@ -540,44 +308,6 @@ test("model cost drafts default blank prices to zero unless all are blank", () =
   assert.equal(hasModelCostDraftValue({ ...complete, cacheWrite: "" }), true);
 });
 
-test("manual price editing commits completed costs and removes only an all-blank group", () => {
-  const modelDetail = source.slice(
-    source.indexOf("export function ModelDetail"),
-    source.indexOf("export function ModelDetail") + 40000,
-  );
-
-  assert.match(modelDetail, /const completeCost = parseCompleteModelCost\(nextDraft\)/);
-  assert.match(modelDetail, /if \(completeCost\)/);
-  assert.match(modelDetail, /delete nextModel\.cost/);
-  assert.match(modelDetail, /const nextDraft = \{ \.\.\.costDraftRef\.current, \[key\]: value \}/);
-  assert.match(modelDetail, /costDraftRef\.current = nextDraft/);
-  assert.match(modelDetail, /costTemplateRef\.current/);
-  assert.match(modelDetail, /value=\{costDraft\[key\]\}/);
-});
-
-test("model specs keep catalog-filled prices visible outside advanced settings", () => {
-  const modelDetail = source.slice(
-    source.indexOf("export function ModelDetail"),
-    source.indexOf("export function ModelDetail") + 40000,
-  );
-  const specsIndex = modelDetail.indexOf('t("models.modelSpecs")');
-  const costIndex = modelDetail.indexOf('t("models.costPerMillion")');
-  const advancedIndex = modelDetail.indexOf('t("models.advancedSettings")');
-
-  assert.ok(specsIndex >= 0);
-  assert.ok(costIndex > specsIndex);
-  assert.ok(advancedIndex > costIndex);
-  assert.match(modelDetail, /setCostEditing\(false\)/);
-  assert.match(modelDetail, /formatCost\(key\)/);
-});
-
-test("model detail sections share the General page heading style", async () => {
-  const modelDetail = await readFile(new URL("./models/ModelDetail.tsx", import.meta.url), "utf8");
-  assert.match(modelDetail, /className="models-section"/);
-  assert.match(modelDetail, /<SectionHeading title=\{t\("models\.capabilities"\)\} \/>/);
-  assert.doesNotMatch(modelDetail, /style=\{\{/);
-});
-
 test("thinking levels show what pi offers, not how the map spells it", () => {
   // No entry: pi offers off..high and hides xhigh/max (getSupportedThinkingLevels).
   assert.deepEqual(
@@ -682,50 +412,6 @@ test("runtime override diffs never write SDK-ignored keys", () => {
   assert.deepEqual(diffModelOverride(runtime, { ...runtime, name: "Renamed" }), { name: "Renamed" });
 });
 
-test("Base URL uses the neighbouring field components and is definition-only", () => {
-  assert.match(source, /\{!lockId && \(\s*<ConfigField label=\{t\("models\.baseUrlOverride"\)\}>/);
-  assert.match(source, /onChange=\{\(v\) => set\("baseUrl", v\.trim\(\) \|\| undefined\)\}/);
-  assert.match(source, /placeholder=\{provider\.baseUrl\}/);
-  assert.doesNotMatch(source, /models\.baseUrlHelp|models\.builtInDefault/);
-});
-
-test("the api protocol field is only editable for model definitions", () => {
-  assert.match(source, /const canEditApi = !lockId;/);
-  assert.match(source, /\{canEditApi && \(/);
-});
-
-test("unsaved models.json edits are visible and guarded", () => {
-  assert.match(source, /const providerDirty = \(id: string\) =>/);
-  assert.match(source, /t\("models\.unsavedChanges"\)/);
-  assert.match(source, /onClick=\{discardChanges\}/);
-  assert.match(source, /onDirtyChange\?\.\(configDirty\)/);
-  assert.match(source, /window\.addEventListener\("beforeunload", warn\)/);
-});
-
-test("the picker keeps listed models visible but locked", () => {
-  assert.match(source, /const listed = isListed\(model\)/);
-  assert.match(source, /checked=\{listed \|\| selected\.has\(ref\)\} disabled=\{listed\}/);
-  assert.match(source, /t\("models\.alreadyInChat"\)/);
-});
-
-test("the drill-down chevron reveals on hover but stays visible on touch", () => {
-  assert.match(cssSource, /\.models-row:hover \.models-row-chevron/);
-  assert.match(cssSource, /@media \(hover: none\) \{\s*\.models-row-chevron/);
-});
-
-test("a definition that shadows a shipped model says so and offers the built-in back", async () => {
-  const route = await readFile(new URL("../app/api/models-config/runtime/route.ts", import.meta.url), "utf8");
-  const services = await readFile(new URL("../lib/model-config-services.ts", import.meta.url), "utf8");
-  // The base list is the shipped catalog plus the cached overlay, without models.json.
-  assert.match(services, /modelsPath: join\(agentDir, "\.pi-web-no-models\.json"\)/);
-  assert.match(services, /modelsStorePath: join\(agentDir, "models-store\.json"\)/);
-  assert.match(services, /allowModelNetwork: false/);
-  assert.match(route, /builtIn,/);
-  assert.match(source, /model\.definition && builtInRefs\.has\(ref\)/);
-  assert.match(source, /shadowsBuiltIn=\{builtInRefs\.has\(`\$\{row\.id\}\/\$\{model\.id\}`\)\}/);
-  assert.match(source, /t\("models\.restoreBuiltIn"\)/);
-});
-
 test("samplingParams drafts: objects pass, blank deletes, anything else blocks save", () => {
   assert.deepEqual(parseSamplingParamsDraft('{"instructions":"x","n":1,"b":true,"o":{"k":[1]}}'),
     { instructions: "x", n: 1, b: true, o: { k: [1] } });
@@ -753,3 +439,73 @@ test("override samplingParams survive later edits, clear cleanly, and keep unman
   assert.equal(mergeRuntimeModel(runtime, cleared).samplingParams, undefined);
   assert.deepEqual(diffModelOverride({ name: "G" }, { name: "G" }, { id: "g", name: "Old", custom: true }), { custom: true });
 });
+}
+
+// === ModelsConfig.scope.test.mjs ===
+{
+const jiti = createJiti(import.meta.url);
+const { allPatternsUnmatched, isExactList, modelPickerRef, removePattern, removeVisibleModel } = await jiti.import("../lib/model-picker.ts");
+const { readJsonBody, readJsonOrThrow } = await jiti.import("../lib/fetch-json.ts");
+const source = ts.createSourceFile("ModelsConfig.tsx", readFileSync(new URL("./ModelsConfig.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const callbacks = new Map();
+function visit(node) {
+  if (ts.isVariableDeclaration(node) && ["fetchScopeDocument", "saveScope", "removeFromChat"].includes(node.name.getText(source))) {
+    callbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
+  }
+  ts.forEachChild(node, visit);
+}
+visit(source);
+const compiled = ts.transpileModule([...callbacks].map(([name, fn]) => `const ${name} = ${fn};`).join("\n"), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText;
+
+function panel(document, respond = () => Response.json(document)) {
+  const writes = [];
+  const errors = [];
+  const dependencies = {
+    allPatternsUnmatched, isExactList, modelPickerRef, removeVisibleModel, readJsonBody, readJsonOrThrow,
+    cwd: "/fixture", scopeDoc: document, scopeWriteRef: { current: Promise.resolve() },
+    t: key => key,
+    setScopeError: value => errors.push(value),
+    setScopeSaving() {}, setScopeNotice() {}, setScopeDoc() {}, onModelsChanged() {},
+    fetch: async (_url, request) => {
+      if (request?.method === "PUT") writes.push(JSON.parse(request.body));
+      return respond(request?.method ?? "GET");
+    },
+  };
+  const actions = new Function(...Object.keys(dependencies), `${compiled}; return { saveScope, removeFromChat };`)(...Object.values(dependencies));
+  return { ...actions, writes, errors };
+}
+
+const singleModel = { source: "none", patterns: [], readOnly: false, visible: [{ provider: "p", id: "one" }], matches: {}, pins: {}, defined: ["p/one"] };
+
+test("switching off the only model without enabledModels reports the keep-one warning and writes nothing", async () => {
+  const state = panel(singleModel);
+  await state.removeFromChat("p/one");
+  assert.deepEqual(state.errors, ["models.keepOneModel"]);
+  assert.deepEqual(state.writes, []);
+});
+
+test("an existing wholly unmatched rule still permits explicit removal", async () => {
+  const state = panel({ ...singleModel, source: "global", patterns: ["gone/**"], matches: { "gone/**": [] } });
+  assert.equal(await state.saveScope(current => removePattern(current.patterns, "gone/**")), true);
+  assert.deepEqual(state.writes, [{ cwd: "/fixture", patterns: [] }]);
+});
+
+for (const failingMethod of ["GET", "PUT"]) {
+  test(`enabled-models switch reports HTTP 502 for a non-JSON ${failingMethod} response`, async () => {
+    const state = panel(singleModel, (method) => method === failingMethod
+      ? new Response("<h1>Bad gateway</h1>", { status: 502 }) : Response.json(singleModel));
+    assert.equal(await state.saveScope(() => ["p/one", "p/two"]), false);
+    assert.equal(state.errors.at(-1), "HTTP 502");
+    assert.equal(state.writes.length, failingMethod === "GET" ? 0 : 1);
+  });
+}
+
+test("enabled-models switch keeps its special message for untrusted projects", async () => {
+  const state = panel(singleModel, (method) => method === "PUT"
+    ? Response.json({ code: "untrusted", error: "Project is not trusted" }, { status: 403 }) : Response.json(singleModel));
+  assert.equal(await state.saveScope(() => ["p/one", "p/two"]), false);
+  assert.equal(state.errors.at(-1), "models.scopeReadOnly");
+});
+}

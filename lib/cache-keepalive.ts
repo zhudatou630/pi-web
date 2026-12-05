@@ -13,7 +13,7 @@ export const CACHE_KEEPALIVE_MAX_MS = 10 * 60 * 60_000;
 export const CACHE_WARM_MESSAGE_TYPE = "pi-web:cache-warm";
 /**
  * Usage kind of our refreshes. Not pi's own `cache_warm` (its CacheWarmer, which can also refresh
- * mid-run): those stay hidden from the transcript (lib/session-reader-context-edit.test.mjs).
+ * mid-run): those stay hidden from the transcript (lib/session-reader.pagination.test.mjs).
  */
 export const CACHE_KEEPALIVE_USAGE_KIND = "pi-web:cache-keepalive";
 

@@ -45,7 +45,7 @@
     "bench:chat": "node --expose-gc lib/chat-performance.bench.mjs",
     "test:terminal": "node e2e/terminal.mjs",
     "test:e2e": "node e2e/run.mjs",
-    "test": "node --experimental-strip-types --test \"app/**/*.test.mjs\" \"components/**/*.test.mjs\" \"hooks/**/*.test.mjs\" \"lib/**/*.test.mjs\" \"public/**/*.test.mjs\" && npm run test:agy",
+    "test": "node --experimental-strip-types --test \"app/**/*.test.mjs\" \"bin/**/*.test.mjs\" \"components/**/*.test.mjs\" \"hooks/**/*.test.mjs\" \"lib/**/*.test.mjs\" \"public/**/*.test.mjs\" && npm run test:agy",
     "test:agy": "cd extensions/agy && node --test --test-concurrency=1 test/*.test.ts",
     "typecheck:agy": "tsc --noEmit -p extensions/agy",
     "release": "npm version patch --no-git-tag-version && npm run build && npm publish --access public"

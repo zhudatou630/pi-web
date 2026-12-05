@@ -25,3 +25,18 @@ test("components use theme tokens instead of hardcoded colors", async () => {
   }
   assert.deepEqual(violations, []);
 });
+
+test("filled primary actions and switches use neutral --control-on/--primary, never --accent", async () => {
+  const globalCss = await readFile(join(root, "app/globals.css"), "utf8");
+  const settingsCss = await readFile(join(root, "app/settings.css"), "utf8");
+  assert.match(globalCss, /--control-on: var\(--text\);/);
+  assert.match(globalCss, /--primary: var\(--control-on\);/);
+  assert.match(settingsCss, /\.config-button-primary \{\n  border-color: var\(--primary\);\n  background: var\(--primary\);\n  color: var\(--primary-contrast\);/);
+  assert.match(settingsCss, /\.config-switch\[aria-checked="true"\] \{\n  background: var\(--control-on\);/);
+  assert.doesNotMatch(settingsCss, /accent-color: var\(--accent\)/);
+  assert.doesNotMatch(settingsCss, /\.config-switch\[aria-checked="true"\][^{]*\{[^}]*var\(--accent/);
+  for (const file of ["ChatInput", "ChatWindow", "SessionSidebar", "DirectoryPicker", "ProjectTrustDialog", "ImageGenerationDialog"]) {
+    const source = await readFile(new URL(`./${file}.tsx`, import.meta.url), "utf8");
+    assert.doesNotMatch(source, /background: "var\(--accent\)"|bg-accent\b/, `${file} fills a primary action with the accent`);
+  }
+});

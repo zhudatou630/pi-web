@@ -22,6 +22,7 @@ import {
   mergeRuntimeModel,
   withoutSavedSamplingParams,
   applyCatalogPresetsById,
+  canSaveModelsConfig,
   type ModelOverrideFields,
 } from "./models-config-helpers";
 import { MAX_FILL_BATCH, type ModelCatalogRecommendation } from "@/lib/model-catalog";
@@ -568,6 +569,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
    * removed the override.
    */
   const handleSave = useCallback(async () => {
+    if (loadError) return;
     setSavedOk(false);
     const invalidSampling = findInvalidSamplingParams(config.providers);
     if (invalidSampling) {
@@ -613,7 +615,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
     } finally {
       setSaving(false);
     }
-  }, [config, fetchScope, onModelsChanged, openProvider, refreshRuntime, saveScope, scopeDoc, t]);
+  }, [config, fetchScope, loadError, onModelsChanged, openProvider, refreshRuntime, saveScope, scopeDoc, t]);
 
   const discardChanges = () => {
     setConfig(savedConfig);
@@ -1254,7 +1256,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, onModelsCh
             <ConfigButton
               variant="primary"
               onClick={handleSave}
-              disabled={saving || savedOk || Boolean(loadError)}
+              disabled={!canSaveModelsConfig({ saving, savedOk, loadError })}
               className={savedOk ? "is-success" : undefined}
             >
               {savedOk && (

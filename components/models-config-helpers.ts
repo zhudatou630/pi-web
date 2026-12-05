@@ -1,5 +1,6 @@
 import { isRecord } from "../lib/model-config-validation";
 import type { ModelCatalogPreset, ModelCatalogRecommendation } from "../lib/model-catalog";
+import { modelPickerRef, type RuntimeCatalogModel } from "../lib/model-picker";
 import type { ModelsJson } from "./models/types";
 export { findInvalidSamplingParams } from "../lib/model-config-validation";
 
@@ -387,4 +388,58 @@ export function applyCatalogPresetsById<T extends { id: string } & Parameters<ty
     return filled.model;
   });
   return { models: next, updated, unmatched, replaced };
+}
+
+export const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+
+export function validateCustomProviderId(
+  customId: string,
+  existingIds: ReadonlySet<string>,
+): { trimmedId: string; customIdError: "models.providerIdFormat" | "models.providerIdTaken" | null; customIdValid: boolean } {
+  const trimmedId = customId.trim();
+  const customIdError = !customId ? null
+    : !PROVIDER_ID_PATTERN.test(trimmedId) ? "models.providerIdFormat"
+      : existingIds.has(trimmedId) ? "models.providerIdTaken" : null;
+  return { trimmedId, customIdError, customIdValid: trimmedId.length > 0 && !customIdError };
+}
+
+export function filterAvailableOAuthProviders<T extends { id: string; name: string; loggedIn: boolean }>(
+  providers: readonly T[],
+  search: string,
+): T[] {
+  const q = search.trim().toLowerCase();
+  return providers.filter((p) => !p.loggedIn && (!q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)));
+}
+
+export function filterAvailableApiKeyProviders<T extends { id: string; displayName: string; configured: boolean; unresolved?: boolean }>(
+  providers: readonly T[],
+  search: string,
+): T[] {
+  const q = search.trim().toLowerCase();
+  return providers.filter((p) => !p.configured && !p.unresolved && (!q || p.displayName.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)));
+}
+
+export function filterCatalogModels<T extends Pick<RuntimeCatalogModel, "provider" | "id" | "name">>(
+  catalog: readonly T[],
+  query: string,
+  providerLabel?: (providerId: string) => string | undefined,
+): T[] {
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  if (!normalizedQuery) return [...catalog];
+  const terms = normalizedQuery.split(/\s+/);
+  return catalog.filter((model) => terms.every((term) => (
+    model.id.toLocaleLowerCase().includes(term)
+    || modelPickerRef(model.provider, model.id).toLocaleLowerCase().includes(term)
+    || (typeof providerLabel === "function" && Boolean(providerLabel(model.provider)?.toLocaleLowerCase().includes(term)))
+    || Boolean(model.name?.toLocaleLowerCase().includes(term))
+  )));
+}
+
+/** Refuse saving when models.json failed to load, or a save is already active/settled. */
+export function canSaveModelsConfig(state: {
+  saving: boolean;
+  savedOk: boolean;
+  loadError: string | null | undefined;
+}): boolean {
+  return !state.saving && !state.savedOk && !state.loadError;
 }

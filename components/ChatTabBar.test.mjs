@@ -160,39 +160,6 @@ test("marks drafts with unsent content", () => {
   assert.match(html, /class="file-tab-close chat-tab-close" data-dirty="true"[^>]*>[\s\S]*?<span class="chat-tab-close-dot"/);
 });
 
-test("keeps close controls out of the tab order and supports Delete on the tab", async () => {
-  const source = await readFile(new URL("./ChatTabBar.tsx", import.meta.url), "utf8");
-  assert.match(source, /else if \(e\.key === "Delete"\)[\s\S]*?onCloseTab\(tab\.id\)[\s\S]*?requestAnimationFrame/);
-  assert.match(source, /data-chat-tab="true"/);
-  assert.match(source, /exactTab \?\? activeTab \?\? composer/);
-  assert.match(source, /<button\s*type="button"\s*tabIndex=\{-1\}/);
-  assert.match(source, /className="file-tab-close chat-tab-close"/);
-  assert.match(source, /if \(e\.button === 0\) e\.preventDefault\(\);/);
-});
-
-test("keeps new-tab actions beside the last tab instead of the pane edge", async () => {
-  const source = await readFile(new URL("./ChatTabBar.tsx", import.meta.url), "utf8");
-  assert.match(source, /width: unifiedHeader \? "auto" : "100%"/);
-  assert.match(source, /flex: unifiedHeader \? "0 1 auto" : "0 0 auto"/);
-  assert.doesNotMatch(source, /flex: unifiedHeader \? "1 1 auto"/);
-  const scroll = source.slice(source.indexOf("ref={scrollContainerRef}"), source.indexOf("{tabs.map((tab, index)"));
-  assert.match(scroll, /flex: "0 1 auto"/);
-  assert.doesNotMatch(scroll, /flex: 1,/);
-});
-
-test("offers a plain all-tabs overflow menu on desktop only", async () => {
-  const source = await readFile(new URL("./ChatTabBar.tsx", import.meta.url), "utf8");
-  assert.match(source, /container\.scrollWidth > container\.clientWidth \+ 1/);
-  assert.match(source, /\{tabsOverflow && !isMobile && \(/);
-  assert.match(source, /\{tabs\.map\(\(tab, index\) => \{[\s\S]*?onSelectTab\(tab\.id\)/);
-  assert.match(source, /onCloseTab\(tab\.id\)/);
-  assert.match(source, /requestAnimationFrame\(\(\) => focusChatSurface\(tab\.id\)\)/);
-  assert.match(source, /if \(onCloseTab\(tab\.id\) === false\) return/);
-  assert.match(source, /createPortal\(/);
-  // This asserts the current UI choice; it does not establish usability or focus behavior.
-  assert.doesNotMatch(source, /tabsMenuQuery|tabsMenuInputRef|filterTabs/);
-});
-
 test("mobile mode hides split toggle and only shows close button on active tab", () => {
   const tabs = [
     { id: "s1", kind: "session", title: "Active Mobile Tab", session: { id: "s1" }, newSessionCwd: null, newSessionDraftKey: null },
@@ -229,7 +196,6 @@ test("mobile mode hides split toggle and only shows close button on active tab",
   assert.doesNotMatch(html, /box-shadow:-4px 0 10px/);
 });
 
-
 test("phones: an unsent draft that is not shown keeps a bare 6px dot, not a close button", () => {
   const tabs = [
     { id: "s1", kind: "session", title: "Shown", session: { id: "s1" } },
@@ -246,12 +212,6 @@ test("phones: an unsent draft that is not shown keeps a bare 6px dot, not a clos
   const shown = nodes("draft:d1")[1];
   assert.match(shown, /data-dirty="true"[^>]*>[\s\S]*?<span class="chat-tab-close-dot" aria-hidden="true"/);
   assert.doesNotMatch(shown, /data-chat-tab-draft-dot/);
-});
-
-test("the tab menu says Split right whether it moves a tab or opens a new session", async () => {
-  const source = await readFile(new URL("./ChatTabBar.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /chatTabs\.splitTabRight/);
-  assert.equal((source.match(/t\("chatTabs\.splitView"\)/g) ?? []).length, 2);
 });
 
 test("tabs are chips without rules (docs/ui.md, Tabs and top bars)", () => {
@@ -298,15 +258,6 @@ test("desktop tabs compress evenly before the strip scrolls, whatever is selecte
   assert.match(nodes({ isMobile: true })[1], /flex-shrink:0;/);
 });
 
-test("overflow button reports how many tabs are hidden; the context menu can batch-close", async () => {
-  const source = await readFile(new URL("./ChatTabBar.tsx", import.meta.url), "utf8");
-  assert.match(source, /hiddenTabs\.length > 0 \? \(\s*<span aria-hidden="true">\+\{hiddenTabs\.length\}<\/span>/);
-  assert.match(source, /t\("chatTabs\.hiddenCount", \{ count: hiddenTabs\.length \}\)/);
-  assert.match(source, /onCloseTabs && otherIds\.length > 0[\s\S]*?onCloseTabs\(otherIds\)/);
-  assert.match(source, /onCloseTabs && rightIds\.length > 0[\s\S]*?onCloseTabs\(rightIds\)/);
-  assert.match(source, /const rightIds = tabs\.slice\(tabs\.indexOf\(menuTab\) \+ 1\)/);
-});
-
 test("the focused pane's shown tab is current (filled chip); the other pane's is only shown (tinted)", () => {
   const tabs = [
     { id: "s1", kind: "session", title: "One", session: { id: "s1" } },
@@ -331,17 +282,4 @@ test("split: the context menu offers Merge panes; drafts carry no left icon", as
   assert.match(source, /\{onMergePanes && \(\s*<button type="button" role="menuitem" onClick=\{run\(onMergePanes\)\}>/);
   const [draft] = tabNodes(render([{ id: "draft:d1", kind: "draft", title: "Draft", session: null, newSessionCwd: "/t", newSessionDraftKey: "d1" }]));
   assert.doesNotMatch(draft.slice(0, draft.indexOf("Draft</span>")), /<svg/);
-});
-
-test("phones: a long press on a session tab opens only the session's own actions", async () => {
-  const source = await readFile(new URL("./ChatTabBar.tsx", import.meta.url), "utf8");
-  // Phones get no contextmenu (iOS fires none): a 400 ms press that a swipe cancels.
-  assert.match(source, /onTouchStart=\{isMobile \?[\s\S]{0,600}setTimeout\([\s\S]{0,400}setContextMenu\(\{ tabId: tab\.id[\s\S]{0,120}avoid:/);
-  assert.match(source, /onTouchMove=\{isMobile \?[\s\S]{0,300}> 10\) cancelLongPress\(\)/);
-  // The release after the press does not also select the tab.
-  assert.match(source, /if \(longPressedRef\.current\) \{ longPressedRef\.current = false; return; \}\s*onSelectTab\(tab\.id\);/);
-  // The phone menu: title, then Pin, Fork, Mark as (un)read; no split or tab management.
-  const phoneMenu = source.slice(source.indexOf("{isMobile ? (() => {"), source.indexOf("})() : <>"));
-  for (const key of ['"sidebar.pinSession"', '"sidebar.fork"', '"sidebar.markUnread"']) assert.ok(phoneMenu.includes(key), key);
-  for (const key of ["chatTabs.splitView", "chatTabs.closeOthers", "chatTabs.revealInSidebar"]) assert.ok(!phoneMenu.includes(key), key);
 });

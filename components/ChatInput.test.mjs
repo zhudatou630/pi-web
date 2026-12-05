@@ -4,7 +4,12 @@ import test from "node:test";
 import { Script } from "node:vm";
 import { createJiti } from "jiti";
 import ts from "typescript";
+import { readFile } from "node:fs/promises";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
+// === ChatInput.test.mjs ===
+{
 const jiti = createJiti(import.meta.url, {
   jsx: { runtime: "automatic" },
   tsconfigPaths: true,
@@ -268,25 +273,6 @@ test("prepends quoted image paths to outgoing messages", () => {
     '@".pi/generated-images/old image.jpg" make the light warmer',
   );
   assert.equal(prependImageMentions("", [".pi/generated-images/old.jpg"]), "@.pi/generated-images/old.jpg");
-});
-
-test("connects the composer to its active suggestion list", () => {
-  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(source, /const menuId = useId\(\)/);
-  assert.match(source, /role="combobox"/);
-  assert.match(source, /aria-controls=\{activeListboxId\}/);
-  assert.match(source, /aria-activedescendant=\{activeOptionId\}/);
-  assert.equal((source.match(/role="listbox"/g) ?? []).length, 3);
-  assert.equal((source.match(/role="option"/g) ?? []).length, 3);
-  assert.equal((source.match(/aria-selected=\{active\}/g) ?? []).length, 3);
-});
-
-test("warns when the current draft cannot be persisted", () => {
-  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(source, /const persisted = setDraft\(draftKey/);
-  assert.match(source, /setDraftPersistenceFailed\(!persisted\)/);
-  assert.match(source, /draftPersistenceFailed \|\| draftPersistenceWarning/);
-  assert.match(source, /t\("chat\.draftPageOnly"\)/);
 });
 
 test("follow-up shortcuts preserve newline, IME, mobile and completion behavior", () => {
@@ -620,19 +606,6 @@ test("keeps queued subagent sessions inspectable without accepting input", () =>
   assert.match(html, /<button[^>]*aria-label="Send"[^>]*disabled=""/);
 });
 
-test("keeps rare session controls in one always-available menu", () => {
-  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(source, /aria-label=\{t\("chat.moreControls"\)\}/);
-  // tools and compact drill down in place; compact needs a confirming second click.
-  assert.match(source, /setControlsView\("tools"\)/);
-  assert.match(source, /setControlsView\("compact"\)/);
-  assert.match(source, /t\("chat.compactConfirm"\)/);
-  assert.doesNotMatch(source, /onSoundToggle/);
-  assert.doesNotMatch(source, /className="chat-input-toolbar-controls"/);
-  assert.doesNotMatch(source, /mobileContractLabel/);
-  assert.doesNotMatch(source, /title=\{t\("chat.collapseControls"\)\}/);
-});
-
 test("hints composer syntax only in the main input; a streaming run hints that Enter interjects", () => {
   for (const compact of [false, true]) {
     for (const isStreaming of [false, true]) {
@@ -837,29 +810,6 @@ test("renders the toolbar model as a plain dock button without a chip icon", () 
   assert.match(html, /class="composer-btn model-selector-trigger"/);
   assert.match(html, />GPT Test<\/span><\/button>/);
   assert.doesNotMatch(html, /<rect x="4" y="4" width="16" height="16"/);
-});
-
-test("orders model groups by provider id, file positions for definitions, then display name", () => {
-  const source = readFileSync(new URL("./ModelSelector.tsx", import.meta.url), "utf8");
-  assert.match(source, /compare\(a\.provider, b\.provider\)\s*\|\| \(a\.modelOrder \?\? Number\.MAX_SAFE_INTEGER\) - \(b\.modelOrder \?\? Number\.MAX_SAFE_INTEGER\)\s*\|\|\s*MODEL_OPTION_COLLATOR\.compare\(a\.name \|\| a\.modelId/);
-  assert.match(source, /className="menu-surface-label" title=\{group\.provider\}>\{providerNames\[group\.provider\] \?\? group\.provider\}/);
-  assert.doesNotMatch(source, /modelsByProvider\.length > 1 &&/);
-});
-
-test("keeps the model listbox keyboard and ARIA contract explicit", () => {
-  const source = readFileSync(new URL("./ModelSelector.tsx", import.meta.url), "utf8");
-  assert.match(source, /aria-controls=\{listboxId\}/);
-  assert.match(source, /aria-activedescendant=\{open \? activeOptionId : undefined\}/);
-  assert.match(source, /if \(open\) return;\s*setActiveIndex\(-1\);/);
-  assert.match(source, /event\.key === "ArrowDown" \|\| event\.key === "ArrowUp"/);
-  assert.match(source, /event\.key === "Home" \|\| event\.key === "End"/);
-  assert.match(source, /event\.key === "Enter" \|\| event\.key === " "/);
-  assert.match(source, /event\.key === "Escape" && open/);
-  assert.match(source, /window\.addEventListener\("scroll", handleScroll, true\)/);
-  assert.match(source, /window\.addEventListener\("resize", scheduleUpdate\)/);
-  assert.match(source, /id=\{listboxId\}/);
-  assert.match(source, /id=\{`\$\{listboxId\}-option-/);
-  assert.match(source, /activeOptionId/);
 });
 
 test("renders the shared field model selector as a disabled gray control", () => {
@@ -1371,13 +1321,6 @@ test("keeps over-limit restored images in the composer and blocks send", () => {
   }
 });
 
-test("wraps @ file picker selection and caps the menu above the composer", () => {
-  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  assert.match(source, /setAtActiveIndex\(\(i\) => atMatches\.length === 0 \? 0 : \(i \+ 1\) % atMatches\.length\)/);
-  assert.match(source, /min\(48vh, 400px, \$\{atMenuMaxHeight\}px\)/);
-  assert.match(source, /<fieldset\s+disabled=\{disabled \|\| builtinCommandPending\}\s+aria-busy=\{builtinCommandPending\}/);
-});
-
 test("manual compaction leaves the composer editable, labels parked rows and exposes Stop", () => {
   const html = renderToStaticMarkup(React.createElement(I18nProvider, null,
     React.createElement(ChatInput, {
@@ -1443,3 +1386,221 @@ test("the dock ends in the ring, a near-full line above", () => {
   const full = render(90);
   assert.match(full, /class="composer-attention run-error-tray"[\s\S]*?90%[\s\S]*?Compact/);
 });
+}
+
+// === ChatInput.dormancy.test.mjs ===
+{
+const jiti = createJiti(import.meta.url, {
+  jsx: { runtime: "automatic" },
+  tsconfigPaths: true,
+});
+const { buildSlashCommandLayout, filterSlashCommands } = await jiti.import("./ChatInput.tsx");
+
+test("uses the rendered slash command order for selection indices", () => {
+  const dormant = {
+    name: "skill:alpha",
+    description: "Dormant skill",
+    source: "skill",
+  };
+  const active = {
+    name: "skill:beta",
+    description: "Active skill",
+    source: "skill",
+  };
+  const builtin = {
+    name: "compact",
+    description: "Compact",
+    source: "builtin",
+  };
+
+  const layout = buildSlashCommandLayout(
+    [dormant, active, builtin],
+    { alpha: true, beta: false },
+  );
+
+  assert.deepEqual(
+    layout.commands.map((command) => command.name),
+    ["compact", "skill:beta", "skill:alpha"],
+  );
+  assert.deepEqual(
+    layout.groups.flatMap((group) => group.items.map((item) => item.index)),
+    [0, 1, 2],
+  );
+});
+
+test("search keeps an exact dormant skill ahead of an active prefix match", () => {
+  const commands = [
+    { name: "skill:review", description: "Review", source: "skill" },
+    { name: "skill:review-pr", description: "Review a PR", source: "skill" },
+  ];
+  const matches = filterSlashCommands(commands, "review", (key) => key);
+  const layout = buildSlashCommandLayout(matches, { review: true }, "review");
+  assert.deepEqual(layout.commands.map((command) => command.name), ["skill:review", "skill:review-pr"]);
+  assert.deepEqual(layout.groups[0].items.map((item) => item.index), [0, 1]);
+});
+}
+
+// === ChatInput.extension-editor.test.mjs ===
+{
+const source = await readFile(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+const file = ts.createSourceFile("ChatInput.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const methods = {};
+function visit(node) {
+  if (ts.isMethodDeclaration(node) && ["setText", "pasteText"].includes(node.name.getText(file))) {
+    const name = node.name.getText(file);
+    methods[name] = ts.transpileModule(`function ${node.getText(file)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  }
+  ts.forEachChild(node, visit);
+}
+visit(file);
+function fixture(value = "old draft", withTextarea = true) {
+  const edits = [];
+  const textarea = { value, selectionStart: 2, selectionEnd: 5 };
+  const scope = {
+    textareaRef: { current: withTextarea ? textarea : null }, valueRef: { current: value },
+    setValue(next) { scope.value = next; }, setCursorPosition() {}, setAtQuery() {},
+    replaceTextareaRange(ta, start, end, text) {
+      edits.push({ start, end, text });
+      ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+      ta.selectionStart = ta.selectionEnd = start + text.length;
+    },
+  };
+  return { scope, textarea, edits, ...Object.fromEntries(Object.entries(methods).map(([name, js]) => [name, new Function("scope", `with (scope) { ${js}; return ${name}; }`)(scope)])) };
+}
+
+test("extension replacement replaces all text in one native edit, including empty and long drafts", () => {
+  const f = fixture("x".repeat(100000));
+  f.setText("first");
+  f.setText("last");
+  f.setText("");
+  assert.deepEqual(f.edits, [{ start: 0, end: 100000, text: "first" }, { start: 0, end: 5, text: "last" }, { start: 0, end: 4, text: "" }]);
+  assert.equal(f.scope.value, "");
+  assert.equal(f.scope.valueRef.current, "");
+});
+
+test("paste inserts verbatim at selection and empty paste leaves the selection alone", () => {
+  const f = fixture("abcdef");
+  f.pasteText("");
+  assert.equal(f.edits.length, 0);
+  assert.equal(f.textarea.selectionEnd, 5);
+  f.pasteText("ONE");
+  f.pasteText("TWO");
+  assert.equal(f.scope.value, "abONETWOf");
+});
+
+test("editor calls before textarea mounting retain the last text and exact paste", () => {
+  const f = fixture("old", false);
+  f.setText("new");
+  f.pasteText("!");
+  assert.equal(f.scope.value, "new!");
+});
+}
+
+// === ChatInput.focus.test.mjs ===
+{
+const { getDraft, setDraft, holdIssuedCommand, clearDraft } = await createJiti(import.meta.url).import("../lib/draft-store.ts");
+const file = ts.createSourceFile("input.tsx", readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+let command, effect;
+function visit(node) {
+  if (ts.isVariableDeclaration(node) && node.name.getText(file) === "runBuiltinCommand") command = node.initializer.arguments[0];
+  if (ts.isCallExpression(node) && node.expression.getText(file) === "useLayoutEffect" && node.arguments[1]?.getText(file) === "[builtinCommandPending]") effect = node.arguments[0];
+  ts.forEachChild(node, visit);
+}
+visit(file);
+const compile = (node, scope) => new Function("scope", `with(scope) { return ${ts.transpileModule(`(${node.getText(file)})`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText} }`)(scope);
+function setup(focused = true) {
+  const listeners = new Map(), body = {}, other = {};
+  const document = { body, activeElement: body, querySelector: () => null, addEventListener: (k, fn) => listeners.set(k, fn), removeEventListener: (k) => listeners.delete(k) };
+  let disabled = false, focuses = 0;
+  const textarea = { isConnected: true, value: "/compact", selectionStart: 2, selectionEnd: 5, selectionDirection: "backward",
+    focus: (options) => { assert.equal(disabled, false); assert.deepEqual(options, { preventScroll: true }); document.activeElement = textarea; focuses++; },
+    setSelectionRange: (start, end, direction) => { textarea.selectionStart = start; textarea.selectionEnd = end; textarea.selectionDirection = direction; },
+  };
+  document.activeElement = focused ? textarea : other;
+  const pending = Promise.withResolvers();
+  const scope = { document, textareaRef: { current: textarea }, builtinCommandPending: false, builtinCommandPendingRef: { current: false }, builtinCommandFocusRef: { current: null },
+    isEditing: false, attachedImages: [], quotes: [], attachedSkills: [], attachedImagesRef: { current: [] }, valueRef: { current: "/compact" },
+    draftKeyRef: { current: undefined }, getBuiltinSlashCommand: () => true, holdIssuedCommand,
+    canClearBuiltinCommandInput: () => false, clearInput() {}, onBuiltinCommand: () => pending.promise,
+    setBuiltinCommandPending: (value) => { scope.builtinCommandPending = value; },
+  };
+  let cleanup;
+  const commit = () => { cleanup?.(); disabled = scope.builtinCommandPending; if (disabled && document.activeElement === textarea) document.activeElement = body; cleanup = compile(effect, scope)(); };
+  return { document, textarea, other, scope, commit, run: compile(command, scope), pending, listeners, focuses: () => focuses };
+}
+test("an issued built-in is absent from storage until the command finishes", async () => {
+  const c = setup();
+  const stored = new Map();
+  const previous = globalThis.window;
+  globalThis.window = { sessionStorage: { getItem: (key) => stored.get(key), setItem: (key, value) => stored.set(key, value), removeItem: (key) => stored.delete(key) } };
+  const key = "builtin-session";
+  try {
+    c.scope.draftKeyRef.current = key;
+    setDraft(key, { value: "/compact", images: [] });
+    const request = c.run("/compact");
+    assert.equal(stored.size, 0);
+    assert.equal(getDraft(key).value, "/compact");
+    c.pending.resolve({ handled: true, error: "rejected" });
+    await request;
+    assert.equal(JSON.parse(stored.get(`pi-chat-draft:${key}`)).value, "/compact");
+  } finally {
+    clearDraft(key);
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
+test("unlock restores focus and selection only after the enabling commit, including a failed command", async () => {
+  const c = setup(); const request = c.run("/compact"); c.commit();
+  c.textarea.selectionStart = c.textarea.selectionEnd = 0;
+  c.pending.reject(new Error("failed")); await assert.rejects(request, /failed/);
+  assert.equal(c.focuses(), 0); c.commit();
+  assert.equal(c.document.activeElement, c.textarea);
+  assert.deepEqual([c.textarea.selectionStart, c.textarea.selectionEnd, c.textarea.selectionDirection], [2, 5, "backward"]);
+  c.document.activeElement = c.document.body; c.commit(); assert.equal(c.focuses(), 1);
+});
+for (const scenario of ["pointer", "tab", "focus moved", "modal", "unmounted", "not focused"]) test(`unlock does not steal focus: ${scenario}`, async () => {
+  const c = setup(scenario !== "not focused"); const request = c.run("/compact"); c.commit();
+  if (scenario === "pointer") c.listeners.get("pointerdown")({ target: c.document.body });
+  if (scenario === "tab") c.listeners.get("keydown")({ key: "Tab" });
+  if (scenario === "focus moved") { c.document.activeElement = c.other; c.listeners.get("focusin")({ target: c.other }); c.document.activeElement = c.document.body; }
+  if (scenario === "modal") c.document.querySelector = () => ({});
+  if (scenario === "unmounted") c.textarea.isConnected = false;
+  c.pending.resolve({ handled: true }); await request; c.commit(); assert.equal(c.focuses(), 0);
+});
+}
+
+// === ChatInput.readonly.test.mjs ===
+{
+const jiti = createJiti(import.meta.url, { tsconfigPaths: true, jsx: { runtime: "automatic" } });
+const { ChatInput } = await jiti.import("./ChatInput.tsx");
+const { BranchTreeList } = await jiti.import("./BranchNavigator.tsx");
+const { I18nProvider } = await jiti.import("../hooks/useI18n.tsx");
+const noop = () => {};
+function render(component, props) {
+  return renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(component, props)));
+}
+test("disabled composer renders a disabled fieldset covering all controls and a locked model picker", () => {
+  const props = { disabled: true, onSend: noop, onAbort: noop, isStreaming: false,
+    model: { provider: "p", modelId: "m" }, modelList: [{ provider: "p", id: "m", name: "Model" }],
+    onModelChange: noop, onThinkingLevelChange: noop, onToolPresetChange: noop, onCompact: noop,
+  };
+  const html = render(ChatInput, props);
+  assert.match(html, /^<fieldset disabled=""/);
+  assert.match(html, /<button[^>]*role="combobox"[^>]*disabled=""/);
+  assert.ok(html.indexOf('aria-label="Change reasoning level"') < html.lastIndexOf("</fieldset>"));
+  assert.ok(html.includes('aria-label="More controls"'));
+  const live = render(ChatInput, { ...props, disabled: false });
+  assert.doesNotMatch(live, /^<fieldset disabled/);
+  assert.doesNotMatch(live, /<button[^>]*role="combobox"[^>]*disabled/);
+});
+test("ended branch panels keep their rows but disable them when no navigation action is provided", () => {
+  const tree = ["a", "b"].map((id) => ({ entry: { type: "message", id, parentId: null, message: { role: "user", content: id, timestamp: 1 } }, children: [] }));
+  const html = render(BranchTreeList, { tree, activeLeafId: "a", hasSession: true });
+  const buttons = html.match(/<button\b[^>]*>/g);
+  assert.equal(buttons.length, 2);
+  assert.ok(buttons.every((button) => button.includes('disabled=""')));
+  const live = render(BranchTreeList, { tree, activeLeafId: "a", hasSession: true, onLeafChange: noop });
+  assert.doesNotMatch(live, /<button[^>]*disabled/);
+});
+}
