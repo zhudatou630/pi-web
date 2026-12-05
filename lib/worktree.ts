@@ -127,7 +127,7 @@ export function inferRemovedWorktree(cwd: string): ProjectInfo | null {
   return { projectRoot: realPathOrSelf(repoRoot), branch: basename(cwd), isWorktree: true, isTopLevel: true };
 }
 
-export async function resolveProject(cwd: string): Promise<ProjectInfo> {
+export async function resolveProject(cwd: string, runGit = git): Promise<ProjectInfo> {
   const cache = getProjectCache();
   const cached = cache.get(cwd);
   if (cached && cached.expiresAt > Date.now()) return cached.info;
@@ -136,12 +136,12 @@ export async function resolveProject(cwd: string): Promise<ProjectInfo> {
   const current = pending.get(cwd);
   if (current) return current;
 
-  const task = resolveUncachedProject(cwd, cache).finally(() => pending.delete(cwd));
+  const task = resolveUncachedProject(cwd, cache, runGit).finally(() => pending.delete(cwd));
   pending.set(cwd, task);
   return task;
 }
 
-async function resolveUncachedProject(cwd: string, cache: ReturnType<typeof getProjectCache>): Promise<ProjectInfo> {
+async function resolveUncachedProject(cwd: string, cache: ReturnType<typeof getProjectCache>, runGit: typeof git): Promise<ProjectInfo> {
   let info: ProjectInfo;
   try {
     if (!existsSync(cwd)) {
@@ -149,7 +149,7 @@ async function resolveUncachedProject(cwd: string, cache: ReturnType<typeof getP
       cache.set(cwd, { info, expiresAt: Date.now() + PROJECT_CACHE_TTL_MS });
       return info;
     }
-    const out = await git(cwd, [
+    const out = await runGit(cwd, [
       "rev-parse", "--path-format=absolute",
       "--git-common-dir", "--git-dir", "--show-toplevel",
       "--abbrev-ref", "HEAD",

@@ -49,24 +49,26 @@ function registry(): Map<string, TerminalRecord> {
 // (e.g. `npm run dev`) must not inherit them, or it claims in-app update rights.
 const SERVER_ONLY_ENV = /^(PI_WEB_CAN_UPDATE|PI_WEB_UPDATE_BLOCKED|__NEXT_PRIVATE_.*)$/;
 
-export function shellEnvironment(): Record<string, string> {
+export function shellEnvironment(hostEnv = process.env, platform = process.platform): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(sanitizeProjectCommandEnvironment(process.env, process.platform))) {
+  for (const [key, value] of Object.entries(sanitizeProjectCommandEnvironment(hostEnv, platform))) {
     if (value !== undefined && !SERVER_ONLY_ENV.test(key)) env[key] = value;
   }
   env.TERM = "xterm-256color";
   env.COLORTERM = "truecolor";
   // Windows shells (Git Bash / MSYS2, cmd, PowerShell) otherwise inherit the
   // system ANSI codepage (e.g. GBK on zh-CN) and mangle non-ASCII filenames.
-  if (!process.env.LANG && !process.env.LC_ALL && !process.env.LC_CTYPE) env.LANG = "C.UTF-8";
+  if (!Object.keys(env).some((key) => env[key] && /^(LANG|LC_ALL|LC_CTYPE)$/.test(platform === "win32" ? key.toUpperCase() : key))) {
+    env.LANG = "C.UTF-8";
+  }
   return env;
 }
 
 /** Windows: PowerShell as pi's powershell tool finds it (ComSpec is always set, so it never was a fallback). */
-function terminalShell(): { file: string; args: string[] } {
+function terminalShell(powerShellConfig = getPowerShellConfig): { file: string; args: string[] } {
   if (process.platform !== "win32") return { file: process.env.SHELL || "/bin/sh", args: ["-l"] };
   try {
-    return { file: getPowerShellConfig().shell, args: [] };
+    return { file: powerShellConfig().shell, args: [] };
   } catch {
     return { file: process.env.ComSpec ?? "cmd.exe", args: [] };
   }
@@ -90,7 +92,16 @@ export function hasAppUpdateBlockingTerminals(): boolean {
   return [...registry().values()].some((terminal) => !terminal.exited);
 }
 
-export function createTerminal(cwd: string, cols: number, rows: number, id: string = randomUUID()): string {
+function requirePty(): Pick<typeof import("node-pty"), "spawn"> {
+  // Load inside creation so native module failures reach the API's JSON error handler.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require("node-pty") as typeof import("node-pty");
+}
+
+export function createTerminal(
+  cwd: string, cols: number, rows: number, id: string = randomUUID(),
+  { loadPty = requirePty, powerShellConfig = getPowerShellConfig } = {},
+): string {
   assertAppNotUpdating();
   const existing = registry().get(id);
   if (existing) {
@@ -99,9 +110,7 @@ export function createTerminal(cwd: string, cols: number, rows: number, id: stri
   }
   let spawn: typeof import("node-pty").spawn;
   try {
-    // Load inside creation so native module failures reach the API's JSON error handler.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    ({ spawn } = require("node-pty") as typeof import("node-pty"));
+    ({ spawn } = loadPty());
   } catch (error) {
     throw new Error(
       `Cannot load the node-pty native terminal module for ${process.platform}-${process.arch}. ` +
@@ -112,7 +121,7 @@ export function createTerminal(cwd: string, cols: number, rows: number, id: stri
       { cause: error },
     );
   }
-  const shell = terminalShell();
+  const shell = terminalShell(powerShellConfig);
   const pty = spawn(shell.file, shell.args, {
     name: "xterm-256color",
     cols: dimension(cols, 80),
