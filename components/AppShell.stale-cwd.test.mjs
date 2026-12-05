@@ -118,6 +118,7 @@ test("the recovery button dismisses the request and opens a fresh draft when the
     projectPaths: [],
     setRecoveryPickerOpen: (open) => { pickerOpened = open; },
     setRecoveryPickerError: () => {},
+    setActiveCwd: () => {},
     handleNewSession: () => {},
     openRecoveryComposerRef: { current: false },
     setRequestedCwdDismissed: () => { throw new Error("must not blank screen before picking"); },
@@ -127,4 +128,24 @@ test("the recovery button dismisses the request and opens a fresh draft when the
   vm.runInContext(`(${click[1]})()`, fresh.context);
   assert.equal(pickerOpened, true);
   assert.deepEqual(fresh.replaced, [{ url: "/pi/", scroll: false }]);
+
+  // Added folders with zero sessions: opens directly in the first folder without arming openRecoveryComposerRef.
+  const direct = [];
+  const addedRef = { current: false };
+  const addedOnly = setup("?cwd=/gone", {
+    activeCwd: null,
+    sessionCatalog: [],
+    projectPaths: ["/added-folder"],
+    setRecoveryPickerOpen: () => { throw new Error("unexpected picker"); },
+    setRecoveryPickerError: () => {},
+    setActiveCwd: (cwd) => direct.push(["active", cwd]),
+    handleNewSession: (_id, cwd) => direct.push(["new", cwd]),
+    openRecoveryComposerRef: addedRef,
+    setRequestedCwdDismissed: (v) => direct.push(["dismissed", v]),
+    setInitialCwdError: () => {},
+    setInitialCwdStatus: (s) => direct.push(["status", s]),
+  });
+  vm.runInContext(`(${click[1]})()`, addedOnly.context);
+  assert.equal(addedRef.current, false);
+  assert.deepEqual(direct, [["dismissed", true], ["status", "idle"], ["active", "/added-folder"], ["new", "/added-folder"]]);
 });

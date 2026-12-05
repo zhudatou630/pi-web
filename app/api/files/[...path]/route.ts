@@ -21,7 +21,7 @@ import {
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isIgnoredEntryName } from "@/lib/file-ignore";
 import { isFilePathReferencedBySession } from "@/lib/session-file-references";
-import { isApiRequestAllowed } from "@/lib/request-security";
+import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
   inspectUploadTargets,
   parseUploadConflictStrategy,
@@ -59,7 +59,7 @@ function mutationResponse(error: unknown, fallback: string) {
 }
 
 async function writeText(request: NextRequest, target: string, roots: Set<string>) {
-  if (!request.headers.get("content-type")?.toLowerCase().includes("application/json")) {
+  if (!hasJsonContentType(request)) {
     return NextResponse.json({ error: "Expected application/json" }, { status: 415 });
   }
   try {

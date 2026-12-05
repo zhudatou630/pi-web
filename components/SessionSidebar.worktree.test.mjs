@@ -80,3 +80,57 @@ test("a refused linked checkout falls back to its project", () => {
   assert.match(source, /previous\?\.worktrees\.some\(\(w\) => !w\.isMain && w\.path === known\)\) setSelectedCwd\(previous\.projectRoot\)/);
   assert.match(source, /if \(status === 403\) refused\(\);\s*else setWorktreeState\(null\);/);
 });
+
+test("clicking + on an unselected project only treats 403 as removed when a different repo root exists", async () => {
+  const { stripTypeScriptTypes } = await import("node:module");
+  const vm = await import("node:vm");
+  const { createJiti } = await import("jiti");
+  const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+  const { missingCwdFromBody } = await jiti.import("../lib/missing-cwd.ts");
+  const { newSessionCwdIsGone, newSessionCwdOf } = await jiti.import("../lib/worktree-recovery.ts");
+
+  const start = source.indexOf("const createSessionForCwd = (cwd: string | null) => {");
+  const end = source.indexOf("\n  // Opt-in pre-1.1.3 layout:", start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const code = stripTypeScriptTypes(source.slice(start, end));
+
+  async function runCase({ cwd, projectRoot, status, body }) {
+    const events = [];
+    const context = vm.createContext({
+      newSessionProbeRef: { current: 0 },
+      selectedCwd: "/other-selected",
+      removedCwd: null,
+      worktreeState: null,
+      projectFor: () => ({ root: projectRoot }),
+      missingCwdFromBody,
+      newSessionCwdOf,
+      newSessionCwdIsGone,
+      handleCustomPathClick: (mode) => events.push(["picker", mode]),
+      setSelectedCwd: (next) => events.push(["select", next]),
+      openSessionForCwd: (next) => events.push(["open", next]),
+      fetch: async () => ({ status, json: async () => body }),
+    });
+    vm.runInContext(`${code}\nglobalThis.run = createSessionForCwd;`, context);
+    context.run(cwd);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    return events;
+  }
+
+  // Added folder with no sessions yet after server restart: 403 on its own root must still open a new chat.
+  assert.deepEqual(
+    await runCase({ cwd: "/added-empty", projectRoot: "/added-empty", status: 403, body: { error: "Access denied" } }),
+    [["select", "/added-empty"], ["open", "/added-empty"]],
+  );
+  // Linked worktree returning 403 with a different repo root falls back to the repo root.
+  assert.deepEqual(
+    await runCase({ cwd: "/repo-worktrees/feat", projectRoot: "/repo", status: 403, body: { error: "Access denied" } }),
+    [["select", "/repo"], ["open", "/repo"]],
+  );
+  // Definitely gone project root (typed cwd-missing) opens the directory picker.
+  assert.deepEqual(
+    await runCase({ cwd: "/gone-project", projectRoot: "/gone-project", status: 400, body: { reason: "cwd-missing", cwd: "/gone-project" } }),
+    [["picker", "new-session"]],
+  );
+});

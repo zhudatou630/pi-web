@@ -1360,10 +1360,14 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       .then(async (r) => ({ status: r.status, d: await r.json().catch(() => ({})) as { projectRoot?: string; removedWorktree?: boolean; reason?: string; cwd?: string } }))
       .then(({ status, d }) => {
         if (probe !== newSessionProbeRef.current) return;
-        const missing = missingCwdFromBody(d)?.cwd === cwd || d.removedWorktree === true || status === 403;
         const resolvedRoot = typeof d.projectRoot === "string" && d.projectRoot !== cwd
           ? d.projectRoot
           : projectFor(cwd)?.root;
+        // A 403 on a project's own root can happen after a server restart for an added folder with no sessions yet;
+        // only treat 403 as a removed checkout when it belongs to a different repository root.
+        const missing = missingCwdFromBody(d)?.cwd === cwd
+          || d.removedWorktree === true
+          || (status === 403 && Boolean(resolvedRoot && resolvedRoot !== cwd));
         const removed = missing ? cwd : null;
         const target = newSessionCwdOf(cwd, removed, resolvedRoot);
         if (!target || newSessionCwdIsGone(cwd, removed, resolvedRoot)) {

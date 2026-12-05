@@ -202,6 +202,7 @@ test("write requires trusted, bounded JSON", async () => {
   const body = { text: "new", base: sha256(fs.readFileSync(file)) };
   assert.equal((await write(file, body, { origin: "https://untrusted.example" })).status, 403);
   assert.equal((await write(file, body, { "content-type": "text/plain" })).status, 415);
+  assert.equal((await write(file, body, { "content-type": "text/plain; x=application/json" })).status, 415);
   assert.equal((await write(file, "{", {}, true)).status, 400);
   assert.equal((await write(file, [])).status, 400);
   assert.equal((await write(file, { ...body, text: "x\r" })).status, 400);

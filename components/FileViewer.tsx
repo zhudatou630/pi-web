@@ -1596,7 +1596,7 @@ function TextFileViewer({
     if (!current) return;
     const { revision, text } = current;
     if (isFileDraftDirty(current) && !(await confirm(t("files.discardEdit", { file: getFileName(filePath) }), {
-      danger: true, confirmLabel: t("files.discardChanges"),
+      danger: true, confirmLabel: t("files.discardChanges"), cancelLabel: t("common.keepEditing"),
     }))) return;
     return { revision, text };
   };

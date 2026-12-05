@@ -59,10 +59,8 @@ import {
   loadModelsWithClientCache,
   peekModelsClientCache,
   type ModelEntry,
-  type ModelsResponse as CachedModelsResponse,
+  type ModelsResponse,
 } from "@/lib/models-client-cache";
-
-type ModelsResponse = CachedModelsResponse & { missingCwd?: string };
 
 export interface SessionData {
   sessionId: string;

@@ -33,6 +33,7 @@ import type { ChatScrollPosition } from "@/lib/chat-scroll-position";
 import type { ContextBreakdown } from "@/lib/context-breakdown";
 import { FileViewer, type FileReveal, type FileSelectionAttachment } from "./FileViewer";
 import { DirectoryPicker } from "./DirectoryPicker";
+import { ConfigButton } from "./SettingsUi";
 import { TabBar, type Tab } from "./TabBar";
 import { FILE_TABS_KEY, fileTabChanges, getAdjacentTabId, mergeFileViewerStates, movePanelTab, openFileTab, orderPanelTabs, PANEL_TAB_ORDER_KEY, pinFileTab, replacePanelTabId, restoreFileTabs, restorePanelTabOrder, serializeFileTabs, saveFileViewerState } from "./file-tab-state";
 import { ProjectTrustDialog } from "./ProjectTrustDialog";
@@ -1385,6 +1386,12 @@ export function AppShell() {
     return () => controller.abort();
   }, [initialNavigation.requestedCwd, requestedCwdDismissed, router]);
 
+  useEffect(() => {
+    if ((initialCwdStatus === "validating" || initialCwdStatus === "error") && panelIsOverlay) {
+      setRightPanelOpen(false);
+    }
+  }, [initialCwdStatus, panelIsOverlay, panelTabsRestored]);
+
   // The file panel and sidebar follow the shown session or draft, whichever path showed it (tab
   // switch, sidebar click, open in new tab, routine/subagent link); browsing another project in the
   // sidebar meanwhile lasts until the next switch. Same rule as a sidebar click (lib/explorer-cwd.ts),
@@ -2515,7 +2522,11 @@ export function AppShell() {
       const message = dirty.length === 1
         ? translate("files.discardEdit", { file: getFileName(dirty[0].filePath) })
         : translate("files.discardEdits");
-      if (!(await confirm(message, { danger: true, confirmLabel: translate("files.discardChanges") }))) return false;
+      if (!(await confirm(message, {
+        danger: true,
+        confirmLabel: translate("files.discardChanges"),
+        cancelLabel: translate("common.keepEditing"),
+      }))) return false;
       // A newer unsaved edit was not part of this confirmation.
       if (drafts.some(({ filePath, revision, text }) => {
         const draft = getFileDraft(filePath);
@@ -4292,23 +4303,28 @@ export function AppShell() {
               role="alert"
               style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, color: "var(--text-muted)", textAlign: "center" }}
             >
-               <div style={{ fontSize: 14, color: "var(--danger)" }}>{translate("workspace.unable")}</div>
-              <div style={{ maxWidth: "min(720px, 100%)", overflowWrap: "anywhere", fontSize: 12 }}>
-                {initialNavigation.requestedCwd}
-              </div>
-              <div style={{ maxWidth: 720, fontSize: 12 }}>{initialCwdError}</div>
-              <button
-                type="button"
+              <div style={{ fontSize: 14, color: "var(--danger)" }}>{translate("workspace.unable")}</div>
+              {initialNavigation.requestedCwd && !initialCwdError?.includes(initialNavigation.requestedCwd) && (
+                <div style={{ maxWidth: "min(720px, 100%)", overflowWrap: "anywhere", fontSize: 12 }}>
+                  {initialNavigation.requestedCwd}
+                </div>
+              )}
+              <div style={{ maxWidth: "min(720px, 100%)", overflowWrap: "anywhere", fontSize: 12 }}>{initialCwdError}</div>
+              <ConfigButton
+                variant="secondary"
+                style={{ marginTop: 4 }}
                 onClick={() => {
                   forgetRequestedCwd(router);
-                  if (activeCwd) {
+                  const directCwd = activeCwd ?? (sessionCatalog.length === 0 ? projectPaths[0] : undefined);
+                  if (directCwd) {
                     setRequestedCwdDismissed(true);
                     setInitialCwdError(null);
                     setInitialCwdStatus("idle");
-                    handleNewSession(`recovery-${Date.now()}`, activeCwd);
+                    setActiveCwd(directCwd);
+                    handleNewSession(`recovery-${Date.now()}`, directCwd);
                     return;
                   }
-                  if (sessionCatalog.length === 0 && projectPaths.length === 0) {
+                  if (sessionCatalog.length === 0) {
                     setRecoveryPickerError(null);
                     setRecoveryPickerOpen(true);
                     return;
@@ -4318,17 +4334,9 @@ export function AppShell() {
                   setInitialCwdError(null);
                   setInitialCwdStatus("idle");
                 }}
-                style={{
-                  padding: "6px 12px",
-                  border: "1px solid var(--border)",
-                  borderRadius: "var(--ui-radius-md)",
-                  background: "transparent",
-                  color: "var(--text)",
-                  cursor: "pointer",
-                }}
               >
                 {translate("workspace.startNewSession")}
-              </button>
+              </ConfigButton>
             </div>
           ) : null}
           </div>

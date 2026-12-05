@@ -4724,9 +4724,18 @@ html.dark ::highlight(file-find-current) {
   overflow-wrap: anywhere;
 }
 
+.file-editor-notice .file-viewer-mode-button {
+  font-size: 12px;
+}
+
 .file-editor-save[data-dirty="true"]:not(:disabled) {
-  background: var(--accent);
-  color: var(--accent-contrast);
+  background: var(--primary);
+  color: var(--primary-contrast);
+}
+
+.file-editor-save[data-dirty="true"]:not(:disabled):hover {
+  background: var(--primary-hover);
+  color: var(--primary-contrast);
 }
 
 .file-editor-edit[aria-disabled="true"],
