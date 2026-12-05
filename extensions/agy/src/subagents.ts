@@ -19,7 +19,7 @@ const DEFAULT_WAIT_MS = 120_000;
 const MAX_WAIT_MS = 170_000; // agy's MCP deadline is 180 seconds
 
 interface BridgeRun { run: { sessionId: string; profile: string; description: string; status: string }; details: Record<string, any>; text: string }
-interface Available { profiles: { name: string; description: string; model?: string; thinking?: string; inheritContext: boolean }[]; models: string[] }
+interface Available { profiles: { name: string; description: string; model?: string; thinking?: string; inheritContext: boolean; canReadFiles?: boolean }[]; models: string[] }
 interface Bridge {
   version: 2;
   available(parentSessionId: string): Available | null;
@@ -277,6 +277,11 @@ function toolSpec(a: Available): object {
     return `- ${p.name}: ${p.description} (${extra.join("; ")})`;
   });
   const names = a.profiles.map((p) => p.name);
+  const hasCapabilityInfo = a.profiles.some((p) => p.canReadFiles !== undefined);
+  const inputFileProfiles = hasCapabilityInfo ? a.profiles.filter((p) => p.canReadFiles !== true) : [];
+  const inputFilesDescription = hasCapabilityInfo
+    ? `UTF-8 text files under the session cwd to include with a new task. Only for subagents without file-reading tools (${inputFileProfiles.map((p) => p.name).join(", ")}); for other subagents, mention file paths in prompt instead. Total size is limited to about a quarter of the subagent model's context window. With resume, omit or pass [].`
+    : "UTF-8 text files under the session cwd to include with a new task; their total size is limited to about a quarter of the subagent model's context window. With resume, omit or pass [].";
   return {
     name: TOOL,
     description: [
@@ -294,7 +299,9 @@ function toolSpec(a: Available): object {
         subagent_type: { type: "string", description: `Configured agent profile. Available types: ${names.join(", ")}. ${names.some((name) => name.toLowerCase() === "general-purpose") ? "Default: general-purpose." : "Required: general-purpose is disabled."}` },
         prompt: { type: "string", description: "The complete task for the subagent." },
         resume: { type: "string", description: "Existing subagent session ID to continue. Keeps its model, thinking, tools, context, isolation and turn limit; omit create-only options." },
-        input_files: { type: "array", items: { type: "string" }, maxItems: 8, description: "UTF-8 text files under the session cwd to include with a new task; their total size is limited to about a quarter of the subagent model's context window. With resume, omit or pass []." },
+        ...(!hasCapabilityInfo || inputFileProfiles.length > 0 ? {
+          input_files: { type: "array", items: { type: "string" }, maxItems: 8, description: inputFilesDescription },
+        } : {}),
         description: { type: "string", description: "Short activity label shown in the UI." },
         model: { type: "string", description: `Exact provider/modelId${a.models.length ? ` from: ${a.models.join(", ")}` : ""}. Omit to use the profile's default model; pass only when the user asks for a model. New sessions only; omit with resume.` },
         thinking: { type: "string", description: "Thinking level: off, minimal, low, medium, high, xhigh, or max. Omit to use the profile's default thinking; pass only when the user asks for a level. New sessions only; omit with resume." },

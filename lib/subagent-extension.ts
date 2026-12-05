@@ -12,7 +12,7 @@ import {
   type SubagentRunInfo,
 } from "./subagents";
 import type { SessionEntry } from "./types";
-import { MAX_SUBAGENT_INPUT_FILES } from "./subagent-input";
+import { MAX_SUBAGENT_INPUT_FILES, subagentHasFileReadingTools, subagentInputFilesDescription } from "./subagent-input";
 
 export const HOST_SUBAGENT_EXTENSION_NAME = "pi-web-subagents";
 const HOST_SUBAGENT_EXTENSION_PATH = `<inline:${HOST_SUBAGENT_EXTENSION_NAME}>`;
@@ -356,6 +356,7 @@ export function createSubagentExtension(
       if (profiles.length === 0) return;
       const profileNames = profiles.map((profile) => profile.name);
       const availableTypes = profileNames.length > 0 ? profileNames.join(", ") : "none";
+      const inputFileProfiles = profiles.filter((profile) => !subagentHasFileReadingTools(profile));
       const notFound = (ctx: ExtensionContext, sessionId: string) =>
         new Error(subagentNotFoundMessage(ctx.sessionManager.getEntries() as unknown as SessionEntry[], sessionId));
       // A failed subagent run is returned with its details (so the card still links
@@ -383,10 +384,12 @@ export function createSubagentExtension(
           subagent_type: Type.Optional(Type.String({ description: `Configured agent profile. Available types: ${availableTypes}. ${profileNames.some((name) => name.toLowerCase() === "general-purpose") ? "Default: general-purpose." : "Required: general-purpose is disabled."}` })),
           prompt: Type.String({ description: "The complete task for the subagent." }),
           resume: Type.Optional(Type.String({ description: "Existing subagent session ID to continue. Keeps its model, thinking, tools, context, isolation and turn limit; omit create-only options." })),
-          input_files: Type.Optional(Type.Array(Type.String(), {
-            description: "UTF-8 text files under the session cwd to include with a new task; their total size is limited to about a quarter of the subagent model's context window. With resume, omit or pass [].",
-            maxItems: MAX_SUBAGENT_INPUT_FILES,
-          })),
+          ...(inputFileProfiles.length > 0 ? {
+            input_files: Type.Optional(Type.Array(Type.String(), {
+              description: subagentInputFilesDescription(inputFileProfiles),
+              maxItems: MAX_SUBAGENT_INPUT_FILES,
+            })),
+          } : {}),
           description: Type.String({ description: "Short activity label shown in the UI." }),
           timeout_ms: waitTimeoutParameter(DEFAULT_FOREGROUND_WAIT_TIMEOUT_MS),
           run_in_background: Type.Optional(Type.Boolean({ description: "Return immediately. Default true. Unread results are reported automatically." })),
@@ -395,8 +398,13 @@ export function createSubagentExtension(
           isolation: Type.Optional(Type.String({ description: "Run a new subagent in an isolated git worktree copy. With resume, omit or pass an empty string to keep existing isolation." })),
         }),
         async execute(toolCallId, params, signal, onUpdate, ctx) {
+          const rawInputFiles = (params as { input_files?: unknown }).input_files;
+          if (rawInputFiles !== undefined && (!Array.isArray(rawInputFiles) || rawInputFiles.some((file) => typeof file !== "string"))) {
+            throw new Error("input_files must be an array of strings.");
+          }
+          const inputFiles = rawInputFiles as string[] | undefined;
           const resume = params.resume?.trim();
-          if (resume) assertResumeOptions({ model: params.model, thinking: params.thinking, inputFiles: params.input_files, isolation: params.isolation });
+          if (resume) assertResumeOptions({ model: params.model, thinking: params.thinking, inputFiles, isolation: params.isolation });
           const execution = resume
             ? await runtime.resume({
                 parentContext: ctx,
@@ -417,7 +425,7 @@ export function createSubagentExtension(
             // Read the profiles again: Settings may switch general-purpose off after this description was built.
             profile: newSubagentProfile(params.subagent_type, getProfiles()),
             task: params.prompt,
-            ...(params.input_files ? { inputFiles: params.input_files } : {}),
+            ...(inputFiles ? { inputFiles } : {}),
             description: params.description,
             ...(params.run_in_background !== undefined ? { runInBackground: params.run_in_background } : {}),
             ...(params.model ? { model: params.model } : {}),

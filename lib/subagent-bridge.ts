@@ -18,6 +18,7 @@ import {
   type SubagentToolDetails,
 } from "./subagent-extension";
 import type { SubagentController } from "./subagent-runtime";
+import { subagentHasFileReadingTools } from "./subagent-input";
 import { readSubagentMetadata, subagentNotFoundMessage, type SubagentProfile, type SubagentRunInfo } from "./subagents";
 
 export const SUBAGENT_BRIDGE_KEY = Symbol.for("pi-web.subagent-bridge.v1");
@@ -35,6 +36,7 @@ export interface SubagentBridgeProfile {
   model?: string;
   thinking?: string;
   inheritContext: boolean;
+  canReadFiles?: boolean;
 }
 
 export interface SubagentBridgeStart {
@@ -137,6 +139,7 @@ function bridgeOperations(
         ...(profile.model ? { model: profile.model } : {}),
         ...(profile.thinking ? { thinking: profile.thinking } : {}),
         inheritContext: profile.inheritContext,
+        canReadFiles: subagentHasFileReadingTools(profile),
       }));
       if (profiles.length === 0) return null;
       const runtime = parent.inner.modelRuntime as unknown as { getAvailableSnapshot(): Array<{ provider: string; id: string }> };

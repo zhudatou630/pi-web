@@ -56,7 +56,14 @@ import { BUILTIN_EXTENSION_PREFIX } from "./builtin-extensions";
 import { providerExtensionPath } from "./provider-extensions";
 import { AGY_EXTENSION_PATH, AGY_EXTENSION_REF, extensionRef } from "./agy";
 import { samePath } from "./paths";
-import { appendSubagentInputFiles, loadSubagentInputFiles, subagentInputByteLimit } from "./subagent-input";
+import {
+  appendSubagentInputFileReferences,
+  appendSubagentInputFiles,
+  loadSubagentInputFiles,
+  loadSubagentInputPaths,
+  subagentHasFileReadingTools,
+  subagentInputByteLimit,
+} from "./subagent-input";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { resolveShellTools } from "./powershell-settings";
 import { createProjectCommandBashOperations, createProjectCommandPowerShellToolDefinition } from "./project-command-env";
@@ -1129,18 +1136,21 @@ export function createSubagentController(
     const inheritedParentContext = inheritContext
       ? `The following is the active conversation context from the parent session. Use it only as background for the delegated task:\n${parentContextText(parent)}`
       : undefined;
-    const inputFiles = loadSubagentInputFiles(
-      parent.cwd,
-      request.inputFiles ?? [],
-      subagentInputByteLimit(childModel),
-    );
+    const requestedInputFiles = request.inputFiles ?? [];
+    // Isolated worktrees check out HEAD in a separate directory, so parent-cwd paths would miss untracked or uncommitted files.
+    const taskWithInputs = subagentHasFileReadingTools(profile) && isolation !== "worktree"
+      ? appendSubagentInputFileReferences(request.task, loadSubagentInputPaths(parent.cwd, requestedInputFiles))
+      : appendSubagentInputFiles(
+          request.task,
+          loadSubagentInputFiles(parent.cwd, requestedInputFiles, subagentInputByteLimit(childModel)),
+        );
     const promptPlan = buildSubagentPromptPlan({
       profileSystemPrompt: profile.systemPrompt,
       tools: profile.tools,
       loadSkills: profile.loadSkills,
       loadExtensions: profile.loadExtensions || mcpServers.length > 0,
       promptMode: profile.promptMode,
-      task: appendSubagentInputFiles(request.task, inputFiles),
+      task: taskWithInputs,
       inheritedParentContext,
     });
     const { chatOnly, appendSystemPrompt, delegatedTask } = promptPlan;

@@ -23,9 +23,12 @@ const started = (description: string, text: string) => ({
 const startText = "Subagent started in background. Session ID: child-1. Its unread result will be delivered automatically.";
 const resumeText = "Subagent resumed in background. Session ID: child-1. Its unread result will be delivered automatically.";
 let failStart = false;
+let availableProfiles: { name: string; description: string; inheritContext: boolean; canReadFiles?: boolean }[] = [
+  { name: "explore", description: "Read code", inheritContext: false },
+];
 const bridge = globals[bridgeKey] = {
   version: 2,
-  available: (id: string) => (allowed.has(id) ? { profiles: [{ name: "explore", description: "Read code", inheritContext: false }], models: ["claude/opus"] } : null),
+  available: (id: string) => (allowed.has(id) ? { profiles: availableProfiles, models: ["claude/opus"] } : null),
   start: async (request: any) => {
     calls.push({ method: "start", request });
     if (failStart) return { ...started(request.description, "Subagent child-1 failed: queue is full"), run: { sessionId: "child-1", profile: "explore", description: request.description, status: "failed" } };
@@ -100,6 +103,37 @@ test("agy starts a pi-web subagent through its MCP tool", async () => {
   const call = session.messages.flatMap((m: any) => (m.role === "assistant" ? m.content : [])).find((c: any) => c.id === "call_sub");
   assert.equal(call.arguments.title, "pi agent: review a.ts");
   assertStarted(session, startText);
+});
+
+test("Agent schema hides input_files when all profiles can read files and names only tool-free profiles otherwise", async () => {
+  const original = availableProfiles;
+  try {
+    availableProfiles = [
+      { name: "explore", description: "Read code", inheritContext: false, canReadFiles: true },
+      { name: "review", description: "Review code", inheritContext: false, canReadFiles: true },
+    ];
+    const { session: readOnlySession } = await createSession(env);
+    allowed.add(readOnlySession.sessionManager.getSessionId());
+    await readOnlySession.prompt("SCRIPT:subagent");
+    const hiddenTools = env.frames().findLast((f) => f.mcpTools).mcpTools;
+    assert.equal("input_files" in hiddenTools[0].inputSchema.properties, false);
+
+    availableProfiles = [
+      { name: "explore", description: "Read code", inheritContext: false, canReadFiles: true },
+      { name: "writer", description: "Draft text", inheritContext: false, canReadFiles: false },
+    ];
+    const { session: mixedSession } = await createSession(env);
+    allowed.add(mixedSession.sessionManager.getSessionId());
+    await mixedSession.prompt("SCRIPT:subagent");
+    const mixedTools = env.frames().findLast((f) => f.mcpTools).mcpTools;
+    assert.equal("input_files" in mixedTools[0].inputSchema.properties, true);
+    assert.match(
+      mixedTools[0].inputSchema.properties.input_files.description,
+      /Only for subagents without file-reading tools \(writer\)/,
+    );
+  } finally {
+    availableProfiles = original;
+  }
 });
 
 test("a start that already failed returns only the failure, without delivery guidance", async () => {
