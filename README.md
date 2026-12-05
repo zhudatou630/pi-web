@@ -1,61 +1,68 @@
 # Pi Web
 
-[pi](https://github.com/earendil-works/pi) coding agent 的本地浏览器界面，和 pi 共用本机 `~/.pi/agent` 下的配置与会话文件：命令行里开的会话可以在浏览器里接着聊，反过来也一样。
+[pi](https://github.com/earendil-works/pi) coding agent 的本地浏览器工作台，与 pi 共用本机 `~/.pi/agent` 下的配置与会话文件：命令行里开的会话可以在浏览器里接着聊，反过来也一样。
 
-本项目最初 fork 自 [agegr/pi-web](https://github.com/agegr/pi-web)，之后独立开发，界面和功能设计都已和原版分开。感谢 agegr 的原始工作。
+本项目最初 fork 自 [agegr/pi-web](https://github.com/agegr/pi-web)，之后独立开发，界面与功能设计已与原版分开。感谢 agegr 的原始工作。
 
-<!-- 截图：放到 docs/images/ 后取消注释
-![聊天工作区：分屏、过程折叠与中文排版](docs/images/workspace.png)
--->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/images/workspace-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/images/workspace-light.webp">
+  <img alt="Pi Web 工作区：多项目侧栏、多标签聊天、子代理与 Git diff" src="./docs/images/workspace-light.webp">
+</picture>
 
 ## 特点
 
-### 聊天工作区
+### 聊天工作区与分屏
 
-- **多标签与左右分屏**：标签可拖拽、跨窗口移动，显示未读和等待输入标记；切换标签保留草稿。规则见 [docs/chat-tabs.md](./docs/chat-tabs.md)。
-- **过程与回答分开**：思考和工具调用折叠成带耗时与费用的步骤时间线，最终回答单独排版；流式输出显示实时耗时与速度。
-- **引用、命令与追问**：选中回答或文件内容可作为多段引用卡片发进聊天并跳回原处；支持多 skill 芯片、扩展 slash 命令参数补全；运行中发送消息可选择引导（steer）或排队（follow-up）。
-- **旁问（Side Chat）**：在不污染主对话的前提下开出只读旁聊临时追问，沿用主会话的模型、工具声明与缓存前缀以复用 prompt cache，并归入主会话家族。
-- **分支与长会话导航**：从任意消息 fork 出新会话（侧栏按父子关系展示），或在同一会话内编辑重来、切换分支；提供整段提问列表、压缩（compaction）历史和未完成回合一键继续。
-- **富内容渲染**：支持 Markdown 内嵌音频/视频播放、SVG 预览、展示公式一键复制为 LaTeX、代码块记住换行设置及宽表格适配。
+- **多标签与左右分屏**：标签可拖拽、跨窗格移动，显示未读与等待输入标记，切换标签保留草稿（[docs/chat-tabs.md](./docs/chat-tabs.md)）。
+- **过程与回答分开**：思考与工具调用折叠为带耗时与速度（TTFT / TPS）的步骤时间线，最终回答单独排版；支持内嵌音视频、SVG 预览与 LaTeX 公式复制。
+- **旁问（Side Chat）与分支**：在不打断主对话的前提下开出只读旁聊临时追问，沿用主会话模型、工具与缓存前缀以复用 prompt cache；支持从任意消息 fork 新会话或在同会话内切换分支。
+- **引用、命令与追问**：选中回答或文件代码即可生成多段引用卡片并跳回原处；支持多 skill 芯片、扩展 slash 命令参数补全，以及运行中引导（steer）或排队（follow-up）。
 
-### Agent 能力与自动化
-
-- **内置子代理**：`Agent` 工具可派发前台或后台子任务，支持查看结果、引导和中止；支持 **Git worktree 隔离运行**（有改动自动提交分支，无改动自动清理）、按配置授予指定 **MCP server**、按项目定制与跨项目导入，顶部栏角标实时提示运行与失败状态。见 [docs/subagents.md](./docs/subagents.md)。
-- **定时任务（Routines）**：按计划自动给 Agent 发 prompt，支持**每次新建会话**或**往同一对话追加**；内置调度器与运行历史页面，也可按全局或项目开启定时任务工具，在聊天里直接让 Agent 创建和调整。见 [docs/routines.md](./docs/routines.md)。
-- **对话生图**：Agent 调用 `generate_image` 或从输入栏直接生成、改图，支持多种连接，见 [docs/image-generation.md](./docs/image-generation.md)。
-- **工具预设与扩展**：全部、默认、只读、仅聊天（不加载工具和扩展）；默认加载 pi 的 MCP、codemode、工具搜索扩展并提供 MCP 管理页面；兼容扩展自定义 TUI 面板与交互对话框（含手机快捷按键栏）。
-- **内置 Antigravity Provider（可选）**：可在设置中启用本地 `agy` CLI 接入，每会话独立进程、支持工具镜像卡片与多 hunk diff，并可桥接调用 Pi Web 内置子代理。
+![左右分屏、旁问与按状态分组的侧栏](./docs/images/split-workspace.webp)
 
 ### 文件、随记、终端与浏览器
 
-- **改动与文件**：右侧面板提供「改动 / 文件 / 随记」视图。改动视图可切换**全部未提交**与**仅本轮写过的**文件并显示增删行数，宽屏支持双栏并排 Git diff；文件视图多标签预览源码、Markdown（带大纲）、CSV/TSV 表格、图片、PDF、DOCX，支持**文本原地编辑**（带草稿保存）和**沙箱 HTML 预览**（支持加载项目内相对路径样式、脚本、图片与字体，见 [docs/html-preview.md](./docs/html-preview.md)）。
-- **文件管理与引用**：支持拖拽文件或整个文件夹上传，目录树内新建、重命名、移动、删除，跨项目切换与文件内查找；输入栏 `@` 引用文件，文件选区可作为引用卡片发进聊天。见 [docs/files.md](./docs/files.md)。
-- **随记（速记与常用语）**：跨项目共享的全局 Markdown 速记（支持可勾选待办清单、标签分组与并发编辑冲突保护）和常用语（可从输入栏 `+` 菜单一键插入）。见 [docs/notes.md](./docs/notes.md)。
-- **内置终端与浏览器**：内置终端支持独立明暗主题（[docs/terminal.md](./docs/terminal.md)）；浏览器标签可一键探测并在面板里打开本机开发服务，远程访问时自动代理（[docs/preview.md](./docs/preview.md)）。
+- **改动、文件与随记**：右侧面板集成三套固定视图。改动视图区分全部未提交与本轮写入文件，宽屏支持双栏语法高亮 Git diff；文件视图多标签预览源码、Markdown（带大纲）、CSV/TSV、图片、PDF、DOCX，并支持**文本原地编辑**（[docs/files.md](./docs/files.md)）与**沙箱 HTML 预览**（[docs/html-preview.md](./docs/html-preview.md)）。
+- **文件操作与随记**：支持拖拽文件/文件夹上传、目录内新建/重命名/移动/删除、`@` 引用文件；随记提供跨项目共享的 Markdown 速记（带待办清单与标签分组）和常用语（输入栏 `+` 一键插入，[docs/notes.md](./docs/notes.md)）。
+- **内置终端与浏览器**：内置终端支持独立明暗主题（[docs/terminal.md](./docs/terminal.md)）；浏览器标签可一键探测并打开本机开发服务，远程访问自动代理（[docs/preview.md](./docs/preview.md)）。
 
-### 会话与项目
+### 会话、项目与中文排版
 
-- **多项目侧栏**：按项目、按状态或按时间分组，支持项目**目录分组**、置顶项目、拖拽排序、快速搜索面板，以及会话置顶、归档、标为已读未读（含全部已读）和批量操作。
-- **状态提醒**：浏览器标签页 **favicon 与应用角标**同步反映侧栏状态，未读回复与未查看错误一目了然。
-- **Git worktree**：同一仓库的 worktree 归到一个项目下，支持新建、切换、删除及缺失工作目录恢复，见 [docs/worktrees.md](./docs/worktrees.md)。
+- **多项目侧栏**：支持按项目、按状态、按时间分组与排序，支持项目目录分组、置顶、快速搜索、归档与批量操作；浏览器 favicon 与应用角标同步提醒未读和未查看错误。
+- **Git worktree**：同一仓库的 worktree 归入同一项目，支持新建、切换、删除及缺失工作目录恢复（[docs/worktrees.md](./docs/worktrees.md)）。
+- **中文与代码排版**：内置更纱黑体 / 更纱等宽（中文等宽对齐），正文字体可选系统字体、更纱黑体或霞鹜文楷；浅色 / 深色 / 跟随系统三态配色遵循统一设计规范（[docs/ui.md](./docs/ui.md)）。
 
-### 中文与代码排版
+### Agent 能力与定时任务
 
-- 内置更纱黑体 / 更纱等宽（中文恰好占两个英文字符宽），不依赖本机字体。
-- 正文字体方案可选：系统字体（默认）、更纱黑体、霞鹜文楷。
-- 中性配色（参照 Cursor 与 VS Code 取色），支持浅色、深色和跟随系统；字号、字重、圆角遵循统一规范，见 [docs/ui.md](./docs/ui.md)。
+- **内置子代理**：`Agent` 工具可派发前台或后台子任务并支持查看、引导与中止；支持 **Git worktree 隔离运行**（有改动自动提交分支）、按配置授予 **MCP server** 及项目级定制覆盖（[docs/subagents.md](./docs/subagents.md)）。
+- **定时任务（Routines）**：按计划自动向 Agent 发送 prompt，支持**每次新建会话**或**追加到同一对话**，内置调度器与运行历史，也支持按项目开启聊天内创建工具（[docs/routines.md](./docs/routines.md)）。
+- **工具预设、扩展与生图**：提供全部 / 默认 / 只读 / 仅聊天预设；默认集成 pi 的 MCP、codemode 与工具搜索，兼容扩展自定义 TUI 面板；支持内置对话生图与改图（[docs/image-generation.md](./docs/image-generation.md)）。
 
-### 模型、用量与导出
+![定时任务页面与按时间分组的侧栏](./docs/images/routines.webp)
 
-- **模型与缓存控制**：模型菜单内直接切换思考力度并按模型记忆；支持 Anthropic Prompt Cache TTL（5m / 1h）切换、按模型覆盖 Base URL；每个会话冻结启动时的上下文文件（如 `AGENTS.md`）以保护缓存命中。
-- **用量统计**：Usage 页面按模型 / 日期统计 token、费用、缓存命中率、首 token 延迟（TTFT）和输出速度（TPS），以及星期 × 小时热力图；会话面板展示上下文构成、费用和子代理用量。
-- **导出**：回答、宽表格和 Mermaid 图可导出为图片；会话可导出为带 YAML frontmatter 的 Markdown 或 HTML。
+### 模型、设置与 Antigravity
 
-### 设置与运维
+- **统一网页管理**：网页内配置各 Provider 登录与 API key、聊天模型范围、按模型记忆的思考力度、Anthropic Prompt Cache TTL（5m / 1h）、MCP、插件与技能（含项目级覆盖）以及子代理（[docs/settings.md](./docs/settings.md)）。
+- **内置 Antigravity Provider（可选）**：可在 **设置 → Models** 启用本地 `agy` CLI 接入（如 Gemini 4 Neon、Claude Opus 5.5 等），每会话独立进程、带工具镜像卡片与多 hunk diff，并可桥接调用 Pi Web 子代理。
+- **会话缓存保护**：每个会话冻结启动时的上下文文件（如 `AGENTS.md`），避免跨重载破坏缓存前缀。
 
-- 网页内管理 provider 登录与 API key、聊天模型范围与请求参数、插件与技能（逐项开关与项目级覆盖）、MCP、子代理与定时任务设置，见 [docs/settings.md](./docs/settings.md)。
-- 设置页一键更新并重启；可选密码登录；适配手机触摸操作；界面支持简体中文和英文。
+![模型与 Provider 设置（含内置 Antigravity CLI 与缓存 TTL）](./docs/images/settings-models.webp)
+
+![子代理管理与项目级开关](./docs/images/settings-subagents.webp)
+
+### 用量统计与导出
+
+- **Usage 仪表盘**：按模型 / 日期 / 项目统计费用、token、缓存命中率、首 token 延迟（TTFT）、输出速度（TPS）与活跃热力图；会话面板展示上下文构成、费用与子代理用量。
+- **导出**：回答、宽表格与 Mermaid 图可导出为图片；会话可导出为带 YAML frontmatter 的 Markdown 或 HTML。
+
+![Usage 统计面板：每日费用、多模型缓存命中率、TTFT 与 TPS](./docs/images/usage.webp)
+
+### 移动端与日常运维
+
+- **手机触摸适配**：针对窄屏与触屏独立优化顶栏、侧栏抽屉、文件面板与扩展自定义面板；支持设置页一键更新并重启、可选密码登录，以及简体中文 / 英文界面。
+
+![手机端视图：聊天、侧栏抽屉与项目文件树](./docs/images/mobile.webp)
 
 ## 安装与运行
 
