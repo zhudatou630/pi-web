@@ -224,16 +224,17 @@ export function hasTrailingFinalAnswer(
   message: AssistantMessage,
   options: DisplayOptions = {},
 ): boolean {
-  return splitTrailingAssistantBlocks(message, options).answerBlocks.some((block) => (
-    isFinalAnswerBlock(block, options)
-  ));
+  return splitTrailingAssistantBlocks(message, options).answerBlocks.length > 0;
 }
 
 export function splitFinalAssistantBlocks(
   message: AssistantMessage,
   options: DisplayOptions = {},
 ): { answerBlocks: AssistantContentBlock[]; processBlocks: AssistantContentBlock[] } {
-  const { processBlocks, answerBlocks } = splitTrailingAssistantBlocks(message, options);
+  return promoteProcessText(splitTrailingAssistantBlocks(message, options));
+}
+
+function promoteProcessText({ processBlocks, answerBlocks }: ReturnType<typeof splitTrailingAssistantBlocks>) {
   const keptProcess: AssistantContentBlock[] = [];
   const promoted: AssistantContentBlock[] = [];
   for (const block of processBlocks) {
@@ -285,18 +286,15 @@ export function partitionAssistantMessage(
     const cached = completedPartitionCache.get(message);
     if (cached) return cached;
   }
-  const split = splitFinalAssistantBlocks(message, options);
-  const hasTrailingAnswer = hasTrailingFinalAnswer(message, options);
+  const trailing = splitTrailingAssistantBlocks(message, options);
+  const hasTrailingAnswer = trailing.answerBlocks.length > 0;
+  const split = promoteProcessText(trailing);
   const hasError = Boolean(getAssistantErrorMessage(message, options));
   const aborted = isAssistantAborted(message, options);
   const answerMessage = split.answerBlocks.length > 0 || aborted
     ? withAssistantBlocks(message, split.answerBlocks, { omitError: !hasTrailingAnswer })
     : null;
-  const processVisible = getDisplayableAssistantBlocks(
-    { ...message, content: split.processBlocks },
-    options,
-  );
-  const processMessage = (processVisible.length > 0 || (hasError && !hasTrailingAnswer))
+  const processMessage = (split.processBlocks.length > 0 || (hasError && !hasTrailingAnswer))
     ? withAssistantBlocks(message, split.processBlocks, {
         omitUsage: Boolean(answerMessage),
         omitError: hasTrailingAnswer,

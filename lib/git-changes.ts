@@ -440,14 +440,10 @@ export async function getGitFileDiff(cwd: string, filePath: string): Promise<Git
   }
 
   const { status } = classifyGitStatus(entry);
-  if (status === "deleted") {
-    const patch = await createTrackedFilePatch(repositoryRoot, relativePath, entry.originalPath);
-    if (!patch?.trim()) return { supported: false, status };
-    return { supported: true, status, patch };
-  }
-
-  let patch: string;
-  if (status === "untracked") {
+  let patch = status === "untracked" ? null : await createTrackedFilePatch(repositoryRoot, relativePath, entry.originalPath);
+  if (patch === null) {
+    if (status === "deleted") return { supported: false, status };
+    if (status !== "untracked" && status !== "added") return { supported: false };
     let stat: fs.Stats;
     try {
       stat = fs.lstatSync(resolvedFilePath);
@@ -455,28 +451,9 @@ export async function getGitFileDiff(cwd: string, filePath: string): Promise<Git
       return { supported: false, status };
     }
     if (!stat.isFile() || stat.size > TEXT_PREVIEW_MAX_BYTES) return { supported: false, status };
-    const currentBuffer = fs.readFileSync(resolvedFilePath);
-    if (hasNullByte(currentBuffer)) return { supported: false, status };
-    const newContent = currentBuffer.toString("utf8");
-    patch = createAddedFilePatch(relativePath, newContent);
-  } else {
-    const trackedPatch = await createTrackedFilePatch(repositoryRoot, relativePath, entry.originalPath);
-    if (trackedPatch === null) {
-      if (status !== "added") return { supported: false };
-      let stat: fs.Stats;
-      try {
-        stat = fs.lstatSync(resolvedFilePath);
-      } catch {
-        return { supported: false, status };
-      }
-      if (!stat.isFile() || stat.size > TEXT_PREVIEW_MAX_BYTES) return { supported: false, status };
-      const currentBuffer = fs.readFileSync(resolvedFilePath);
-      if (hasNullByte(currentBuffer)) return { supported: false, status };
-      const newContent = currentBuffer.toString("utf8");
-      patch = createAddedFilePatch(relativePath, newContent);
-    } else {
-      patch = trackedPatch;
-    }
+    const buffer = fs.readFileSync(resolvedFilePath);
+    if (hasNullByte(buffer)) return { supported: false, status };
+    patch = createAddedFilePatch(relativePath, buffer.toString("utf8"));
   }
 
   if (!patch.trim()) return { supported: false, status };

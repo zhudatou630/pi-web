@@ -138,18 +138,16 @@ export function createProjectCommandBashExtension(options: {
   };
 }
 
-export function createProjectCommandPowerShellToolDefinition(cwd: string) {
-  return createPowerShellToolDefinition(cwd, {
-    operations: createProjectCommandBashOperations({ localOperations: createLocalPowerShellOperations() }),
-  });
+export function createProjectCommandPowerShellToolDefinition(cwd: string, localOperations = createLocalPowerShellOperations()) {
+  return createPowerShellToolDefinition(cwd, { operations: createProjectCommandBashOperations({ localOperations }) });
 }
 
-export function createProjectCommandPowerShellExtension(cwd: string): InlineExtension {
+export function createProjectCommandPowerShellExtension(cwd: string, localOperations?: BashOperations): InlineExtension {
   return {
     name: `${HOST_EXTENSION_NAME}-powershell`,
     hidden: true,
     factory: (pi) => {
-      pi.registerTool({ ...createProjectCommandPowerShellToolDefinition(cwd), defaultActive: false });
+      pi.registerTool({ ...createProjectCommandPowerShellToolDefinition(cwd, localOperations), defaultActive: false });
     },
   };
 }
