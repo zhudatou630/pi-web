@@ -1,3 +1,5 @@
+import { errorMessage } from "@/lib/errors";
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { builtInModelRefs, getModelsConfigReadServices, resolveAllowedCwd } from "@/lib/model-config-services";
@@ -31,13 +33,9 @@ function serializeRuntimeModel(model: Model<Api>): RuntimeCatalogModel {
 
 export async function GET(req: Request) {
   const requestedCwd = new URL(req.url).searchParams.get("cwd");
-  if (!requestedCwd) {
-    return NextResponse.json({ error: "cwd is required" }, { status: 400 });
-  }
+  if (!requestedCwd) return jsonError("cwd is required", 400);
   const resolved = await resolveAllowedCwd(requestedCwd);
-  if ("error" in resolved) {
-    return NextResponse.json({ error: resolved.error }, { status: resolved.status });
-  }
+  if ("error" in resolved) return jsonError(resolved.error, resolved.status);
 
   try {
     const configRead = readModelsConfigResult();
@@ -56,6 +54,6 @@ export async function GET(req: Request) {
       ...(modelError ? { modelError } : {}),
     });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    return jsonError(errorMessage(error), 500);
   }
 }

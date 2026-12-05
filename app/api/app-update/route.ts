@@ -1,3 +1,5 @@
+import { errorMessage } from "@/lib/errors";
+import { jsonError } from "@/lib/api-route";
 import { after, NextResponse } from "next/server";
 import { isPiOffline } from "@/lib/pi-offline";
 import type { AppUpdateResponse } from "@/lib/api-types";
@@ -98,30 +100,21 @@ export async function GET(request: Request) {
   try {
     return updateResponse(await loadUpdateStatus(params.get("force") === "1"));
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : String(error) },
-      { status: 502 },
-    );
+    return jsonError(errorMessage(error), 502);
   }
 }
 
 export async function POST() {
-  if (isPiOffline()) return NextResponse.json({ error: "Updates are disabled while PI_OFFLINE is set." }, { status: 409 });
-  if (!CAN_UPDATE || !process.connected) {
-    return NextResponse.json({ error: "Use a writable npm global installation started with pi-web to update here." }, { status: 409 });
-  }
+  if (isPiOffline()) return jsonError("Updates are disabled while PI_OFFLINE is set.", 409);
+  if (!CAN_UPDATE || !process.connected) return jsonError("Use a writable npm global installation started with pi-web to update here.", 409);
   const [{ hasAppUpdateBlockingSessions }, { hasAppUpdateBlockingTerminals }] = await Promise.all([
     import("@/lib/rpc-manager"),
     import("@/lib/terminal-manager"),
   ]);
   // Exact version: a lagging mirror then fails (ETARGET) instead of reinstalling the old one.
   const version = await loadUpdateStatus(false).then((s) => s.latestVersion, () => undefined);
-  if (globalThis.__piWebUpdating) {
-    return NextResponse.json({ error: "Pi Web is already updating." }, { status: 409 });
-  }
-  if (hasAppUpdateBlockingSessions() || hasAppUpdateBlockingTerminals()) {
-    return NextResponse.json({ error: "Finish running Agent tasks and close terminal sessions before updating." }, { status: 409 });
-  }
+  if (globalThis.__piWebUpdating) return jsonError("Pi Web is already updating.", 409);
+  if (hasAppUpdateBlockingSessions() || hasAppUpdateBlockingTerminals()) return jsonError("Finish running Agent tasks and close terminal sessions before updating.", 409);
   // No await between checking active work and blocking new work.
   globalThis.__piWebUpdating = true;
   after(() => {

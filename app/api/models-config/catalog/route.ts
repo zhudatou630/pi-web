@@ -1,3 +1,5 @@
+import { errorMessage } from "@/lib/errors";
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { MAX_FILL_BATCH, recommendModelFill, searchModelCatalog } from "@/lib/model-catalog";
@@ -39,7 +41,7 @@ export async function GET(req: Request) {
     const recommendation = recommendModelFill(entries, shipped, { query, provider, baseUrl, api });
     return NextResponse.json({ models, recommendation, source: MODELS_DEV_URL });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 502 });
+    return jsonError(errorMessage(error), 502);
   }
 }
 
@@ -49,7 +51,7 @@ export async function POST(req: Request) {
   try {
     body = await parseJsonWithinLimit(req, MAX_BODY_BYTES) as typeof body;
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: error instanceof RequestBodyTooLargeError ? 413 : 400 });
+    return jsonError(String(error), error instanceof RequestBodyTooLargeError ? 413 : 400);
   }
   const provider = field(body?.provider, 120);
   const requests = Array.isArray(body?.models) && body.models.length <= MAX_FILL_BATCH && provider !== null
@@ -61,15 +63,13 @@ export async function POST(req: Request) {
         return query === null || baseUrl === null || api === null ? null : { query, provider, baseUrl, api };
       })
     : null;
-  if (!requests || requests.some((request) => request === null)) {
-    return NextResponse.json({ error: `Send { provider, models: [{ id, api?, baseUrl? }] } with at most ${MAX_FILL_BATCH} models` }, { status: 400 });
-  }
+  if (!requests || requests.some((request) => request === null)) return jsonError(`Send { provider, models: [{ id, api?, baseUrl? }] } with at most ${MAX_FILL_BATCH} models`, 400);
   try {
     const valid = requests.filter((request): request is NonNullable<typeof request> => request !== null);
     const [entries, shipped] = await loadSources(valid.some((request) => request.api));
     const recommendations = valid.map((request) => request.query.trim() ? recommendModelFill(entries, shipped, request) : null);
     return NextResponse.json({ recommendations, source: MODELS_DEV_URL });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 502 });
+    return jsonError(errorMessage(error), 502);
   }
 }

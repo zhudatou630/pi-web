@@ -1,13 +1,14 @@
+import { guardJsonMutation, jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { lstatSync, readFileSync, statSync, writeFileSync } from "fs";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { npxErrorMessage } from "./npx-error";
 import { runNpx } from "@/lib/npx";
 import { getRemovableSkillEntry, removeSkillEntry } from "@/lib/skill-delete";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
 import { setGlobalResourceEnabled } from "@/lib/project-resource-overrides";
 import { setDisableModelInvocation } from "@/lib/skill-frontmatter";
-import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+import { requireAllowedCwd } from "@/lib/file-access";
 
 export const dynamic = "force-dynamic";
 
@@ -23,29 +24,27 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const cwd = searchParams.get("cwd");
   const filePath = searchParams.get("filePath");
-  if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
+  if (!cwd) return jsonError("cwd required", 400);
 
   try {
-    const allowedRoots = await getAllowedFileRoots();
-    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    const cwdDenied = await requireAllowedCwd(cwd);
+    if (cwdDenied) return cwdDenied;
     const skills = await loadSkillsWithInstallInfo(cwd);
     if (filePath === null) return NextResponse.json(skills);
 
     const skill = skills.skills.find((item) => item.filePath === filePath);
-    if (!skill) return NextResponse.json({ error: "Skill not found" }, { status: 404 });
+    if (!skill) return jsonError("Skill not found", 404);
     let stat;
     try {
       stat = statSync(skill.filePath);
     } catch {
-      return NextResponse.json({ error: "Skill file not found" }, { status: 404 });
+      return jsonError("Skill file not found", 404);
     }
-    if (!stat.isFile()) return NextResponse.json({ error: "Skill file not found" }, { status: 404 });
-    if (stat.size > SKILL_CONTENT_MAX_BYTES) return NextResponse.json({ error: "Skill file is too large to show" }, { status: 413 });
+    if (!stat.isFile()) return jsonError("Skill file not found", 404);
+    if (stat.size > SKILL_CONTENT_MAX_BYTES) return jsonError("Skill file is too large to show", 413);
     return NextResponse.json({ content: readFileSync(skill.filePath, "utf8") });
   } catch (e) {
-    return NextResponse.json({ error: String(e) }, { status: 500 });
+    return jsonError(String(e), 500);
   }
 }
 
@@ -64,28 +63,20 @@ function entryExists(path: string): boolean {
 // (symlinks are unlinked, never followed). Package and settings-path skills are
 // refused: they belong to their package or to the user's settings.
 export async function DELETE(req: Request) {
-  if (!isApiRequestAllowed(req)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
-  if (!hasJsonContentType(req)) {
-    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
-  }
+  const denied = guardJsonMutation(req);
+  if (denied) return denied;
   try {
     const { cwd, filePath } = await req.json() as { cwd?: string; filePath?: string };
-    if (!cwd || !filePath) return NextResponse.json({ error: "cwd and filePath required" }, { status: 400 });
+    if (!cwd || !filePath) return jsonError("cwd and filePath required", 400);
 
-    const allowedRoots = await getAllowedFileRoots();
-    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    const cwdDenied = await requireAllowedCwd(cwd);
+    if (cwdDenied) return cwdDenied;
     const { skills } = await loadSkillsWithInstallInfo(cwd);
     const skill = skills.find((item) => item.filePath === filePath);
-    if (!skill) return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    if (!skill) return jsonError("Access denied", 403);
 
     const entry = getRemovableSkillEntry(filePath, cwd, getAgentDir());
-    if (!entry) {
-      return NextResponse.json({ error: "This skill is managed by a package or settings path" }, { status: 409 });
-    }
+    if (!entry) return jsonError("This skill is managed by a package or settings path", 409);
 
     let output = "";
     if (skill.install) {
@@ -96,17 +87,13 @@ export async function DELETE(req: Request) {
         cwd: skill.install.scope === "project" ? cwd : undefined,
       });
       output = `${stdout}${stderr}`;
-      if (entryExists(entry)) {
-        return NextResponse.json({ error: output.slice(-300) || "skills remove left the skill in place" }, { status: 500 });
-      }
+      if (entryExists(entry)) return jsonError(output.slice(-300) || "skills remove left the skill in place", 500);
     } else {
       removeSkillEntry(entry);
     }
     return NextResponse.json({ success: true, output: output.slice(-500) });
   } catch (e: unknown) {
-    const err = e as { stdout?: string; stderr?: string; message?: string };
-    const output = `${err.stdout ?? ""}${err.stderr ?? ""}`;
-    return NextResponse.json({ error: output || err.message || String(e) }, { status: 500 });
+    return jsonError(npxErrorMessage(e), 500);
   }
 }
 
@@ -119,38 +106,30 @@ export async function PATCH(req: Request) {
   try {
     const body = await req.json() as { cwd: string; filePath: string; disableModelInvocation?: unknown; enabled?: unknown };
     const { cwd, filePath, disableModelInvocation, enabled } = body;
-    if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
-    if (!filePath) return NextResponse.json({ error: "filePath required" }, { status: 400 });
-    if (typeof enabled !== "boolean" && typeof disableModelInvocation !== "boolean") {
-      return NextResponse.json({ error: "enabled or disableModelInvocation must be a boolean" }, { status: 400 });
-    }
+    if (!cwd) return jsonError("cwd required", 400);
+    if (!filePath) return jsonError("filePath required", 400);
+    if (typeof enabled !== "boolean" && typeof disableModelInvocation !== "boolean") return jsonError("enabled or disableModelInvocation must be a boolean", 400);
 
-    const allowedRoots = await getAllowedFileRoots();
-    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    const cwdDenied = await requireAllowedCwd(cwd);
+    if (cwdDenied) return cwdDenied;
 
     const { skills } = await loadSkillsWithInstallInfo(cwd);
     const skill = skills.find((item) => item.filePath === filePath);
-    if (!skill) return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    if (!skill) return jsonError("Access denied", 403);
 
     if (typeof enabled === "boolean") {
-      if (skill.globalEnabled === null) {
-        return NextResponse.json({ error: "This skill has no global switch; use the This project page" }, { status: 409 });
-      }
+      if (skill.globalEnabled === null) return jsonError("This skill has no global switch; use the This project page", 409);
       await setGlobalResourceEnabled(cwd, getAgentDir(), { type: "skills", path: filePath }, enabled);
       return NextResponse.json({ success: true });
     }
 
     // Package files belong to the package: an edit dirties a git checkout or is lost on update.
-    if (skill.sourceInfo?.origin === "package") {
-      return NextResponse.json({ error: "This skill is managed by a package" }, { status: 409 });
-    }
+    if (skill.sourceInfo?.origin === "package") return jsonError("This skill is managed by a package", 409);
     const content = readFileSync(filePath, "utf8");
     const updated = setDisableModelInvocation(content, disableModelInvocation as boolean);
     writeFileSync(filePath, updated, "utf8");
     return NextResponse.json({ success: true });
   } catch (e) {
-    return NextResponse.json({ error: String(e) }, { status: 500 });
+    return jsonError(String(e), 500);
   }
 }

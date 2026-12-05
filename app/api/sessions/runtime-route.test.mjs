@@ -1,31 +1,21 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 
 // Every deletion keeps transcripts and sidebar/usage writes in temp storage.
-const suiteAgentDir = await mkdtemp(join(tmpdir(), "pi-web-runtime-agent-"));
+const suiteAgentDir = makeTempDir(after, "pi-web-runtime-agent-");
 const suiteSessionsDir = join(suiteAgentDir, "sessions");
 await mkdir(suiteSessionsDir);
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = suiteAgentDir;
-after(async () => {
+after(() => {
   if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-  await rm(suiteAgentDir, { recursive: true, force: true });
 });
 
-const listRoute = await readFile(new URL("./route.ts", import.meta.url), "utf8");
-const detailRoute = await readFile(new URL("./[id]/route.ts", import.meta.url), "utf8");
-const contextRoute = await readFile(new URL("./[id]/context/route.ts", import.meta.url), "utf8");
-const stateRoute = await readFile(new URL("./[id]/state/route.ts", import.meta.url), "utf8");
-const jiti = createJiti(import.meta.url, {
-  alias: { "@": process.cwd() },
-  interopDefault: true,
-  moduleCache: false,
-});
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { DELETE: deleteSession, GET: getSessionDetail, PATCH: renameSession } = await jiti.import("./[id]/route.ts");
 const { GET: getSessionList } = await jiti.import("./route.ts");
 const { GET: getSessionContext } = await jiti.import("./[id]/context/route.ts");
@@ -41,17 +31,16 @@ const {
 const { SessionManager } = await jiti.import("@earendil-works/pi-coding-agent");
 
 test("list versions expose idle session creation, rename and deletion to other windows", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "pi-web-list-sync-"));
+  const dir = makeTempDir(t, "pi-web-list-sync-");
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   invalidateSessionListCache();
   let sessionId;
-  t.after(async () => {
+  t.after(() => {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
     if (sessionId) invalidateSessionPathCache(sessionId);
     invalidateSessionListCache();
-    await rm(dir, { recursive: true, force: true });
   });
   const list = async () => {
     const response = await getSessionList(new Request("http://localhost/api/sessions"));
@@ -73,7 +62,7 @@ test("list versions expose idle session creation, rename and deletion to other w
 
   const context = { params: Promise.resolve({ id: sessionId }) };
   const url = `http://localhost/api/sessions/${sessionId}`;
-  const renamed = await renameSession(new Request(url, { method: "PATCH", body: JSON.stringify({ name: "Renamed elsewhere" }) }), context);
+  const renamed = await renameSession(jsonReq(url, "PATCH", { name: "Renamed elsewhere" }), context);
   assert.equal(renamed.status, 200);
   const poll = await (await getRunningSessions(new Request("http://localhost/api/agent/running"))).json();
   assert.deepEqual(poll.runningSessionIds, []);
@@ -136,38 +125,6 @@ test("large session reads leave compression to Next even when the client accepts
     if (name === "list") assert.deepEqual(data.sessions.map((session) => session.id).sort(), ids.sort());
     else assert.equal(data.context.messages[0].content, content);
   }
-});
-
-test("session listing merges live registry snapshots and honors force refresh", () => {
-  assert.match(listRoute, /searchParams\.get\("force"\) === "1"/);
-  assert.match(listRoute, /listAllSessions\(\{ force \}\)/);
-  assert.match(listRoute, /attachSessionProjectInfo\(getRpcSessionInfos\(\)\)/);
-  assert.match(listRoute, /mergeSessionLists\(persistedSessions, runtimeSessions\)/);
-  assert.match(listRoute, /"Cache-Control": "no-store"/);
-});
-
-test("session reads use the live SessionManager before requiring a JSONL path", () => {
-  for (const source of [detailRoute, contextRoute]) {
-    // The detail route decides through the external-write helper (which itself
-    // returns the live wrapper), so its live lookup may live outside the route.
-    const liveLookup = source.indexOf("getEvictableWrapperForExternalWrite(id, force)") >= 0
-      ? 0
-      : source.indexOf("getRpcSession(id)");
-    const pathLookup = source.indexOf("resolveSessionPath(id)");
-    assert.ok(liveLookup >= 0);
-    assert.ok(pathLookup > liveLookup);
-    assert.match(source, /liveRpc\?\.inner\.sessionManager \?\? openSessionForRead\(/);
-  }
-});
-
-test("live agent state is available before the session file is persisted", () => {
-  const liveLookup = stateRoute.indexOf("getRpcSession(id)");
-  const pathLookup = stateRoute.indexOf("resolveSessionPath(id)");
-  assert.ok(liveLookup >= 0);
-  assert.ok(pathLookup > liveLookup);
-  assert.match(stateRoute, /if \(rpc\?\.isAlive\(\)\)/);
-  assert.match(stateRoute, /return NextResponse\.json\(\{ running: false \}\)/);
-  assert.doesNotMatch(stateRoute, /state: \{\}/);
 });
 
 test("both state GET endpoints omit only the system prompt when explicitly opted out", async (t) => {

@@ -1,3 +1,5 @@
+import { errorMessage } from "@/lib/errors";
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { ModelRuntime, getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
@@ -27,6 +29,6 @@ export async function GET(req: Request) {
     const view = imagePopupView(config, (provider) => modelRuntime.getProviderAuthStatus(provider).configured);
     return NextResponse.json(view.connections.length ? { available: true, config: view } : { available: false });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    return jsonError(errorMessage(error), 500);
   }
 }

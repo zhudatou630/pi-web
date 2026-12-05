@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir } from "../../../../lib/__fixtures__/test-helpers.mjs";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 
-const agentDir = await mkdtemp(join(tmpdir(), "pi-web-model-test-route-"));
+const agentDir = makeTempDir(after, "pi-web-model-test-route-");
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
@@ -51,14 +50,13 @@ const server = createServer((req, res) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-after(async () => {
+after(() => {
   server.close();
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  await rm(agentDir, { recursive: true, force: true });
 });
 
-const { POST } = await createJiti(import.meta.url, { tsconfigPaths: true }).import("./route.ts");
+const { POST } = await makeJiti(import.meta.url).import("./route.ts");
 const port = server.address().port;
 
 const probe = (providerName, provider = {}) => POST(new Request("http://localhost/api/models-config/test", {

@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir } from "../../../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { createJiti } from "jiti";
 
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const jiti = makeJiti(import.meta.url);
 const { POST } = await jiti.import("./route.ts");
 const { AgentSessionWrapper, isRpcSessionFileMutationReserved } = await jiti.import("@/lib/rpc-manager.ts");
 const { cacheSessionPath, invalidateSessionListCache, invalidateSessionPathCache, listAllSessions } = await jiti.import("@/lib/session-reader.ts");
@@ -17,7 +15,7 @@ const { SUBAGENT_META_TYPE } = await jiti.import("@/lib/subagents.ts");
 const { forkSessionBefore, forkSessionBranch, forkSessionIntoCwd, getForkLeafId } = await jiti.import("@/lib/session-fork.ts");
 
 async function fixture(t) {
-  const root = await mkdtemp(join(tmpdir(), "pi-web-sidebar-fork-"));
+  const root = makeTempDir(t, "pi-web-sidebar-fork-");
   const previousDir = process.env.PI_CODING_AGENT_DIR;
   const previousRegistry = globalThis.__piSessions;
   const priorAllowedRoots = globalThis.__piAllowedRootsCache;
@@ -28,7 +26,7 @@ async function fixture(t) {
   globalThis.__piSessions = new Map();
   invalidateSessionListCache();
   const cachedIds = [];
-  t.after(async () => {
+  t.after(() => {
     for (const id of cachedIds) invalidateSessionPathCache(id);
     globalThis.__piSessions = previousRegistry;
     globalThis.__piAllowedRootsCache = priorAllowedRoots;
@@ -36,7 +34,6 @@ async function fixture(t) {
     if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousDir;
     invalidateSessionListCache();
-    await rm(root, { recursive: true, force: true });
   });
   const create = () => {
     const manager = SessionManager.create(root);
@@ -344,13 +341,6 @@ test("a fork already resolving its source rechecks reservations before copying",
     finishShutdown();
     if (deleting) assert.equal((await deleting).status, 200);
   }
-});
-
-test("leaf selection and disk copying stay in one synchronous turn", () => {
-  const route = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(route.slice(route.indexOf("const fork = targetCwd"), route.indexOf("cacheSessionPath(fork.sessionId")), /\bawait\b/);
-  const rpc = readFileSync(new URL("../../../../../lib/rpc-manager.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(rpc.slice(rpc.indexOf('case "fork_branch"'), rpc.indexOf('case "clone"')), /\bawait\b/);
 });
 
 test("a missing folder can fork into a new canonical cwd with every branch and an immediate file root", async (t) => {

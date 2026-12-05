@@ -1,9 +1,11 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
+import { npxErrorMessage } from "../npx-error";
 import { runNpx } from "@/lib/npx";
 import type { SkillInstallScope } from "@/lib/api-types";
 import { buildSkillUpdateArgs } from "@/lib/skill-updates";
 import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
-import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+import { requireAllowedCwd } from "@/lib/file-access";
 
 export const dynamic = "force-dynamic";
 
@@ -19,24 +21,16 @@ export async function POST(req: Request) {
     const scope = body.scope === "global" || body.scope === "project"
       ? body.scope as SkillInstallScope
       : undefined;
-    if (!cwd || !pkg || !scope) {
-      return NextResponse.json({ error: "cwd, package, and scope are required" }, { status: 400 });
-    }
-    const allowedRoots = await getAllowedFileRoots();
-    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    if (!cwd || !pkg || !scope) return jsonError("cwd, package, and scope are required", 400);
+    const cwdDenied = await requireAllowedCwd(cwd);
+    if (cwdDenied) return cwdDenied;
 
     const { skills } = await loadSkillsWithInstallInfo(cwd);
     const skill = skills.find(
       (item) => item.install?.package === pkg && item.install.scope === scope,
     );
-    if (!skill?.install) {
-      return NextResponse.json({ error: "Installed skill not found" }, { status: 404 });
-    }
-    if (!skill.install.canCheckForUpdates) {
-      return NextResponse.json({ error: "This skill cannot be updated automatically" }, { status: 400 });
-    }
+    if (!skill?.install) return jsonError("Installed skill not found", 404);
+    if (!skill.install.canCheckForUpdates) return jsonError("This skill cannot be updated automatically", 400);
 
     const { stdout, stderr } = await runNpx(buildSkillUpdateArgs(skill.install), {
       timeout: 60_000,
@@ -53,11 +47,6 @@ export async function POST(req: Request) {
       output: `${stdout}${stderr}`.slice(-500),
     });
   } catch (error: unknown) {
-    const detail = error as { stdout?: string; stderr?: string; message?: string };
-    const output = `${detail.stdout ?? ""}${detail.stderr ?? ""}`;
-    return NextResponse.json(
-      { error: output || detail.message || String(error) },
-      { status: 500 },
-    );
+    return jsonError(npxErrorMessage(error), 500);
   }
 }

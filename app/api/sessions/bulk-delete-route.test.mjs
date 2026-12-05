@@ -1,22 +1,21 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir, jsonReq, writeJsonl } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import fs from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { createJiti } from "jiti";
 
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const jiti = makeJiti(import.meta.url);
 const { DELETE } = await jiti.import("./route.ts");
 const { cacheSessionPath, invalidateSessionPathCache, invalidateSessionListCache } = await jiti.import("../../../lib/session-reader.ts");
 const { updateSidebarState, readSidebarState, getSidebarStatePath } = await jiti.import("../../../lib/sidebar-state.ts");
 const { readSessionFileRecord } = await jiti.import("../../../lib/session-delete.ts");
 const { DELETE: singleDelete } = await jiti.import("./[id]/route.ts");
-const bulk = (ids) => DELETE(new Request("http://localhost/api/sessions", { method: "DELETE", body: JSON.stringify({ ids }) }));
+const bulk = (ids) => DELETE(jsonReq("/api/sessions", "DELETE", { ids }));
 
 async function fixture(t) {
-  const dir = await mkdtemp(join(tmpdir(), "session-bulk-delete-"));
+  const dir = makeTempDir(t, "session-bulk-delete-");
   const previousDir = process.env.PI_CODING_AGENT_DIR;
   const previousRegistry = globalThis.__piSessions;
   process.env.PI_CODING_AGENT_DIR = dir;
@@ -25,25 +24,23 @@ async function fixture(t) {
   const sessionsDir = join(dir, "sessions", "fixture");
   await mkdir(sessionsDir, { recursive: true });
   const ids = [];
-  t.after(async () => {
+  t.after(() => {
     for (const id of ids) invalidateSessionPathCache(id);
     invalidateSessionListCache();
     globalThis.__piSessions = previousRegistry;
     if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousDir;
-    await rm(dir, { recursive: true, force: true });
   });
   return {
     dir,
     async session(id, parentSession, subagent = false, directory = sessionsDir) {
-      await mkdir(directory, { recursive: true });
       const path = join(directory, `${id}.jsonl`);
       const header = { type: "session", version: 3, id, cwd: directory, timestamp: "2026-01-01T00:00:00.000Z", ...(parentSession ? { parentSession } : {}) };
       const entries = [header];
       if (subagent) entries.push({ type: "custom", customType: "pi-web:subagent", id: "meta", parentId: null, timestamp: header.timestamp,
         data: { version: 1, parentSessionId: "root", parentSessionPath: parentSession, profile: "Explore", description: "Preserve this transcript" } });
       entries.push({ type: "message", id: "user", parentId: null, timestamp: header.timestamp, message: { role: "user", content: `keep ${id}` } });
-      await writeFile(path, entries.map(JSON.stringify).join("\n") + "\n");
+      writeJsonl(path, entries);
       cacheSessionPath(id, path);
       ids.push(id);
       return path;
@@ -233,9 +230,8 @@ test("per-id header scans never read unrelated transcript bodies", async (t) => 
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   // jiti snapshots builtin imports, so compile the profiled route after installing the spies.
-  const profiled = await createJiti(import.meta.url, { tsconfigPaths: true, moduleCache: false }).import("./route.ts");
-  const response = await profiled.DELETE(new Request("http://localhost/api/sessions", {
-    method: "DELETE", body: JSON.stringify({ ids: targets.map((_, i) => `target-${i}`) }),
+  const profiled = await makeJiti(import.meta.url, { moduleCache: false }).import("./route.ts");
+  const response = await profiled.DELETE(jsonReq("/api/sessions", "DELETE", { ids: targets.map((_, i) => `target-${i}`),
   }));
   const { results } = await response.json();
   assert.ok(results.every((result) => result.ok), JSON.stringify(results));

@@ -43,15 +43,7 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-/**
- * Bound a network wait so a dead upstream cannot hang the page.
- *
- * A reachable port with a server that never answers accepts the connection and
- * then never responds, so fetch() neither resolves nor rejects: navigation never
- * fell back to offline.html and a static-asset cache miss waited forever. The
- * budget covers time to first byte only — the timer is cleared as soon as the
- * headers arrive, so a streamed body is never cut off mid-stream.
- */
+// Bound time to headers only; a streamed body must never be cut off.
 const NETWORK_TIMEOUT_MS = 8000;
 
 async function fetchWithTimeout(request) {
@@ -88,11 +80,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  const isStaticAsset =
-    url.pathname.startsWith("/_next/static/") ||
-    PRECACHE_URLS.includes(url.pathname);
-
-  if (isStaticAsset) {
+  if (url.pathname.startsWith("/_next/static/") || PRECACHE_URLS.includes(url.pathname)) {
     event.respondWith(cacheFirst(request, event));
   }
 });
@@ -107,12 +95,7 @@ self.addEventListener("push", (event) => {
   const { title, body, url, tag } = payload;
   if (typeof title !== "string" || !title || typeof body !== "string" || !body) return;
 
-  // Always surface a system notification. iOS revokes the push subscription
-  // when a service worker handles a push without showing a notification, so
-  // suppressing the notification while a window is visible poisons the
-  // subscription in the background-delivery case. Notifications sharing a tag
-  // replace each other instead of stacking, so a visible window merely sees
-  // the completion notification re-appear.
+  // iOS revokes the subscription if a push completes without a notification.
   event.waitUntil(showPushNotification(title, body, url, tag));
 });
 

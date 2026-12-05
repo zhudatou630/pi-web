@@ -1,3 +1,6 @@
+import { errorMessage } from "@/lib/errors";
+import { isRecord } from "@/lib/model-config-validation";
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { getModelsConfigReadServices, resolveOptionalCwd } from "@/lib/model-config-services";
 import { resolveModelDiscoveryAuth } from "@/lib/model-discovery-auth";
@@ -6,10 +9,6 @@ import { buildModelsListUrl, parseDiscoveredModels } from "@/lib/model-discovery
 export const dynamic = "force-dynamic";
 
 const DISCOVERY_TIMEOUT_MS = 20_000;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function hasHeader(headers: Headers, name: string): boolean {
   return headers.has(name);
@@ -35,17 +34,15 @@ export async function POST(req: Request) {
   try {
     const body = await req.json() as { providerName?: unknown; provider?: unknown; cwd?: unknown };
     const providerName = typeof body.providerName === "string" ? body.providerName.trim() : "";
-    if (!providerName) return NextResponse.json({ error: "providerName is required" }, { status: 400 });
-    if (!isRecord(body.provider)) return NextResponse.json({ error: "provider is required" }, { status: 400 });
+    if (!providerName) return jsonError("providerName is required", 400);
+    if (!isRecord(body.provider)) return jsonError("provider is required", 400);
     const resolvedCwd = await resolveOptionalCwd(
       typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : null,
     );
-    if ("error" in resolvedCwd) {
-      return NextResponse.json({ error: resolvedCwd.error }, { status: resolvedCwd.status });
-    }
+    if ("error" in resolvedCwd) return jsonError(resolvedCwd.error, resolvedCwd.status);
 
     const baseUrl = typeof body.provider.baseUrl === "string" ? body.provider.baseUrl.trim() : "";
-    if (!baseUrl) return NextResponse.json({ error: "Base URL is required" }, { status: 400 });
+    if (!baseUrl) return jsonError("Base URL is required", 400);
     const api = typeof body.provider.api === "string" && body.provider.api
       ? body.provider.api
       : "openai-completions";
@@ -54,16 +51,14 @@ export async function POST(req: Request) {
     try {
       endpoint = buildModelsListUrl(baseUrl, api);
     } catch {
-      return NextResponse.json({ error: "Base URL is invalid" }, { status: 400 });
+      return jsonError("Base URL is invalid", 400);
     }
 
     // Composed runtime: an extension-provided endpoint is only visible there.
     const registered = (await getModelsConfigReadServices(resolvedCwd.cwd))
       .modelRuntime.getRegisteredProviderConfig(providerName);
     const auth = await resolveModelDiscoveryAuth(providerName, body.provider, registered);
-    if (typeof body.provider.apiKey === "string" && body.provider.apiKey.trim() && !auth.apiKey) {
-      return NextResponse.json({ error: `No API key found for "${providerName}"` }, { status: 400 });
-    }
+    if (typeof body.provider.apiKey === "string" && body.provider.apiKey.trim() && !auth.apiKey) return jsonError(`No API key found for "${providerName}"`, 400);
 
     const response = await fetch(endpoint, {
       cache: "no-store",
@@ -82,17 +77,15 @@ export async function POST(req: Request) {
     try {
       payload = JSON.parse(responseText);
     } catch {
-      return NextResponse.json({ error: "Upstream model list was not valid JSON" }, { status: 502 });
+      return jsonError("Upstream model list was not valid JSON", 502);
     }
     const models = parseDiscoveredModels(payload);
-    if (models.length === 0) {
-      return NextResponse.json({ error: "No models found in the upstream response" }, { status: 502 });
-    }
+    if (models.length === 0) return jsonError("No models found in the upstream response", 502);
 
     return NextResponse.json({ models, endpoint: endpoint.toString() });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     const status = error instanceof DOMException && error.name === "TimeoutError" ? 504 : 500;
-    return NextResponse.json({ error: message }, { status });
+    return jsonError(message, status);
   }
 }

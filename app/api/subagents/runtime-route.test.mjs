@@ -1,26 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
 import test from "node:test";
-import { createJiti } from "jiti";
 
-const jiti = createJiti(import.meta.url, {
-  alias: { "@": process.cwd() },
-  interopDefault: true,
-  moduleCache: false,
-});
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { GET, POST } = await jiti.import("./[id]/route.ts");
 
 const id = "subagent-route-test";
 const context = { params: Promise.resolve({ id }) };
 
 function request(body) {
-  return new Request(`http://localhost/api/subagents/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return jsonReq(`/api/subagents/${id}`, "POST", body);
 }
 
 function installRunningSubagent(t) {
@@ -119,7 +108,7 @@ test("subagent GET returns 404 for an unknown session", async (t) => {
   const previousRegistry = globalThis.__piSessions;
   const previousRuns = globalThis.__piSubagentRuns;
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const tempAgentDir = mkdtempSync(join(tmpdir(), "pi-subagent-route-404-"));
+  const tempAgentDir = makeTempDir(t, "pi-subagent-route-404-");
   process.env.PI_CODING_AGENT_DIR = tempAgentDir;
   globalThis.__piSessions = new Map();
   globalThis.__piSubagentRuns = new Map();
@@ -128,7 +117,6 @@ test("subagent GET returns 404 for an unknown session", async (t) => {
     globalThis.__piSubagentRuns = previousRuns;
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-    rmSync(tempAgentDir, { recursive: true, force: true });
   });
 
   const missingId = `missing-subagent-${Date.now()}`;

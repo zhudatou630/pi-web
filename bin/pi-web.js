@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+/* eslint-disable @typescript-eslint/no-require-imports -- Packaged launcher runs as CommonJS. */
 const { getUnsupportedNodeVersionMessage, isNodeVersionSupported } = require("./node-version");
 
 if (!isNodeVersionSupported(process.versions.node)) {
@@ -9,31 +9,21 @@ if (!isNodeVersionSupported(process.versions.node)) {
   process.exit(1);
 }
 
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { spawn } = require("child_process");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const path = require("path");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const fs = require("fs");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { getHelpText, parseLaunchOptions } = require("./pi-web-options");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { ignoreClosedOutput, wireChildProcessLifecycle } = require("./process-lifecycle");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { getGlobalNpmCli } = require("./app-update");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { rotatePreviewSecrets, getRotationError } = require("./rotate-preview-secrets");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { waitForPage } = require("./wait-for-page");
+/* eslint-enable @typescript-eslint/no-require-imports */
 
 let launchOptions;
 try {
   launchOptions = parseLaunchOptions();
 } catch (error) {
-  fs.writeSync(
-    process.stderr.fd,
-    `${error instanceof Error ? error.message : String(error)}\n`,
-  );
+  fs.writeSync(process.stderr.fd, `${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(1);
 }
 
@@ -71,19 +61,12 @@ if (!fs.existsSync(nextDir)) {
 }
 
 if (!loopbackHostnames.has(hostname)) {
-  if (passwordEnabled) {
-    console.warn(
-      `Warning: pi-web is listening on ${hostname} with password authentication over HTTP. Use HTTPS or a trusted VPN to protect the password in transit.`,
-    );
-  } else {
-    console.warn(
-      `Warning: pi-web is listening on ${hostname} without authentication. Only use this on a trusted network.`,
-    );
-  }
+  console.warn(passwordEnabled
+    ? `Warning: pi-web is listening on ${hostname} with password authentication over HTTP. Use HTTPS or a trusted VPN to protect the password in transit.`
+    : `Warning: pi-web is listening on ${hostname} without authentication. Only use this on a trusted network.`);
 }
 
-const nextArgs = ["start", "-p", port];
-nextArgs.push("-H", hostname);
+const nextArgs = ["start", "-p", port, "-H", hostname];
 
 const npmUpdate = getGlobalNpmCli(pkgDir);
 const npmCli = npmUpdate?.npmCli;
@@ -173,33 +156,11 @@ function startServer(shouldOpenBrowser) {
       browserOpened = true;
       await waitForPage(url);
       if (updating) return;
-      const isWindows = process.platform === "win32";
-      const isMac = process.platform === "darwin";
-      // Avoid `shell: true` to suppress Node.js DEP0190 deprecation
-      // ("Passing args to a child process with shell option true can lead to
-      // security vulnerabilities, as the arguments are not escaped").
-      // Pass a structured argv so Node.js handles escaping instead of
-      // concatenating the args into a shell command string.
-      let opener;
-      if (isWindows) {
-        // `start` is a cmd.exe built-in, so invoke cmd directly. The empty
-        // title argument is required by `start` before the target URL.
-        opener = spawn(process.env.ComSpec || "cmd.exe", ["/c", "start", "", url], {
-          stdio: "ignore",
-          detached: true,
-        });
-      } else if (isMac) {
-        opener = spawn("open", [url], {
-          stdio: "ignore",
-          detached: true,
-        });
-      } else {
-        opener = spawn("xdg-open", [url], {
-          stdio: "ignore",
-          detached: true,
-        });
-      }
-
+      // Invoke Windows' built-in start with an empty title; pass argv directly on every platform.
+      const [command, args] = process.platform === "win32"
+        ? [process.env.ComSpec || "cmd.exe", ["/c", "start", "", url]]
+        : [process.platform === "darwin" ? "open" : "xdg-open", [url]];
+      const opener = spawn(command, args, { stdio: "ignore", detached: true });
       opener.on("error", (error) => {
         console.warn(`Could not open browser automatically: ${error.message}`);
       });

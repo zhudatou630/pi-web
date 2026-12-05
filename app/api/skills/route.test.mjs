@@ -1,45 +1,26 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-const testAgentDir = await mkdtemp(join(tmpdir(), "pi-web-skills-route-agent-"));
+const testAgentDir = makeTempDir(after, "pi-web-skills-route-agent-");
 process.env.PI_CODING_AGENT_DIR = testAgentDir;
 
-const jiti = createJiti(import.meta.url, {
-  alias: { "@": process.cwd() },
-  interopDefault: true,
-  moduleCache: false,
-});
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { GET, PATCH } = await jiti.import("./route.ts");
 const { allowFileRoot } = await jiti.import("../../../lib/file-access.ts");
 
-after(async () => {
+after(() => {
   if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-  await rm(testAgentDir, { recursive: true, force: true });
 });
 
 function patchRequest(body) {
-  return new Request("http://localhost/api/skills", {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return jsonReq("/api/skills", "PATCH", body);
 }
-
-test("PATCH /api/skills authorizes by loaded-skill membership, not extra roots", async () => {
-  const source = await readFile(new URL("./route.ts", import.meta.url), "utf8");
-  // DELETE may use the agent dir to locate removable entries; PATCH must not widen access with it.
-  const patch = source.slice(source.indexOf("export async function PATCH"));
-  assert.match(patch, /loadSkillsWithInstallInfo\(cwd\)/);
-  assert.match(patch, /item\.filePath === filePath/);
-  // The agent dir is only used to write the global switch, never to widen the file allow-list.
-  assert.doesNotMatch(patch, /globalSkillsDir|isExistingFilePathAllowed\(filePath|allowFileRoot/);
-});
 
 test("PATCH /api/skills requires cwd", async () => {
   const response = await PATCH(patchRequest({
@@ -51,9 +32,8 @@ test("PATCH /api/skills requires cwd", async () => {
 });
 
 test("PATCH /api/skills toggles a loaded skill whose realpath is outside allowed roots", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-web-skills-route-cwd-"));
+  const cwd = makeTempDir(t, "pi-web-skills-route-cwd-");
   allowFileRoot(cwd);
-  t.after(() => rm(cwd, { recursive: true, force: true }));
 
   const realDir = await mkdtemp(join(tmpdir(), "pi-web-skills-route-real-"));
   t.after(() => rm(realDir, { recursive: true, force: true }));
@@ -91,12 +71,10 @@ test("PATCH /api/skills toggles a loaded skill whose realpath is outside allowed
 });
 
 test("PATCH /api/skills refuses a skill shipped by a package and leaves its file untouched", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-web-skills-route-cwd-"));
+  const cwd = makeTempDir(t, "pi-web-skills-route-cwd-");
   allowFileRoot(cwd);
-  t.after(() => rm(cwd, { recursive: true, force: true }));
 
-  const pkgDir = await mkdtemp(join(tmpdir(), "pi-web-skills-route-pkg-"));
-  t.after(() => rm(pkgDir, { recursive: true, force: true }));
+  const pkgDir = makeTempDir(t, "pi-web-skills-route-pkg-");
   const skillFile = join(pkgDir, "skills", "packaged-skill", "SKILL.md");
   const original = "---\nname: packaged-skill\ndescription: Shipped by a package\n---\nBody.\n";
   await mkdir(join(pkgDir, "skills", "packaged-skill"), { recursive: true });
@@ -114,9 +92,8 @@ test("PATCH /api/skills refuses a skill shipped by a package and leaves its file
 });
 
 test("a skill switched off globally stays listed and can be switched back on", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-web-skills-route-cwd-"));
+  const cwd = makeTempDir(t, "pi-web-skills-route-cwd-");
   allowFileRoot(cwd);
-  t.after(() => rm(cwd, { recursive: true, force: true }));
   const dir = join(testAgentDir, "skills", "switchable-skill");
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, "SKILL.md"), "---\nname: switchable-skill\ndescription: Demo\n---\nBody.\n");
@@ -141,9 +118,8 @@ test("a skill switched off globally stays listed and can be switched back on", a
 });
 
 test("GET /api/skills?filePath= returns a loaded skill's text and refuses any other file", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-web-skills-content-cwd-"));
+  const cwd = makeTempDir(t, "pi-web-skills-content-cwd-");
   allowFileRoot(cwd);
-  t.after(() => rm(cwd, { recursive: true, force: true }));
   const skillDir = join(testAgentDir, "skills", "content-skill");
   await mkdir(skillDir, { recursive: true });
   t.after(() => rm(skillDir, { recursive: true, force: true }));

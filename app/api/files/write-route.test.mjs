@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
+import { makeJiti } from "../../../lib/__fixtures__/test-helpers.mjs";
 import crypto from "node:crypto";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createJiti } from "jiti";
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-write-route-")));
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -19,7 +19,7 @@ test.after(() => {
   fs.rmSync(base, { recursive: true, force: true });
 });
 
-const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() }, interopDefault: true });
+const jiti = makeJiti(import.meta.url, { alias: { "@": process.cwd() }, interopDefault: true });
 const { GET, POST } = await jiti.import("./[...path]/route.ts");
 const { encodeFilePathForApi } = await jiti.import("../../../lib/file-paths.ts");
 const { NextRequest } = await jiti.import("next/server");

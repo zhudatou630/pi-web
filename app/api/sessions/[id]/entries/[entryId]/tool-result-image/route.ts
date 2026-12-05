@@ -1,18 +1,13 @@
-import { NextResponse } from "next/server";
+import { isRecord } from "@/lib/model-config-validation";
+import { jsonError } from "@/lib/api-route";
 import { readSessionEntryById } from "@/lib/session-reader";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "@/lib/tool-result-images";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function readBase64Image(block: unknown): { data: string; mime: string } | null {
   if (!isRecord(block) || block.type !== "image") return null;
 
-  if (typeof block.data === "string" && typeof block.mimeType === "string") {
-    return { data: block.data, mime: block.mimeType };
-  }
+  if (typeof block.data === "string" && typeof block.mimeType === "string") return { data: block.data, mime: block.mimeType };
 
   if (
     isRecord(block.source) &&
@@ -49,28 +44,22 @@ export async function GET(
   const { id, entryId } = await params;
   const blockIndexParam = new URL(req.url).searchParams.get("blockIndex");
   const blockIndex = blockIndexParam === null ? Number.NaN : Number(blockIndexParam);
-  if (!Number.isSafeInteger(blockIndex) || blockIndex < 0) {
-    return NextResponse.json({ error: "Valid blockIndex is required" }, { status: 400 });
-  }
+  if (!Number.isSafeInteger(blockIndex) || blockIndex < 0) return jsonError("Valid blockIndex is required", 400);
 
   try {
     const entry = await readSessionEntryById(id, entryId, getRpcSession(id));
-    if (entry === null) return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    if (entry === null) return jsonError("Session not found", 404);
     // Serves deferred history images of tool results and user messages (original bytes).
     const message = entry?.type === "message" ? entry.message : undefined;
-    if (!message || (message.role !== "toolResult" && message.role !== "user")) {
-      return NextResponse.json({ error: "Message not found" }, { status: 404 });
-    }
+    if (!message || (message.role !== "toolResult" && message.role !== "user")) return jsonError("Message not found", 404);
 
     const content = message.content;
     const image = Array.isArray(content) ? readBase64Image(content[blockIndex]) : null;
-    if (!image) return NextResponse.json({ error: "Tool result image not found" }, { status: 404 });
-    if (!TOOL_RESULT_IMAGE_MIMES.has(image.mime)) {
-      return NextResponse.json({ error: "Unsupported image type" }, { status: 415 });
-    }
+    if (!image) return jsonError("Tool result image not found", 404);
+    if (!TOOL_RESULT_IMAGE_MIMES.has(image.mime)) return jsonError("Unsupported image type", 415);
 
     const bytes = decodeBoundedBase64(image.data);
-    if (!bytes) return NextResponse.json({ error: "Invalid or oversized image data" }, { status: 413 });
+    if (!bytes) return jsonError("Invalid or oversized image data", 413);
 
     const body = new ArrayBuffer(bytes.byteLength);
     new Uint8Array(body).set(bytes);
@@ -84,6 +73,6 @@ export async function GET(
       },
     });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }

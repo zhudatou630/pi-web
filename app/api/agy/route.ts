@@ -1,8 +1,9 @@
+import { errorMessage } from "@/lib/errors";
+import { readJsonMutation, jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { findAgyCli, isAgyEnabled, isAgyPackageInstalled, setAgyEnabled } from "@/lib/agy";
 import { invalidateModelsCache } from "@/lib/models-cache";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import type { AgyStatusResponse } from "@/lib/api-types";
 
 export const dynamic = "force-dynamic";
@@ -19,20 +20,13 @@ export async function GET() {
 }
 
 export async function PUT(req: Request) {
-  if (!isApiRequestAllowed(req)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
-  if (!hasJsonContentType(req)) {
-    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
-  }
-  const body = await req.json().catch(() => null) as { enabled?: unknown } | null;
-  if (typeof body?.enabled !== "boolean") {
-    return NextResponse.json({ error: "enabled must be a boolean" }, { status: 400 });
-  }
+  const body = await readJsonMutation(req, { invalidJson: "enabled must be a boolean", notObject: "enabled must be a boolean" });
+  if (body instanceof Response) return body;
+  if (typeof body.enabled !== "boolean") return jsonError("enabled must be a boolean", 400);
   try {
     setAgyEnabled(body.enabled);
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    return jsonError(errorMessage(error), 500);
   }
   // Model lists pick it up at once; open sessions on their next start.
   invalidateModelsCache();

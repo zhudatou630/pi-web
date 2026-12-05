@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { deleteSessionById } from "@/lib/session-delete-operation";
 import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { existsSync } from "node:fs";
@@ -29,39 +30,29 @@ export const dynamic = "force-dynamic";
 export async function PATCH(req: Request) {
   try {
     const body: unknown = await req.json().catch(() => null);
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
-    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) return jsonError("Expected a JSON object", 400);
     const record = body as Record<string, unknown>;
     if ("folderGroupRoot" in record) {
       const { folderGroupRoot, grouped } = record;
       if (Object.keys(record).length !== 2 || typeof folderGroupRoot !== "string"
         || !folderGroupPathKey(folderGroupRoot) || typeof grouped !== "boolean") {
-        return NextResponse.json({ error: "Send a non-root absolute folderGroupRoot and a grouped boolean" }, { status: 400 });
+        return jsonError("Send a non-root absolute folderGroupRoot and a grouped boolean", 400);
       }
       const { changed, full } = await updateSidebarFolderGroup(folderGroupRoot, grouped);
-      if (full) return NextResponse.json({ error: "Folder groups are full" }, { status: 409 });
+      if (full) return jsonError("Folder groups are full", 409);
       if (changed) invalidateSessionListCache();
       return NextResponse.json({ ok: true });
     }
     if ("projectKey" in record && "pinned" in record) {
-      if (Object.keys(record).length !== 2 || !isProjectKey(record.projectKey) || typeof record.pinned !== "boolean") {
-        return NextResponse.json({ error: "Send a projectKey and a pinned boolean" }, { status: 400 });
-      }
-      if (!await updateProjectPinned(record.projectKey, record.pinned)) {
-        return NextResponse.json({ error: "Pinned projects are full" }, { status: 409 });
-      }
+      if (Object.keys(record).length !== 2 || !isProjectKey(record.projectKey) || typeof record.pinned !== "boolean") return jsonError("Send a projectKey and a pinned boolean", 400);
+      if (!await updateProjectPinned(record.projectKey, record.pinned)) return jsonError("Pinned projects are full", 409);
       invalidateSessionListCache();
       return NextResponse.json({ ok: true });
     }
     if ("projectKey" in record) {
       const name = projectDisplayName(record.name);
-      if (Object.keys(record).some((key) => key !== "projectKey" && key !== "name") || !isProjectKey(record.projectKey) || name === undefined) {
-        return NextResponse.json({ error: "Send a projectKey and a name of at most 80 characters on one line" }, { status: 400 });
-      }
-      if (!await updateProjectName(record.projectKey, name)) {
-        return NextResponse.json({ error: "Project names are full" }, { status: 409 });
-      }
+      if (Object.keys(record).some((key) => key !== "projectKey" && key !== "name") || !isProjectKey(record.projectKey) || name === undefined) return jsonError("Send a projectKey and a name of at most 80 characters on one line", 400);
+      if (!await updateProjectName(record.projectKey, name)) return jsonError("Project names are full", 409);
       invalidateSessionListCache();
       return NextResponse.json({ ok: true });
     }
@@ -69,7 +60,7 @@ export async function PATCH(req: Request) {
       const ids = record.seenFailedAgents;
       if (Object.keys(record).length !== 1 || !Array.isArray(ids) || !ids.length || ids.length > 100
         || ids.some((id) => typeof id !== "string" || id.length > 256 || !SESSION_ID_PATTERN.test(id))) {
-        return NextResponse.json({ error: "Send 1–100 valid subagent ids" }, { status: 400 });
+        return jsonError("Send 1–100 valid subagent ids", 400);
       }
       // Other devices pick the change up through the poll's sessionListVersion.
       if (await markFailedAgentsSeen(ids)) invalidateSessionListCache();
@@ -78,7 +69,7 @@ export async function PATCH(req: Request) {
     if (["addProjects", "move", "before", "after", "projectOrder"].some((key) => key in record)) {
       if (Object.keys(record).some((key) => !["addProjects", "move", "before", "after"].includes(key))
         || !isProjectOrderUpdate(record)) {
-        return NextResponse.json({ error: "Send addProjects or a move with exactly one before/after anchor" }, { status: 400 });
+        return jsonError("Send addProjects or a move with exactly one before/after anchor", 400);
       }
       const { state, changed } = await updateProjectOrder(record);
       if (changed) invalidateSessionListCache();
@@ -88,7 +79,7 @@ export async function PATCH(req: Request) {
     if (!Array.isArray(ids) || ids.length === 0 || ids.length > 500
       || ids.some((id) => typeof id !== "string" || !SESSION_ID_PATTERN.test(id))
       || typeof archived !== "boolean") {
-      return NextResponse.json({ error: "Send 1–500 valid session ids and an archived boolean" }, { status: 400 });
+      return jsonError("Send 1–500 valid session ids and an archived boolean", 400);
     }
     const sessions = mergeSessionLists(await listAllSessions(), getRpcSessionInfos());
     const byId = new Map(listSessionFamilies(sessions).flatMap((family) =>
@@ -97,19 +88,15 @@ export async function PATCH(req: Request) {
     const rootIds = new Set<string>();
     for (const id of new Set(ids)) {
       const family = byId.get(id);
-      if (!family || family.root.transient || !existsSync(family.root.path)) {
-        return NextResponse.json({ error: "Session family not found" }, { status: 404 });
-      }
-      if (archived && familyHasMemberIn(family, runningIds)) {
-        return NextResponse.json({ error: "Session family is running" }, { status: 409 });
-      }
+      if (!family || family.root.transient || !existsSync(family.root.path)) return jsonError("Session family not found", 404);
+      if (archived && familyHasMemberIn(family, runningIds)) return jsonError("Session family is running", 409);
       rootIds.add(family.root.id);
     }
     await updateSidebarState([...rootIds], { archived });
     invalidateSessionListCache();
     return NextResponse.json({ ok: true });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }
 
@@ -118,14 +105,13 @@ export async function DELETE(req: Request) {
   let body: unknown;
   try { body = await parseJsonWithinLimit(req, 64 * 1024); }
   catch (error) {
-    return NextResponse.json({ error: error instanceof RequestBodyTooLargeError ? error.message : "Expected a JSON object" },
-      { status: error instanceof RequestBodyTooLargeError ? 413 : 400 });
+    return jsonError(error instanceof RequestBodyTooLargeError ? error.message : "Expected a JSON object", error instanceof RequestBodyTooLargeError ? 413 : 400);
   }
   const ids = body && typeof body === "object" && !Array.isArray(body)
     ? (body as Record<string, unknown>).ids : undefined;
   if (!Array.isArray(ids) || !ids.length || ids.length > 500
     || ids.some((id) => typeof id !== "string" || id.length > 256 || !SESSION_ID_PATTERN.test(id))) {
-    return NextResponse.json({ error: "Send 1–500 valid session ids" }, { status: 400 });
+    return jsonError("Send 1–500 valid session ids", 400);
   }
   const results = [];
   for (const id of new Set<string>(ids)) {

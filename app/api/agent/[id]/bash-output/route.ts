@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
@@ -24,21 +25,15 @@ export async function GET(
     path = url.searchParams.get("path");
     download = url.searchParams.get("download") === "1";
   } catch {
-    return NextResponse.json({ error: "invalid url" }, { status: 400 });
+    return jsonError("invalid url", 400);
   }
 
-  if (!path) {
-    return NextResponse.json({ error: "path required" }, { status: 400 });
-  }
+  if (!path) return jsonError("path required", 400);
 
   const resolved = resolveBashOutputPath(path, tmpdir());
-  if (!resolved) {
-    return NextResponse.json({ error: "invalid path" }, { status: 400 });
-  }
+  if (!resolved) return jsonError("invalid path", 400);
 
-  if (!await isBashOutputPathReferencedBySession(resolved, id)) {
-    return NextResponse.json({ error: "forbidden" }, { status: 403 });
-  }
+  if (!await isBashOutputPathReferencedBySession(resolved, id)) return jsonError("forbidden", 403);
 
   try {
     if (download) {
@@ -62,6 +57,6 @@ export async function GET(
     }
     return NextResponse.json({ success: true, data: { output: result.content } });
   } catch {
-    return NextResponse.json({ error: "full output unavailable" }, { status: 404 });
+    return jsonError("full output unavailable", 404);
   }
 }

@@ -1,13 +1,12 @@
+import { jsonError } from "@/lib/api-route";
 import { NextRequest, NextResponse } from "next/server";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs";
 import path from "path";
 import {
-  getAllowedFileRoots,
   isExistingFilePathAllowed,
-  isFilePathAllowed,
-  isWindowsAbsolutePath,
+  requireAllowedDirectory,
 } from "@/lib/file-access";
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isIgnoredEntryName } from "@/lib/file-ignore";
@@ -102,9 +101,7 @@ async function listWithGit(cwd: string): Promise<{ files: string[]; hardTruncate
       { timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: readOnlyGitEnvironment() },
     );
     const all = stdout.split("\0").filter(Boolean);
-    if (all.length > GIT_HARD_CAP) {
-      return { files: all.slice(0, GIT_HARD_CAP), hardTruncated: true };
-    }
+    if (all.length > GIT_HARD_CAP) return { files: all.slice(0, GIT_HARD_CAP), hardTruncated: true };
     return { files: all, hardTruncated: false };
   } catch {
     return null;
@@ -163,9 +160,7 @@ async function listWithWalk(cwd: string, rootStat: fs.Stats, allowedRoots: Set<s
             frontier.push({ abs: childAbs, rel: childRel, depth: depth + 1 });
           }
         } else {
-          if (files.length >= WALK_HARD_CAP) {
-            return { files, dirs, hardTruncated: true };
-          }
+          if (files.length >= WALK_HARD_CAP) return { files, dirs, hardTruncated: true };
           files.push(childRel);
         }
       }
@@ -255,31 +250,14 @@ function parseLimit(raw: string | null): number {
 export async function GET(req: NextRequest) {
   try {
     const cwd = req.nextUrl.searchParams.get("cwd") ?? "";
-    if (!cwd || (!cwd.startsWith("/") && !isWindowsAbsolutePath(cwd))) {
-      return NextResponse.json({ error: "cwd must be an absolute path" }, { status: 400 });
-    }
     const query = req.nextUrl.searchParams.get("q")?.slice(0, MAX_QUERY_LENGTH) ?? "";
     const kind = req.nextUrl.searchParams.get("kind");
     const limit = parseLimit(req.nextUrl.searchParams.get("limit"));
     const version = req.nextUrl.searchParams.get("version") ?? "";
 
-    const allowedRoots = await getAllowedFileRoots();
-    if (!isFilePathAllowed(cwd, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
-
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(cwd);
-    } catch {
-      return NextResponse.json({ error: "Directory not found" }, { status: 404 });
-    }
-    if (!stat.isDirectory()) {
-      return NextResponse.json({ error: "Not a directory" }, { status: 400 });
-    }
-    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    const directory = await requireAllowedDirectory(cwd);
+    if (directory instanceof Response) return directory;
+    const { stat, allowedRoots } = directory;
 
     const cache = getIndexCache();
     const now = Date.now();
@@ -342,6 +320,6 @@ export async function GET(req: NextRequest) {
       serverHardTruncated: hardTruncated,
     });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }

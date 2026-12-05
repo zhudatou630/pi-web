@@ -1,3 +1,5 @@
+import { errorMessage } from "@/lib/errors";
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { statSync, type Stats } from "fs";
 import { homedir } from "os";
@@ -19,9 +21,7 @@ export async function POST(req: Request) {
     const body = await req.json() as { cwd?: unknown };
     const cwd = typeof body.cwd === "string" ? body.cwd.trim() : "";
 
-    if (!cwd) {
-      return NextResponse.json({ error: "Path is required" }, { status: 400 });
-    }
+    if (!cwd) return jsonError("Path is required", 400);
 
     const normalizedCwd = normalizeCwd(cwd);
     let stat: Stats;
@@ -29,15 +29,11 @@ export async function POST(req: Request) {
       stat = statSync(normalizedCwd);
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
-      if (code === "ENOENT" || code === "ENOTDIR") {
-        return NextResponse.json({ error: `Directory does not exist: ${cwd}`, reason: "cwd-missing", cwd }, { status: 400 });
-      }
-      return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 });
+      if (code === "ENOENT" || code === "ENOTDIR") return NextResponse.json({ error: `Directory does not exist: ${cwd}`, reason: "cwd-missing", cwd }, { status: 400 });
+      return jsonError(errorMessage(error), 400);
     }
 
-    if (!stat.isDirectory()) {
-      return NextResponse.json({ error: `Path is not a directory: ${cwd}` }, { status: 400 });
-    }
+    if (!stat.isDirectory()) return jsonError(`Path is not a directory: ${cwd}`, 400);
 
     allowFileRoot(normalizedCwd);
     const project = await resolveProject(normalizedCwd);
@@ -48,6 +44,6 @@ export async function POST(req: Request) {
       projectKey: projectIdentityKey(project.projectRoot),
     });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }

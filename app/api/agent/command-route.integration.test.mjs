@@ -1,25 +1,23 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { createJiti } from "jiti";
 
 // Isolate SDK settings, session storage and credentials before loading either route.
-const root = await mkdtemp(join(tmpdir(), "pi-web-command-route-"));
+const root = makeTempDir(test.after, "pi-web-command-route-");
 const env = { HOME: root, PI_CODING_AGENT_DIR: root, PI_OFFLINE: "1" };
 const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
 Object.assign(process.env, env);
-test.after(async () => {
+test.after(() => {
   for (const [key, value] of Object.entries(previous)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  await rm(root, { recursive: true, force: true });
 });
 
-const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() }, moduleCache: false });
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { POST } = await jiti.import("./[id]/route.ts");
 const { POST: createAgent } = await jiti.import("./new/route.ts");
 

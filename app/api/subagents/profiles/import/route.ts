@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { assertImportSource, errorResponse, listImportSources, validateCwd } from "@/lib/subagent-route";
 import { importAgentProfiles, listImportableAgentFiles, writeProjectAgents, type ImportScope } from "@/lib/subagents";
@@ -32,7 +33,7 @@ export async function POST(req: Request) {
     const sourceDir = await assertImportSource(cwd, body.sourceDir);
     const scope = validateScope(body.scope);
     const files = Array.isArray(body.files) ? body.files : [];
-    if (files.length === 0) return NextResponse.json({ error: "files required" }, { status: 400 });
+    if (files.length === 0) return jsonError("files required", 400);
     const importFiles = () => importAgentProfiles(cwd, sourceDir, scope, files);
     return NextResponse.json({ result: scope === "global" ? importFiles() : await writeProjectAgents(cwd, importFiles) });
   } catch (error) {

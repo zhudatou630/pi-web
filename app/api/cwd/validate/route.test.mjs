@@ -1,27 +1,18 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir, jsonReq } from "../../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createJiti } from "jiti";
 
-const jiti = createJiti(import.meta.url, {
-  alias: { "@": process.cwd() },
-  interopDefault: true,
-  moduleCache: false,
-});
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { POST } = await jiti.import("./route.ts");
 const { projectIdentityKey } = await jiti.import("../../../../lib/project-identity.ts");
 
-const validate = (cwd) => POST(new Request("http://localhost/api/cwd/validate", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ cwd }),
-}));
+const validate = (cwd) => POST(jsonReq("/api/cwd/validate", "POST", { cwd }));
 
 test("validated cwd responses include server-resolved project identity", async (t) => {
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "pi-web-cwd-validate-"));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const cwd = makeTempDir(t, "pi-web-cwd-validate-");
 
   const response = await validate(cwd);
 
@@ -35,8 +26,7 @@ test("validated cwd responses include server-resolved project identity", async (
 });
 
 test("absent directories and paths under a file return cwd-missing", async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), "pi-web-cwd-missing-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = makeTempDir(t, "pi-web-cwd-missing-");
   const file = path.join(root, "file");
   await writeFile(file, "");
   for (const cwd of [path.join(root, "missing"), path.join(file, "child")]) {

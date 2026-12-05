@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeJiti, makeTempDir } from "../../../lib/__fixtures__/test-helpers.mjs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 
-const root = await mkdtemp(join(tmpdir(), "pi-web-plugin-route-"));
+const root = makeTempDir(after, "pi-web-plugin-route-");
 const agentDir = join(root, "agent");
 const cwd = join(root, "project");
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -14,15 +13,14 @@ await mkdir(join(agentDir, "extensions"), { recursive: true });
 await mkdir(cwd);
 await writeFile(join(agentDir, "extensions", "rtk.ts"), "export default () => {};\n");
 
-const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() } });
+const jiti = makeJiti(import.meta.url);
 const { allowFileRoot } = await jiti.import("../../../lib/file-access.ts");
 const { GET, POST } = await jiti.import("./route.ts");
 allowFileRoot(cwd);
 
-after(async () => {
+after(() => {
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  await rm(root, { recursive: true, force: true });
 });
 
 test("lists auto-discovered top-level extensions", async () => {

@@ -1,27 +1,22 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { makeJiti } from "../../../lib/__fixtures__/test-helpers.mjs";
 import test from "node:test";
-import ts from "typescript";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createJiti } from "jiti";
 import { refractor } from "refractor/core";
 
-const source = await readFile(new URL("../../../lib/file-types.ts", import.meta.url), "utf8");
-const file = ts.createSourceFile("file-types.ts", source, ts.ScriptTarget.Latest, true);
-// Run the shared mapping without loading unrelated filesystem/session handlers.
-const declarations = file.statements.filter((node) =>
-  (ts.isVariableStatement(node) && node.declarationList.declarations.some((d) => d.name.getText(file) === "EXT_TO_LANGUAGE"))
-  || (ts.isFunctionDeclaration(node) && ["getFileLanguage", "getBaseName", "getFileExt"].includes(node.name?.text)),
-).map((node) => node.getText(file).replace(/^export /, "")).join("\n");
-const { outputText } = ts.transpileModule(`${declarations}\nreturn { getLanguage: getFileLanguage, EXT_TO_LANGUAGE };`, {});
-const { getLanguage, EXT_TO_LANGUAGE } = new Function(outputText)();
-const jiti = createJiti(import.meta.url);
+const jiti = makeJiti(import.meta.url);
+const { getFileLanguage: getLanguage } = await jiti.import("@/lib/file-types");
+const extensions = `ts tsx mts cts js jsx mjs cjs py rb php lua pl r go rs java kt kts swift scala groovy gradle dart zig
+  c cpp h hpp cs mm ex exs hs ml clj nix html htm vue svelte astro css scss less json jsonl yaml yml toml ini cfg conf
+  properties xml md mdx markdown tex sh bash zsh fish ps1 psm1 bat cmd sql graphql gql proto dockerfile tf hcl diff patch
+  env gitignore txt pdf docx`.split(/\s+/);
 const { loadPrismLanguage } = await jiti.import("../../../lib/prism-languages.ts");
 
 test("every source language can be loaded into the PrismLight core", async () => {
-  for (const [ext, language] of Object.entries(EXT_TO_LANGUAGE)) {
-    assert.equal(getLanguage(`sample.${ext}`), language, ext);
+  for (const ext of extensions) {
+    const language = getLanguage(`sample.${ext}`);
+    if (ext !== "txt") assert.notEqual(language, "text", ext);
     if (!["text", "pdf", "word"].includes(language)) {
       await loadPrismLanguage(language);
       assert.equal(refractor.registered(language), true, `${ext}: ${language}`);
@@ -58,7 +53,7 @@ test("common extensions use their own supported grammars", async () => {
 
 test("component templates never opt into HTML or Markdown preview", () => {
   for (const ext of ["vue", "svelte", "astro"]) assert.equal(getLanguage(`App.${ext}`), "markup");
-  assert.deepEqual(Object.keys(EXT_TO_LANGUAGE).filter((ext) =>
+  assert.deepEqual(extensions.filter((ext) =>
     ["html", "markdown"].includes(getLanguage(`file.${ext}`)),
   ).sort(), ["htm", "html", "markdown", "md", "mdx"]);
 });

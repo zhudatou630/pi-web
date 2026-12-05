@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { buildSessionContext } from "@earendil-works/pi-coding-agent";
 import { computeContextBreakdown, computeFileContextBreakdown } from "@/lib/context-breakdown";
@@ -17,9 +18,9 @@ export async function GET(
       return NextResponse.json(computeContextBreakdown(buildSessionContext(sm.getEntries(), sm.getLeafId()).messages));
     }
     const filePath = await resolveSessionPath(id);
-    if (!filePath) return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    if (!filePath) return jsonError("Session not found", 404);
     return NextResponse.json(computeFileContextBreakdown(filePath));
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }

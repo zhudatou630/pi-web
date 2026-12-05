@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { EXTENSION_REPORTED_CODE } from "@/lib/agent-client";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
 import { errorCode, errorMessage, httpErrorStatus, refusal } from "@/lib/errors";
@@ -38,19 +39,13 @@ export async function POST(
     if (body.type === "prompt" || body.type === "abort") {
       const subagent = await getSubagentRun(id);
       if (subagent && body.type === "abort") {
-        if (subagent.status === "aborted" || subagent.status === "completed" || subagent.status === "failed" || subagent.status === "interrupted") {
-          return NextResponse.json({ success: true, data: null });
-        }
+        if (subagent.status === "aborted" || subagent.status === "completed" || subagent.status === "failed" || subagent.status === "interrupted") return NextResponse.json({ success: true, data: null });
         await abortSubagent(id);
         return NextResponse.json({ success: true, data: null });
       }
       if (subagent) {
-        if (typeof body.message !== "string" || !body.message.trim()) {
-          return NextResponse.json({ error: "Subagent message is required", code: "prompt_rejected", accepted: false }, { status: 400 });
-        }
-        if (Array.isArray(body.images) && body.images.length > 0) {
-          return NextResponse.json({ error: "Subagent resume with images is not supported", code: "prompt_rejected", accepted: false }, { status: 400 });
-        }
+        if (typeof body.message !== "string" || !body.message.trim()) return NextResponse.json({ error: "Subagent message is required", code: "prompt_rejected", accepted: false }, { status: 400 });
+        if (Array.isArray(body.images) && body.images.length > 0) return NextResponse.json({ error: "Subagent resume with images is not supported", code: "prompt_rejected", accepted: false }, { status: 400 });
         const result = await sendSubagentUiMessage(id, body.message);
         promptAccepted = true;
         return NextResponse.json({ success: true, data: { subagentAction: result.action, run: result.run } });
@@ -61,9 +56,7 @@ export async function POST(
     const existing = getRpcSession(id);
     if (body.type === "set_tools") {
       const filePath = existing?.sessionFile || await resolveSessionPath(id) || undefined;
-      if (!existing?.isAlive() && !filePath) {
-        return NextResponse.json({ error: "Session not found" }, { status: 404 });
-      }
+      if (!existing?.isAlive() && !filePath) return jsonError("Session not found", 404);
       const changed = await setRpcSessionTools(id, filePath, toolNames);
       return NextResponse.json({
         success: true,
@@ -73,7 +66,7 @@ export async function POST(
     if (body.type === "get_cache_keepalive" && !existing?.isAlive()) {
       // Opening the session menu must not start a runtime; the switch is on file.
       const filePath = await resolveSessionPath(id);
-      if (!filePath) return NextResponse.json({ error: "Session not found" }, { status: 404 });
+      if (!filePath) return jsonError("Session not found", 404);
       return NextResponse.json({ success: true, data: { enabled: readCacheKeepalive(getSessionEntries(filePath)), available: null, nextRefreshAt: null } });
     }
     if (existing?.isAlive()) {
@@ -120,18 +113,14 @@ export async function GET(
   const { id } = await params;
 
   try {
-    if (isSubagentQueued(id)) {
-      return NextResponse.json({ running: true, state: { isStreaming: false, isPromptRunning: true } });
-    }
+    if (isSubagentQueued(id)) return NextResponse.json({ running: true, state: { isStreaming: false, isPromptRunning: true } });
     const session = getRpcSession(id);
-    if (!session || !session.isAlive()) {
-      return NextResponse.json({ running: false });
-    }
+    if (!session || !session.isAlive()) return NextResponse.json({ running: false });
 
     const state = await session.send({ type: "get_state" }) as { systemPrompt?: string };
     if (new URL(req.url).searchParams.get("systemPrompt") === "0") delete state.systemPrompt;
     return NextResponse.json({ running: true, state });
   } catch (error) {
-    return NextResponse.json({ error: errorMessage(error) }, { status: httpErrorStatus(error) });
+    return jsonError(errorMessage(error), httpErrorStatus(error));
   }
 }

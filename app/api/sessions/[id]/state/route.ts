@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { resolveSessionPath } from "@/lib/session-reader";
@@ -15,11 +16,9 @@ export async function GET(
       return NextResponse.json({ running: true, state });
     }
 
-    if (!await resolveSessionPath(id)) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
-    }
+    if (!await resolveSessionPath(id)) return jsonError("Session not found", 404);
     return NextResponse.json({ running: false });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }

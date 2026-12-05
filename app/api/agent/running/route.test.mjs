@@ -1,43 +1,48 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile, rename } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeJiti, makeTempDir, jsonReq } from "../../../../lib/__fixtures__/test-helpers.mjs";
+import { mkdir, readFile, rm, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { createJiti } from "jiti";
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const jiti = makeJiti(import.meta.url);
 const { GET, POST } = await jiti.import("./route.ts");
 const { RoutineStore } = await jiti.import("@/lib/routines.ts");
 const { projectIdentityKey } = await jiti.import("@/lib/project-identity.ts");
 
-test("running poll shares server-clock reads for both panes, never reads active runs and validates input", async (t) => {
-  const agentDir = await mkdtemp(join(tmpdir(), "running-reads-"));
+function fixture(t, sessions = new Map()) {
+  const dir = makeTempDir(t);
   const previous = process.env.PI_CODING_AGENT_DIR;
   const registry = globalThis.__piSessions;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  globalThis.__piSessions = sessions;
   delete globalThis[Symbol.for("pi-web:completion-snapshot")];
-  let running = true;
-  globalThis.__piSessions = new Map([["root", { sessionId: "root", isRunning: () => running, hasSuppressedCompletionNotifications: () => false }]]);
-  t.after(async () => {
-    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
     globalThis.__piSessions = registry;
     delete globalThis[Symbol.for("pi-web:completion-snapshot")];
-    await rm(agentDir, { recursive: true, force: true });
   });
+  return dir;
+}
+const poll = async (query = "") => (await GET(jsonReq(`/api/agent/running${query}`, "GET"))).json();
+const post = (body) => POST(jsonReq("/api/agent/running", "POST", body));
+
+test("running poll shares server-clock reads for both panes, never reads active runs and validates input", async (t) => {
+  let running = true;
+  const agentDir = fixture(t, new Map([["root", { sessionId: "root", isRunning: () => running, hasSuppressedCompletionNotifications: () => false }]]));
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
-  const post = (body) => POST(new Request("http://localhost/api/agent/running", { method: "POST", body: JSON.stringify(body) }));
-  const first = await (await GET(new Request("http://localhost/api/agent/running"))).json();
+  const first = await poll();
   assert.equal(first.serverNow, now);
   assert.deepEqual(first.runningSessionIds, ["root"]);
   assert.deepEqual(first.readAt, {});
   await post({ readSessionIds: ["root", "other-pane"], observedAt: first.serverNow });
-  let snapshot = await (await GET(new Request("http://localhost/api/agent/running"))).json();
+  let snapshot = await poll();
   assert.deepEqual(snapshot.readAt, { "other-pane": now });
   now += 100; running = false;
-  const done = await (await GET(new Request("http://localhost/api/agent/running"))).json();
+  const done = await poll();
   assert.equal(done.completedAt.root, now);
   assert.ok(done.completedAtVersion > first.completedAtVersion);
-  const getKnown = async () => (await GET(new Request(`http://localhost/api/agent/running?completedAtVersion=${done.completedAtVersion}`))).json();
+  const getKnown = () => poll(`?completedAtVersion=${done.completedAtVersion}`);
   const same = await getKnown();
   assert.equal(same.completedAtVersion, done.completedAtVersion);
   assert.ok(!Object.hasOwn(same, "completedAt"));
@@ -46,10 +51,10 @@ test("running poll shares server-clock reads for both panes, never reads active 
   const samePost = await (await post({ readSessionIds: ["root"], observedAt: first.serverNow, completedAtVersion: done.completedAtVersion })).json();
   assert.equal(samePost.completedAtVersion, done.completedAtVersion);
   assert.ok(!Object.hasOwn(samePost, "completedAt"));
-  snapshot = await (await GET(new Request("http://localhost/api/agent/running"))).json();
+  snapshot = await poll();
   assert.ok(snapshot.readAt.root < snapshot.completedAt.root);
   await post({ readSessionIds: ["root", "other-pane"], observedAt: snapshot.serverNow });
-  snapshot = await (await GET(new Request("http://localhost/api/agent/running"))).json();
+  snapshot = await poll();
   assert.ok(snapshot.readAt.root >= snapshot.completedAt.root);
   assert.equal(snapshot.sessionListVersion, first.sessionListVersion, "read writes do not trigger full catalog fetches");
   const path = join(agentDir, "pi-web", "sidebar-state.json");
@@ -66,25 +71,13 @@ test("running poll shares server-clock reads for both panes, never reads active 
 });
 
 test("read versions suppress unchanged payloads independently for each browser and detect external writes", async (t) => {
-  const agentDir = await mkdtemp(join(tmpdir(), "running-read-versions-"));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  const registry = globalThis.__piSessions;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  globalThis.__piSessions = new Map();
-  delete globalThis[Symbol.for("pi-web:completion-snapshot")];
-  t.after(async () => {
-    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;
-    globalThis.__piSessions = registry;
-    delete globalThis[Symbol.for("pi-web:completion-snapshot")];
-    await rm(agentDir, { recursive: true, force: true });
-  });
+  const agentDir = fixture(t);
   const now = Date.now();
   const reads = Object.fromEntries(Array.from({ length: 2300 }, (_, i) => [`session-${String(i).padStart(24, "0")}`, now]));
   const path = join(agentDir, "pi-web", "sidebar-state.json");
   await mkdir(join(agentDir, "pi-web"));
   await writeFile(path, JSON.stringify({ version: 1, pinned: [], archived: {}, readAt: reads }));
-  const get = async (version) => (await GET(new Request(`http://localhost/api/agent/running${version ? `?readAtVersion=${version}` : ""}`))).json();
-  const post = async (body) => POST(new Request("http://localhost/api/agent/running", { method: "POST", body: JSON.stringify(body) }));
+  const get = (version) => poll(version ? `?readAtVersion=${version}` : "");
   const first = await get();
   assert.deepEqual(first.readAt, reads);
   assert.ok(JSON.stringify(first).length > 100_000);
@@ -110,27 +103,14 @@ test("read versions suppress unchanged payloads independently for each browser a
 });
 
 test("scheduled routine cache expires on once fire time, invalidates on file edits, and caps unmatched enabled cron", async (t) => {
-  const agentDir = await mkdtemp(join(tmpdir(), "running-routines-"));
-  const projectDir = await mkdtemp(join(tmpdir(), "running-routine-proj-"));
-  const previous = process.env.PI_CODING_AGENT_DIR;
-  const registry = globalThis.__piSessions;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  globalThis.__piSessions = new Map();
-  delete globalThis[Symbol.for("pi-web:completion-snapshot")];
-  t.after(async () => {
-    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;
-    globalThis.__piSessions = registry;
-    delete globalThis[Symbol.for("pi-web:completion-snapshot")];
-    await rm(agentDir, { recursive: true, force: true });
-    await rm(projectDir, { recursive: true, force: true });
-  });
+  const agentDir = fixture(t);
+  const projectDir = makeTempDir(t);
 
   // 2026-06-01 09:00:00 local wall time; once fires at 09:01:00 local wall time.
   const baseDate = new Date(2026, 5, 1, 9, 0, 0, 0);
   let now = baseDate.getTime();
   t.mock.method(Date, "now", () => now);
   const key = projectIdentityKey(projectDir);
-  const poll = async () => (await GET(new Request("http://localhost/api/agent/running"))).json();
 
   // Missing routines file returns empty and caches cleanly.
   assert.deepEqual(new RoutineStore().listScheduledInputs(), { fingerprint: "missing", routines: [] });

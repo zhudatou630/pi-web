@@ -1,8 +1,10 @@
 import { existsSync } from "fs";
+import { stat } from "fs/promises";
 import path from "path";
+import { jsonError } from "./api-route";
 import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
 import { isExistingPathWithinRoots, isPathWithinRoots } from "./path-security";
-import { samePath } from "./paths";
+import { isWindowsAbsolutePath, samePath } from "./paths";
 import { listAllSessions } from "./session-reader";
 export { allowFileRoot, normalizeSlashes } from "./allowed-roots";
 export { isWindowsAbsolutePath } from "./paths";
@@ -75,4 +77,27 @@ export function isMissingFilePathAllowed(target: string, allowedRoots: Set<strin
     ancestor = parent;
   }
   return Boolean(ancestor) && isExistingPathWithinRoots(ancestor, allowedRoots);
+}
+
+/** Require an existing allowed path; some callers also require lexical containment. */
+export async function requireAllowedCwd(cwd: string, lexical = false) {
+  const roots = await getAllowedFileRoots();
+  return (!lexical || isFilePathAllowed(cwd, roots)) && isExistingFilePathAllowed(cwd, roots)
+    ? null : jsonError("Access denied", 403);
+}
+
+export async function requireAllowedDirectory(cwd: string, opts?: {
+  lexical?: boolean;
+  missing?: [message: string, status: number];
+  notDirectory?: string;
+}) {
+  if (!cwd.startsWith("/") && !isWindowsAbsolutePath(cwd)) return jsonError("cwd must be an absolute path", 400);
+  const roots = opts?.lexical === false ? undefined : await getAllowedFileRoots();
+  if (roots && !isFilePathAllowed(cwd, roots)) return jsonError("Access denied", 403);
+  const info = await stat(cwd).catch(() => null);
+  if (!info) return jsonError(...(opts?.missing ?? ["Directory not found", 404] as const));
+  if (!info.isDirectory()) return jsonError(opts?.notDirectory ?? "Not a directory", 400);
+  const allowedRoots = roots ?? await getAllowedFileRoots();
+  if (!isExistingFilePathAllowed(cwd, allowedRoots)) return jsonError("Access denied", 403);
+  return { stat: info, allowedRoots };
 }

@@ -2,12 +2,11 @@
 
 // Published previewModeId values let x-prerender-revalidate skip Next's proxy.
 // Rotate on every production launch, including restarts after an in-app update.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+/* eslint-disable @typescript-eslint/no-require-imports -- Packaged launcher runs as CommonJS. */
 const crypto = require("crypto");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const fs = require("fs");
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const path = require("path");
+/* eslint-enable @typescript-eslint/no-require-imports */
 
 const PRERENDER_MANIFEST = "prerender-manifest.json";
 
@@ -39,11 +38,7 @@ function rotatePreviewSecrets(nextDir) {
     fs.writeFileSync(tempPath, JSON.stringify(manifest), { flag: "wx" });
     fs.renameSync(tempPath, manifestPath);
   } catch (error) {
-    try {
-      fs.rmSync(tempPath, { force: true });
-    } catch {
-      // Best effort cleanup; startup still fails closed.
-    }
+    try { fs.rmSync(tempPath, { force: true }); } catch { /* Startup still fails closed. */ }
     return { ok: false, reason: "unwritable", error };
   }
   return { ok: true };

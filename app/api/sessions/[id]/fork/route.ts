@@ -1,3 +1,4 @@
+import { errorMessage } from "@/lib/errors";
 import { NextResponse } from "next/server";
 import { getRpcSession, isRpcSessionFileMutationReserved } from "@/lib/rpc-manager";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
@@ -26,14 +27,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   try {
     const body: unknown = await req.json().catch(() => null);
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return refusal(400, "invalid_request", "Expected a JSON object");
-    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) return refusal(400, "invalid_request", "Expected a JSON object");
     const targetCwd = "cwd" in body ? body.cwd : undefined;
     const prefix = (body as { prefix?: unknown }).prefix ?? "Fork: ";
-    if (prefix !== "Fork: " && prefix !== "分叉：") {
-      return refusal(400, "invalid_request", "Invalid fork name prefix");
-    }
+    if (prefix !== "Fork: " && prefix !== "分叉：") return refusal(400, "invalid_request", "Invalid fork name prefix");
     if (isRpcSessionFileMutationReserved(id)) return refusal(409, "busy", "Session file is reserved for deletion");
     const opened = getRpcSession(id);
     const sourcePath = (opened?.isAlive() ? opened.sessionFile : "") || await resolveSessionPath(id);
@@ -73,6 +70,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       }
       return refusal(error.code === "not_found" ? 404 : error.code === "cwd-invalid" ? 400 : 409, error.code, error.message);
     }
-    return refusal(500, "failed", error instanceof Error ? error.message : String(error));
+    return refusal(500, "failed", errorMessage(error));
   }
 }

@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { getSubagentUsage } from "@/lib/subagent-usage";
 
@@ -9,6 +10,6 @@ export async function GET(
   try {
     return NextResponse.json(await getSubagentUsage(id));
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }

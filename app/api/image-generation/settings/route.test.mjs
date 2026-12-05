@@ -1,30 +1,25 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir } from "../../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-const testAgentDir = await mkdtemp(join(tmpdir(), "pi-web-image-settings-route-"));
+const testAgentDir = makeTempDir(after, "pi-web-image-settings-route-");
 process.env.PI_CODING_AGENT_DIR = testAgentDir;
 
-const jiti = createJiti(import.meta.url, {
-  alias: { "@": process.cwd() },
-  interopDefault: true,
-  moduleCache: false,
-});
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { GET, PUT } = await jiti.import("./route.ts");
 const { POST } = await jiti.import("./connections/route.ts");
 const { GET: popupGET } = await jiti.import("../route.ts");
 const { allowFileRoot } = await jiti.import("../../../../lib/file-access.ts");
 const { executeImageGeneration } = await jiti.import("../../../../lib/image-generation-runtime.ts");
 
-after(async () => {
+after(() => {
   if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-  await rm(testAgentDir, { recursive: true, force: true });
 });
 
 function request(url, body, method = "PUT") {
@@ -90,9 +85,8 @@ test("settings route still reports disabled when settings are off", async () => 
 });
 
 test("a project setting wins over the image default both ways, and a missing file keeps the global state", async (t) => {
-  const cwd = realpathSync(await mkdtemp(join(tmpdir(), "pi-web-image-project-")));
+  const cwd = realpathSync(makeTempDir(t, "pi-web-image-project-"));
   const other = realpathSync(await mkdtemp(join(tmpdir(), "pi-web-image-other-")));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
   t.after(() => rm(other, { recursive: true, force: true }));
   allowFileRoot(cwd);
   allowFileRoot(other);

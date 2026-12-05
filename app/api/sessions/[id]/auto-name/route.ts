@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { errorMessage, httpErrorStatus } from "@/lib/errors";
 import { NextResponse } from "next/server";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
@@ -14,9 +15,7 @@ export async function POST(
   try {
     const existing = getRpcSession(id);
     const filePath = existing?.sessionFile || (await resolveSessionPath(id));
-    if (!existing?.isAlive() && !filePath) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
-    }
+    if (!existing?.isAlive() && !filePath) return jsonError("Session not found", 404);
 
     const { session } = existing?.isAlive()
       ? { session: existing }
@@ -26,25 +25,15 @@ export async function POST(
     // may predate waitUntilReady(), but those have already completed startup.
     await session.waitUntilReady?.();
     const existingName = session.inner.sessionManager.getSessionName()?.trim();
-    if (existingName) {
-      return NextResponse.json({ title: existingName, usage: null });
-    }
+    if (existingName) return NextResponse.json({ title: existingName, usage: null });
     const result = await generateSessionTitle(session.inner as unknown as AgentSession);
 
-    if (!session.isAlive()) {
-      return NextResponse.json(
-        { error: "The session was closed while its title was being generated. Please try again." },
-        { status: 409 },
-      );
-    }
+    if (!session.isAlive()) return jsonError("The session was closed while its title was being generated. Please try again.", 409);
 
     session.inner.setSessionName(result.title);
     invalidateSessionListCache();
     return NextResponse.json({ title: result.title, usage: result.usage ?? null });
   } catch (error) {
-    return NextResponse.json(
-      { error: errorMessage(error) },
-      { status: httpErrorStatus(error) },
-    );
+    return jsonError(errorMessage(error), httpErrorStatus(error));
   }
 }

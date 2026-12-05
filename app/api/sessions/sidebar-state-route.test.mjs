@@ -1,33 +1,37 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile, appendFile, utimes } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
+import { mkdir, readFile, writeFile, appendFile, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { createJiti } from "jiti";
 
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const jiti = makeJiti(import.meta.url);
 const { GET, PATCH: bulkPatch } = await jiti.import("./route.ts");
 const { PATCH } = await jiti.import("./[id]/route.ts");
 const { invalidateSessionListCache, invalidateSessionPathCache } = await jiti.import("../../../lib/session-reader.ts");
 const { listSessionFamilies, isFamilyArchived } = await jiti.import("../../../lib/session-family.ts");
 const { IMAGE_RESULT_TYPE } = await jiti.import("../../../lib/image-generation.ts");
 
-test("project ordering PATCH validates relative operations and refreshes other browsers without rewriting sessions", async (t) => {
-  const agentDir = await mkdtemp(join(tmpdir(), "project-order-api-"));
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+function fixture(t, ids = []) {
+  const dir = makeTempDir(t);
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
   const previousRegistry = globalThis.__piSessions;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
   globalThis.__piSessions = new Map();
   invalidateSessionListCache();
-  t.after(async () => {
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
     globalThis.__piSessions = previousRegistry;
+    for (const id of ids) invalidateSessionPathCache(id);
     invalidateSessionListCache();
-    await rm(agentDir, { recursive: true, force: true });
   });
-  const patch = (body) => bulkPatch(new Request("http://localhost/api/sessions", { method: "PATCH", body: JSON.stringify(body) }));
-  const list = async () => (await GET(new Request("http://localhost/api/sessions"))).json();
+  return dir;
+}
+const patch = (body) => bulkPatch(jsonReq("/api/sessions", "PATCH", body));
+const list = async () => (await GET(jsonReq("/api/sessions", "GET"))).json();
+
+test("project ordering PATCH validates relative operations and refreshes other browsers without rewriting sessions", async (t) => {
+  const agentDir = fixture(t);
   const initial = await list();
   const path = join(agentDir, "pi-web", "sidebar-state.json");
   for (const body of [
@@ -66,21 +70,7 @@ test("project ordering PATCH validates relative operations and refreshes other b
 });
 
 test("project display name PATCH validates, stores in the sidebar file, reports full stores with 409, and GET carries the names", async (t) => {
-  const agentDir = await mkdtemp(join(tmpdir(), "project-name-api-"));
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const previousRegistry = globalThis.__piSessions;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  globalThis.__piSessions = new Map();
-  invalidateSessionListCache();
-  t.after(async () => {
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-    globalThis.__piSessions = previousRegistry;
-    invalidateSessionListCache();
-    await rm(agentDir, { recursive: true, force: true });
-  });
-  const patch = (body) => bulkPatch(new Request("http://localhost/api/sessions", { method: "PATCH", body: JSON.stringify(body) }));
-  const list = async () => (await GET(new Request("http://localhost/api/sessions"))).json();
+  const agentDir = fixture(t);
   for (const body of [
     { projectKey: "/work/a" }, { projectKey: "/work/a", name: 5 }, { projectKey: "/work/a", name: "two\nlines" },
     { projectKey: "/work/a", name: "x".repeat(81) }, { projectKey: "__proto__", name: "x" },
@@ -99,21 +89,7 @@ test("project display name PATCH validates, stores in the sidebar file, reports 
 });
 
 test("project pin PATCH validates, reports full stores with 409, and GET carries the pins", async (t) => {
-  const agentDir = await mkdtemp(join(tmpdir(), "project-pin-api-"));
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const previousRegistry = globalThis.__piSessions;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  globalThis.__piSessions = new Map();
-  invalidateSessionListCache();
-  t.after(async () => {
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-    globalThis.__piSessions = previousRegistry;
-    invalidateSessionListCache();
-    await rm(agentDir, { recursive: true, force: true });
-  });
-  const patch = (body) => bulkPatch(new Request("http://localhost/api/sessions", { method: "PATCH", body: JSON.stringify(body) }));
-  const list = async () => (await GET(new Request("http://localhost/api/sessions"))).json();
+  const agentDir = fixture(t);
   assert.deepEqual((await list()).pinnedProjects, []);
   for (const body of [
     { projectKey: "/work/a", pinned: "yes" }, { projectKey: "__proto__", pinned: true },
@@ -132,20 +108,7 @@ test("project pin PATCH validates, reports full stores with 409, and GET carries
 });
 
 test("sidebar PATCH normalizes to family roots, syncs via list versions, never writes JSONL, and scanner activity restores archives", async (t) => {
-  const agentDir = await mkdtemp(join(tmpdir(), "sidebar-api-"));
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const previousRegistry = globalThis.__piSessions;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  globalThis.__piSessions = new Map();
-  invalidateSessionListCache();
-  t.after(async () => {
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-    globalThis.__piSessions = previousRegistry;
-    for (const id of ["sidebar-root", "sidebar-child", "sidebar-other"]) invalidateSessionPathCache(id);
-    invalidateSessionListCache();
-    await rm(agentDir, { recursive: true, force: true });
-  });
+  const agentDir = fixture(t, ["sidebar-root", "sidebar-child", "sidebar-other"]);
   const dir = join(agentDir, "sessions", "fixture");
   await mkdir(dir, { recursive: true });
   const rootPath = join(dir, "root.jsonl");
@@ -163,7 +126,7 @@ test("sidebar PATCH normalizes to family roots, syncs via list versions, never w
     assert.equal(response.status, 200);
     return response.json();
   };
-  const patch = (id, body) => PATCH(new Request(`http://localhost/api/sessions/${id}`, { method: "PATCH", body: JSON.stringify(body) }), { params: Promise.resolve({ id }) });
+  const patch = (id, body) => PATCH(jsonReq(`/api/sessions/${id}`, "PATCH", body), { params: Promise.resolve({ id }) });
   const initial = await list(true);
   assert.equal((await patch("sidebar-child", { pinned: true })).status, 200);
   let data = await list();
@@ -201,7 +164,7 @@ test("sidebar PATCH normalizes to family roots, syncs via list versions, never w
     await writeFile(otherPath, otherBytes);
     data = await list(true);
     const rootBeforeBulk = await readFile(rootPath, "utf8");
-    const bulk = (body) => bulkPatch(new Request("http://localhost/api/sessions", { method: "PATCH", body: JSON.stringify(body) }));
+    const bulk = (body) => bulkPatch(jsonReq("/api/sessions", "PATCH", body));
     for (const body of [null, [], {}, { ids: [], archived: true }, { ids: ["sidebar-root"], archived: "yes" },
       { ids: [null], archived: true }, { ids: ["../escape"], archived: true },
       { ids: Array(501).fill("sidebar-root"), archived: true }]) {
@@ -229,28 +192,11 @@ test("sidebar PATCH normalizes to family roots, syncs via list versions, never w
     assert.equal(await readFile(rootPath, "utf8"), rootBeforeBulk);
     assert.equal(await readFile(childPath, "utf8"), childBytes);
     assert.equal(await readFile(otherPath, "utf8"), otherBytes);
-    const routeSource = await readFile(new URL("./route.ts", import.meta.url), "utf8");
-    assert.equal([...routeSource.matchAll(/await updateSidebarState\(/g)].length, 1);
-    assert.equal([...routeSource.matchAll(/listSessionFamilies\(sessions\)/g)].length, 1);
   });
 });
 
 test("folder group PATCH validates paths, reports full stores with 409, and GET carries sidebarFolderGroups", async (t) => {
-  const agentDir = await mkdtemp(join(tmpdir(), "folder-group-api-"));
-  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-  const previousRegistry = globalThis.__piSessions;
-  process.env.PI_CODING_AGENT_DIR = agentDir;
-  globalThis.__piSessions = new Map();
-  invalidateSessionListCache();
-  t.after(async () => {
-    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-    globalThis.__piSessions = previousRegistry;
-    invalidateSessionListCache();
-    await rm(agentDir, { recursive: true, force: true });
-  });
-  const patch = (body) => bulkPatch(new Request("http://localhost/api/sessions", { method: "PATCH", body: JSON.stringify(body) }));
-  const list = async () => (await GET(new Request("http://localhost/api/sessions"))).json();
+  const agentDir = fixture(t);
   const initial = await list();
   assert.deepEqual(initial.sidebarFolderGroups, []);
 

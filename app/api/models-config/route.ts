@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { InvalidProviderEntryError } from "@/lib/model-config-validation";
 import { ModelsConfigReadError, readModelsConfigResult, writeModelsConfig } from "@/lib/models-config-store";
@@ -15,12 +16,8 @@ export async function PUT(req: Request) {
     writeModelsConfig(body);
     return NextResponse.json({ success: true });
   } catch (error) {
-    if (error instanceof InvalidProviderEntryError) {
-      return NextResponse.json({ error: error.message }, { status: 400 });
-    }
-    if (error instanceof ModelsConfigReadError) {
-      return NextResponse.json({ error: "Failed to read ~/.pi/agent/models.json" }, { status: 409 });
-    }
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    if (error instanceof InvalidProviderEntryError) return jsonError(error.message, 400);
+    if (error instanceof ModelsConfigReadError) return jsonError("Failed to read ~/.pi/agent/models.json", 409);
+    return jsonError(String(error), 500);
   }
 }

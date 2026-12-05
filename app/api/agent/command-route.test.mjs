@@ -1,12 +1,8 @@
 import assert from "node:assert/strict";
+import { makeJiti, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
 import test from "node:test";
-import { createJiti } from "jiti";
 
-const jiti = createJiti(import.meta.url, {
-  alias: { "@": process.cwd() },
-  interopDefault: true,
-  moduleCache: false,
-});
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { GET, POST } = await jiti.import("./[id]/route.ts");
 
 test("queued subagent sessions reject direct commands", async (t) => {
@@ -21,11 +17,7 @@ test("queued subagent sessions reject direct commands", async (t) => {
   globalThis.__piSubagentRuns = new Map([[id, stored]]);
   t.after(() => { globalThis.__piSubagentRuns = previousRuns; });
 
-  const response = await POST(new Request(`http://localhost/api/agent/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "prompt", message: "bypass queue" }),
-  }), { params: Promise.resolve({ id }) });
+  const response = await POST(jsonReq(`/api/agent/${id}`, "POST", { type: "prompt", message: "bypass queue" }), { params: Promise.resolve({ id }) });
 
   assert.equal(response.status, 409);
   assert.equal((await response.json()).error, "Subagent is queued");
@@ -36,11 +28,7 @@ test("queued subagent sessions reject direct commands", async (t) => {
     state: { isStreaming: false, isPromptRunning: true },
   });
 
-  const abortResponse = await POST(new Request(`http://localhost/api/agent/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "abort" }),
-  }), { params: Promise.resolve({ id }) });
+  const abortResponse = await POST(jsonReq(`/api/agent/${id}`, "POST", { type: "abort" }), { params: Promise.resolve({ id }) });
   assert.equal(abortResponse.status, 200);
   assert.equal(stored.abortRequested, true);
   assert.equal(cancelled, 1);
@@ -55,11 +43,7 @@ test("aborting an already terminal subagent is idempotent", async (t) => {
   }]]);
   t.after(() => { globalThis.__piSubagentRuns = previousRuns; });
 
-  const response = await POST(new Request(`http://localhost/api/agent/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "abort" }),
-  }), { params: Promise.resolve({ id }) });
+  const response = await POST(jsonReq(`/api/agent/${id}`, "POST", { type: "abort" }), { params: Promise.resolve({ id }) });
 
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { success: true, data: null });
@@ -97,32 +81,20 @@ test("direct prompts to a running subagent are routed as steering", async (t) =>
     globalThis.__piSessions = previousRegistry;
   });
 
-  const response = await POST(new Request(`http://localhost/api/agent/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "prompt", message: "  focus on the error  " }),
-  }), { params: Promise.resolve({ id }) });
+  const response = await POST(jsonReq(`/api/agent/${id}`, "POST", { type: "prompt", message: "  focus on the error  " }), { params: Promise.resolve({ id }) });
   const body = await response.json();
 
   assert.equal(response.status, 200);
   assert.equal(body.data.subagentAction, "steered");
   assert.deepEqual(steered, ["focus on the error"]);
 
-  const imageResponse = await POST(new Request(`http://localhost/api/agent/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "prompt", message: "inspect", images: [{ type: "image", data: "abc", mimeType: "image/png" }] }),
-  }), { params: Promise.resolve({ id }) });
+  const imageResponse = await POST(jsonReq(`/api/agent/${id}`, "POST", { type: "prompt", message: "inspect", images: [{ type: "image", data: "abc", mimeType: "image/png" }] }), { params: Promise.resolve({ id }) });
   const imageBody = await imageResponse.json();
   assert.equal(imageResponse.status, 400);
   assert.equal(imageBody.code, "prompt_rejected");
   assert.equal(imageBody.accepted, false);
 
-  const abortResponse = await POST(new Request(`http://localhost/api/agent/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "abort" }),
-  }), { params: Promise.resolve({ id }) });
+  const abortResponse = await POST(jsonReq(`/api/agent/${id}`, "POST", { type: "abort" }), { params: Promise.resolve({ id }) });
   assert.equal(abortResponse.status, 200);
   assert.equal(stored.abortRequested, true);
   assert.equal(aborted, 1);
@@ -138,11 +110,7 @@ test("POST /api/agent/[id] marks queued subagent prompt refusals as prompt_rejec
     globalThis.__piSubagentRuns = previousRuns;
   });
 
-  const promptResponse = await POST(new Request(`http://localhost/api/agent/${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "prompt", message: "hello" }),
-  }), { params: Promise.resolve({ id }) });
+  const promptResponse = await POST(jsonReq(`/api/agent/${id}`, "POST", { type: "prompt", message: "hello" }), { params: Promise.resolve({ id }) });
   const promptBody = await promptResponse.json();
   assert.equal(promptResponse.status, 409);
   assert.equal(promptBody.error, "Subagent is queued");

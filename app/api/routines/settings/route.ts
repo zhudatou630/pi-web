@@ -1,8 +1,8 @@
+import { guardJsonMutation, jsonError, withApiError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { RoutineStore } from "@/lib/routines";
 import { projectRootForRequest, ProjectRequestError } from "@/lib/project-feature-switch";
-import { routineErrorResponse } from "../errors";
+import { routineErrorStatus } from "../request";
 
 export const dynamic = "force-dynamic";
 
@@ -13,37 +13,24 @@ async function settingsResponse(store: RoutineStore, cwd: unknown) {
   return { enabled, project: store.projectState(await projectRootForRequest(cwd)) };
 }
 
-function errorResponse(error: unknown): NextResponse {
-  if (error instanceof ProjectRequestError) return NextResponse.json({ error: error.message }, { status: error.status });
-  return routineErrorResponse(error);
-}
-
 // GET /api/routines/settings[?cwd=] — the routines tools default (Settings › General), and the project's switch.
-export async function GET(req: Request) {
-  try {
-    return NextResponse.json(await settingsResponse(new RoutineStore(), new URL(req.url).searchParams.get("cwd")));
-  } catch (error) {
-    return errorResponse(error);
-  }
-}
+export const GET = withApiError(async (req: Request) => {
+  return NextResponse.json(await settingsResponse(new RoutineStore(), new URL(req.url).searchParams.get("cwd")));
+}, (error) => error instanceof ProjectRequestError ? error.status : routineErrorStatus(error));
 
 // PUT /api/routines/settings  body: { enabled: boolean } | { cwd, projectEnabled: boolean }
-export async function PUT(req: Request) {
-  if (!isApiRequestAllowed(req)) return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  if (!hasJsonContentType(req)) return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
-  try {
-    const body = await req.json() as { enabled?: unknown; cwd?: unknown; projectEnabled?: unknown } | null;
-    if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "body must be an object" }, { status: 400 });
-    const store = new RoutineStore();
-    if (body.projectEnabled !== undefined) {
-      if (typeof body.projectEnabled !== "boolean") return NextResponse.json({ error: "projectEnabled must be a boolean" }, { status: 400 });
-      await store.setProjectEnabled(await projectRootForRequest(body.cwd), body.projectEnabled);
-      return NextResponse.json(await settingsResponse(store, body.cwd));
-    }
-    if (typeof body.enabled !== "boolean") return NextResponse.json({ error: "enabled must be a boolean" }, { status: 400 });
-    await store.setToolsEnabled(body.enabled);
-    return NextResponse.json({ enabled: store.isToolsEnabled() });
-  } catch (error) {
-    return errorResponse(error);
+export const PUT = withApiError(async (req: Request) => {
+  const denied = guardJsonMutation(req);
+  if (denied) return denied;
+  const body = await req.json() as { enabled?: unknown; cwd?: unknown; projectEnabled?: unknown } | null;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return jsonError("body must be an object", 400);
+  const store = new RoutineStore();
+  if (body.projectEnabled !== undefined) {
+    if (typeof body.projectEnabled !== "boolean") return jsonError("projectEnabled must be a boolean", 400);
+    await store.setProjectEnabled(await projectRootForRequest(body.cwd), body.projectEnabled);
+    return NextResponse.json(await settingsResponse(store, body.cwd));
   }
-}
+  if (typeof body.enabled !== "boolean") return jsonError("enabled must be a boolean", 400);
+  await store.setToolsEnabled(body.enabled);
+  return NextResponse.json({ enabled: store.isToolsEnabled() });
+}, (error) => error instanceof ProjectRequestError ? error.status : routineErrorStatus(error));

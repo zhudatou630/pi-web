@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { existsSync } from "fs";
 import { stat } from "fs/promises";
 import { resolve } from "path";
@@ -117,10 +118,10 @@ export async function GET(req: Request) {
         { status: 400 },
       );
     } else {
-      return Response.json({ error: "Access denied" }, { status: 403 });
+      return jsonError("Access denied", 403);
     }
   } else if (!isExistingFilePathAllowed(resolvedRequestedCwd, allowedRoots)) {
-    return Response.json({ error: "Access denied" }, { status: 403 });
+    return jsonError("Access denied", 403);
   }
 
   let cwdStat;
@@ -129,9 +130,7 @@ export async function GET(req: Request) {
   } catch {
     return Response.json({ error: `Directory does not exist: ${cwd}`, reason: "cwd-missing", cwd }, { status: 400 });
   }
-  if (!cwdStat.isDirectory()) {
-    return Response.json({ error: `Not a directory: ${cwd}` }, { status: 400 });
-  }
+  if (!cwdStat.isDirectory()) return jsonError(`Not a directory: ${cwd}`, 400);
 
   const missing = cwd === resolvedRequestedCwd ? {} : { missingCwd: resolvedRequestedCwd };
   try {

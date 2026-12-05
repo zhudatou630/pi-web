@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 
-const root = mkdtempSync(join(tmpdir(), "pi-web-project-overrides-"));
+const root = makeTempDir(after, "pi-web-project-overrides-");
 const agentDir = join(root, "agent");
 const repo = join(root, "repo");
 const worktree = join(root, "repo-worktrees", "feature");
@@ -32,7 +31,7 @@ git(repo, "add", ".");
 git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
 git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
 
-const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() } });
+const jiti = makeJiti(import.meta.url);
 const { allowFileRoot } = await jiti.import("../../../lib/file-access.ts");
 const { GET, POST } = await jiti.import("./route.ts");
 const { seedWorktreeOverrides } = await jiti.import("../../../lib/project-override-sync.ts");
@@ -41,7 +40,6 @@ allowFileRoot(repo);
 after(() => {
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  rmSync(root, { recursive: true, force: true });
 });
 
 test("skills marked disable-model-invocation are flagged manualOnly", async () => {

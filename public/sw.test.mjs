@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const listeners = new Map();
@@ -224,17 +223,38 @@ test("notification click opens a window and rejects cross-origin targets", async
   assert.deepEqual(opened, ["https://pi.test/"]);
 });
 
-test("a dead upstream cannot hang navigation or a static-asset miss", async () => {
-  const source = await readFile(new URL("./sw.js", import.meta.url), "utf8");
-  // A reachable port whose server never answers accepts the connection and then
-  // never responds, so an unbounded fetch() neither resolves nor rejects: the
-  // navigation never fell back to offline.html and a cache miss waited forever.
-  assert.match(source, /const NETWORK_TIMEOUT_MS = 8000/);
-  assert.match(source, /AbortController/);
-  assert.match(source, /clearTimeout\(timer\)/, "the budget must cover time to first byte only");
-  assert.match(source, /fetchWithTimeout\(request\)\.catch/, "navigation must bound its wait");
-  assert.match(source, /const response = await fetchWithTimeout\(request\)/, "a cache miss must be bounded too");
-  assert.doesNotMatch(source, /await fetch\(request\)/, "no unbounded fetch may remain in the worker");
+test("a dead upstream cannot hang navigation or a static-asset miss", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const previous = globalThis.caches;
+  t.after(() => { globalThis.caches = previous; });
+  const fallback = new Response("offline");
+  globalThis.caches = { match: async (request) => request === "/offline.html" ? fallback : undefined };
+  const signals = [];
+  t.mock.method(globalThis, "fetch", (_request, { signal }) => new Promise((_resolve, reject) => {
+    signals.push(signal);
+    signal.addEventListener("abort", () => reject(signal.reason));
+  }));
+  let navigation;
+  listeners.get("fetch")({
+    request: { url: "https://pi.test/", method: "GET", mode: "navigate" },
+    respondWith: (response) => { navigation = response; },
+  });
+  const asset = assert.rejects(dispatchStaticFetch().response, { name: "AbortError" });
+  await Promise.resolve();
+  assert.equal(signals.length, 2);
+  t.mock.timers.tick(7999);
+  assert.ok(signals.every((signal) => !signal.aborted));
+  t.mock.timers.tick(1);
+  assert.equal(await navigation, fallback);
+  await asset;
+
+  t.mock.method(globalThis, "fetch", async (_request, { signal }) => {
+    signals.push(signal);
+    return new Response("headers arrived");
+  });
+  assert.equal(await (await dispatchStaticFetch().response).text(), "headers arrived");
+  t.mock.timers.tick(8000);
+  assert.equal(signals.at(-1).aborted, false, "the timeout does not abort a body after headers arrive");
 });
 
 function dispatchStaticFetch() {

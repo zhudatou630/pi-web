@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { stripAnsi } from "@/lib/ansi";
 import { runNpx } from "@/lib/npx";
@@ -91,7 +92,7 @@ function parseInstallCount(installs: string): number {
 export async function POST(req: Request) {
   try {
     const { query, limit: rawLimit } = await req.json() as { query?: string; limit?: unknown };
-    if (!query?.trim()) return NextResponse.json({ error: "query required" }, { status: 400 });
+    if (!query?.trim()) return jsonError("query required", 400);
     const limit = parseLimit(rawLimit);
 
     try {
@@ -110,6 +111,6 @@ export async function POST(req: Request) {
     const raw = (err.stdout ?? "") + (err.stderr ?? "");
     const results = raw ? parseSearchOutput(raw) : [];
     if (results.length > 0) return NextResponse.json({ results });
-    return NextResponse.json({ error: stripAnsi(err.message ?? String(e)) }, { status: 500 });
+    return jsonError(stripAnsi(err.message ?? String(e)), 500);
   }
 }

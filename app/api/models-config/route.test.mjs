@@ -1,22 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 
-const dir = await mkdtemp(join(tmpdir(), "pi-web-models-route-"));
+const dir = makeTempDir(after, "pi-web-models-route-");
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = dir;
-after(async () => {
+after(() => {
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  await rm(dir, { recursive: true, force: true });
 });
-const { PUT } = await createJiti(import.meta.url, { tsconfigPaths: true }).import("./route.ts");
-const put = (config) => PUT(new Request("http://localhost/api/models-config", {
-  method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config),
-}));
+const { PUT } = await makeJiti(import.meta.url).import("./route.ts");
+const put = (config) => PUT(jsonReq("/api/models-config", "PUT", config));
 
 test("save names an invalid provider with 400 and keeps the original file until repaired or deleted", async () => {
   const modelsPath = join(dir, "models.json");

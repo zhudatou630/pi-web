@@ -1,5 +1,5 @@
+import { guardJsonMutation, jsonError, withApiError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
   MAX_SUBAGENT_MAX_CONCURRENT,
   readSubagentSettings,
@@ -11,6 +11,8 @@ import {
 import { projectRootForRequest as projectRootFor, ProjectRequestError } from "@/lib/project-feature-switch";
 import type { SubagentSettingsResponse } from "@/lib/api-types";
 
+const statusForError = (error: unknown) => error instanceof ProjectRequestError ? error.status : 500;
+
 export const dynamic = "force-dynamic";
 
 async function respond(cwd: unknown) {
@@ -20,55 +22,30 @@ async function respond(cwd: unknown) {
   return NextResponse.json(body);
 }
 
-function failure(error: unknown) {
-  return NextResponse.json(
-    { error: error instanceof Error ? error.message : String(error) },
-    { status: error instanceof ProjectRequestError ? error.status : 500 },
-  );
-}
+export const GET = withApiError(async (req: Request) => {
+  return respond(new URL(req.url).searchParams.get("cwd"));
+}, statusForError);
 
-export async function GET(req: Request) {
-  try {
-    return await respond(new URL(req.url).searchParams.get("cwd"));
-  } catch (error) {
-    return failure(error);
-  }
-}
+export const PUT = withApiError(async (req: Request) => {
+  const denied = guardJsonMutation(req);
+  if (denied) return denied;
 
-export async function PUT(req: Request) {
-  if (!isApiRequestAllowed(req)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
+  const body = await req.json() as { enabled?: unknown; maxConcurrent?: unknown; cwd?: unknown; projectEnabled?: unknown };
+  if (body.enabled === undefined && body.maxConcurrent === undefined && body.projectEnabled === undefined) return jsonError("enabled, maxConcurrent, or projectEnabled is required", 400);
+  if (body.enabled !== undefined && typeof body.enabled !== "boolean") return jsonError("enabled must be a boolean", 400);
+  if (body.projectEnabled !== undefined && typeof body.projectEnabled !== "boolean") return jsonError("projectEnabled must be a boolean", 400);
+  if (body.maxConcurrent !== undefined && (
+    typeof body.maxConcurrent !== "number"
+    || !Number.isInteger(body.maxConcurrent)
+    || body.maxConcurrent < 1
+    || body.maxConcurrent > MAX_SUBAGENT_MAX_CONCURRENT
+  )) {
+    return jsonError(`maxConcurrent must be an integer between 1 and ${MAX_SUBAGENT_MAX_CONCURRENT}`, 400);
   }
-  if (!hasJsonContentType(req)) {
-    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  if (body.projectEnabled !== undefined) {
+    writeProjectSubagentsEnabled(await projectRootFor(body.cwd), body.projectEnabled);
   }
-
-  try {
-    const body = await req.json() as { enabled?: unknown; maxConcurrent?: unknown; cwd?: unknown; projectEnabled?: unknown };
-    if (body.enabled === undefined && body.maxConcurrent === undefined && body.projectEnabled === undefined) {
-      return NextResponse.json({ error: "enabled, maxConcurrent, or projectEnabled is required" }, { status: 400 });
-    }
-    if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
-      return NextResponse.json({ error: "enabled must be a boolean" }, { status: 400 });
-    }
-    if (body.projectEnabled !== undefined && typeof body.projectEnabled !== "boolean") {
-      return NextResponse.json({ error: "projectEnabled must be a boolean" }, { status: 400 });
-    }
-    if (body.maxConcurrent !== undefined && (
-      typeof body.maxConcurrent !== "number"
-      || !Number.isInteger(body.maxConcurrent)
-      || body.maxConcurrent < 1
-      || body.maxConcurrent > MAX_SUBAGENT_MAX_CONCURRENT
-    )) {
-      return NextResponse.json({ error: `maxConcurrent must be an integer between 1 and ${MAX_SUBAGENT_MAX_CONCURRENT}` }, { status: 400 });
-    }
-    if (body.projectEnabled !== undefined) {
-      writeProjectSubagentsEnabled(await projectRootFor(body.cwd), body.projectEnabled);
-    }
-    if (body.enabled !== undefined) writeBuiltInSubagentsEnabled(body.enabled);
-    if (body.maxConcurrent !== undefined) writeSubagentMaxConcurrent(body.maxConcurrent);
-    return await respond(body.cwd);
-  } catch (error) {
-    return failure(error);
-  }
-}
+  if (body.enabled !== undefined) writeBuiltInSubagentsEnabled(body.enabled);
+  if (body.maxConcurrent !== undefined) writeSubagentMaxConcurrent(body.maxConcurrent);
+  return respond(body.cwd);
+}, statusForError);

@@ -1,6 +1,7 @@
+import { errorMessage } from "@/lib/errors";
+import { readJsonMutation, jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { getAgentDir, type SettingsManager } from "@earendil-works/pi-coding-agent";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { createModelsConfigServices, getModelsConfigReadServices, resolveAllowedCwd } from "@/lib/model-config-services";
 import {
   describeEnabledModels,
@@ -18,10 +19,6 @@ import { resolveVisibleModels } from "@/lib/model-scope";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 export const dynamic = "force-dynamic";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function storedPatterns(settings: { enabledModels?: string[] }): { hasKey: boolean; patterns: string[] | undefined } {
   // setEnabledModels(undefined) leaves the property in memory. Only a real array is a key.
@@ -101,9 +98,9 @@ function writeEnabledModels(
 
 export async function GET(req: Request) {
   const requestedCwd = new URL(req.url).searchParams.get("cwd");
-  if (!requestedCwd) return NextResponse.json({ error: "cwd is required" }, { status: 400 });
+  if (!requestedCwd) return jsonError("cwd is required", 400);
   const resolved = await resolveAllowedCwd(requestedCwd);
-  if ("error" in resolved) return NextResponse.json({ error: resolved.error }, { status: resolved.status });
+  if ("error" in resolved) return jsonError(resolved.error, resolved.status);
 
   try {
     const services = await getModelsConfigReadServices(resolved.cwd);
@@ -114,35 +111,20 @@ export async function GET(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  if (!isApiRequestAllowed(req)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
-  if (!hasJsonContentType(req)) {
-    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
-  }
-
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
-  }
-  if (!isRecord(body) || !Array.isArray(body.patterns) || body.patterns.some((pattern) => typeof pattern !== "string")) {
-    return NextResponse.json({ error: "patterns must be a string array" }, { status: 400 });
-  }
+  const body = await readJsonMutation(req, { notObject: "patterns must be a string array" });
+  if (body instanceof Response) return body;
+  if (!Array.isArray(body.patterns) || body.patterns.some((pattern) => typeof pattern !== "string")) return jsonError("patterns must be a string array", 400);
   const cwdValue = typeof body.cwd === "string" ? body.cwd.trim() : "";
-  if (!cwdValue) return NextResponse.json({ error: "cwd is required" }, { status: 400 });
+  if (!cwdValue) return jsonError("cwd is required", 400);
 
   const resolved = await resolveAllowedCwd(cwdValue);
-  if ("error" in resolved) return NextResponse.json({ error: resolved.error }, { status: resolved.status });
+  if ("error" in resolved) return jsonError(resolved.error, resolved.status);
 
   try {
     const services = await createModelsConfigServices(resolved.cwd);
     const settings = services.settingsManager;
     const current = readEnabledModelsDocument(resolved.cwd, settings);
-    if (current.readOnly) {
-      return NextResponse.json({ error: "Project is not trusted", code: "untrusted" }, { status: 403 });
-    }
+    if (current.readOnly) return NextResponse.json({ error: "Project is not trusted", code: "untrusted" }, { status: 403 });
 
     const next = normalizePatterns(body.patterns);
     const deleting = next.length === 0;
@@ -153,13 +135,11 @@ export async function PUT(req: Request) {
       writeEnabledModels(settings, enabledModelsWriteScope(current.source), patternsToStore(next));
       await settings.flush();
       const writeError = settings.drainErrors()[0];
-      if (writeError) {
-        return NextResponse.json({ error: writeError.error.message }, { status: 500 });
-      }
+      if (writeError) return jsonError(writeError.error.message, 500);
       invalidateModelsCache();
     }
     return NextResponse.json(await readPanelState(resolved.cwd, settings, services.modelRuntime));
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    return jsonError(errorMessage(error), 500);
   }
 }

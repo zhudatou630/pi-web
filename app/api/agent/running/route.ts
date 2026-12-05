@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { parseJsonWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { readSidebarSnapshot, updateSidebarReadAt, SESSION_ID_PATTERN } from "@/lib/sidebar-state";
@@ -119,10 +120,10 @@ export async function POST(request: Request) {
       || (body?.completedAtVersion !== undefined && (typeof body.completedAtVersion !== "number" || !Number.isSafeInteger(body.completedAtVersion) || body.completedAtVersion < 0))
       || typeof observedAt !== "number" || !Number.isFinite(observedAt) || observedAt < 0 || observedAt > Date.now()
       || !Array.isArray(ids) || !ids.length || ids.length > 10 || ids.some((id) => typeof id !== "string" || id.length > 256 || !SESSION_ID_PATTERN.test(id))) {
-      return NextResponse.json({ error: "Send 1–10 valid read session ids" }, { status: 400 });
+      return jsonError("Send 1–10 valid read session ids", 400);
     }
     return await snapshot([...new Set<string>(ids)], observedAt, knownReadAtVersion, body?.completedAtVersion?.toString());
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: error instanceof RequestBodyTooLargeError ? 413 : error instanceof SyntaxError ? 400 : 500 });
+    return jsonError(String(error), error instanceof RequestBodyTooLargeError ? 413 : error instanceof SyntaxError ? 400 : 500);
   }
 }

@@ -1,27 +1,22 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir } from "../../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-const testAgentDir = await mkdtemp(join(tmpdir(), "pi-web-subagent-settings-route-"));
+const testAgentDir = makeTempDir(after, "pi-web-subagent-settings-route-");
 process.env.PI_CODING_AGENT_DIR = testAgentDir;
 
-const jiti = createJiti(import.meta.url, {
-  alias: { "@": process.cwd() },
-  interopDefault: true,
-  moduleCache: false,
-});
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { GET, PUT } = await jiti.import("./route.ts");
 const { allowFileRoot } = await jiti.import("../../../../lib/file-access.ts");
 
-after(async () => {
+after(() => {
   if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-  await rm(testAgentDir, { recursive: true, force: true });
 });
 
 function request(body, contentType = "application/json") {

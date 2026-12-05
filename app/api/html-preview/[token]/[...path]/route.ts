@@ -36,9 +36,7 @@ export async function GET(
   if (!stat.isFile()) return notFound();
 
   const mime = getHtmlPreviewMime(filePath);
-  if (!mime.startsWith("text/html")) {
-    return streamFile(filePath, stat, mime, request, { extraHeaders: htmlPreviewResponseHeaders(filePath) });
-  }
+  if (!mime.startsWith("text/html")) return streamFile(filePath, stat, mime, request, { extraHeaders: htmlPreviewResponseHeaders(filePath) });
   if (stat.size > HTML_PREVIEW_MAX_BYTES) {
     return NextResponse.json(
       { error: "HTML too large for preview (>10MB)" },

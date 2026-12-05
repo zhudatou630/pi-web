@@ -1,3 +1,5 @@
+import { guardApiRequest, jsonError } from "@/lib/api-route";
+import { createSseStream, UNBUFFERED_SSE_HEADERS } from "@/lib/sse";
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
@@ -21,7 +23,7 @@ import {
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isIgnoredEntryName } from "@/lib/file-ignore";
 import { isFilePathReferencedBySession } from "@/lib/session-file-references";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { hasJsonContentType } from "@/lib/request-security";
 import {
   inspectUploadTargets,
   parseUploadConflictStrategy,
@@ -55,24 +57,20 @@ function parseFileRequestType(value: string): FileRequestType | null {
 
 function mutationResponse(error: unknown, fallback: string) {
   const failure = fileMutationError(error, fallback);
-  return NextResponse.json({ error: failure.message }, { status: failure.status });
+  return jsonError(failure.message, failure.status);
 }
 
 async function writeText(request: NextRequest, target: string, roots: Set<string>) {
-  if (!hasJsonContentType(request)) {
-    return NextResponse.json({ error: "Expected application/json" }, { status: 415 });
-  }
+  if (!hasJsonContentType(request)) return jsonError("Expected application/json", 415);
   try {
     const body = await parseJsonWithinLimit(request, MAX_TEXT_EDIT_REQUEST_BYTES);
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
-    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) return jsonError("Expected a JSON object", 400);
     const { text, base } = body as { text?: unknown; base?: unknown };
     return NextResponse.json(await writeEditedTextFile(target, text, base, roots));
   } catch (error) {
-    if (error instanceof RequestBodyTooLargeError) return NextResponse.json({ error: error.message }, { status: 413 });
-    if (error instanceof SyntaxError) return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
-    if (error instanceof TextEditError) return NextResponse.json({ error: error.message }, { status: error.status });
+    if (error instanceof RequestBodyTooLargeError) return jsonError(error.message, 413);
+    if (error instanceof SyntaxError) return jsonError("Invalid JSON", 400);
+    if (error instanceof TextEditError) return jsonError(error.message, error.status);
     return mutationResponse(error, "Could not save file");
   }
 }
@@ -81,9 +79,8 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
 ) {
-  if (!isApiRequestAllowed(request)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
+  const denied = guardApiRequest(request);
+  if (denied) return denied;
 
   try {
     const target = filePathFromApiSegments((await params).path);
@@ -93,56 +90,40 @@ export async function POST(
     if (type === "mkdir" || type === "rename" || type === "move") {
       const body = await request.json().catch(() => null) as { name?: unknown; directory?: unknown } | null;
       if (type === "move") {
-        if (typeof body?.directory !== "string") {
-          return NextResponse.json({ error: "Missing destination directory" }, { status: 400 });
-        }
+        if (typeof body?.directory !== "string") return jsonError("Missing destination directory", 400);
         return NextResponse.json({ path: await manageFile(target, { type, directory: body.directory }, roots) });
       }
       return NextResponse.json({ path: await manageFile(target, { type, name: body?.name }, roots) });
     }
-    if (type !== "upload" && type !== "upload-check") {
-      return NextResponse.json({ error: "Invalid upload request type" }, { status: 400 });
-    }
+    if (type !== "upload" && type !== "upload-check") return jsonError("Invalid upload request type", 400);
     const directory = resolveMutationDirectory(target, roots);
 
     if (type === "upload-check") {
       const body = await request.json().catch(() => null) as { paths?: unknown } | null;
       const paths = body?.paths;
-      if (!Array.isArray(paths) || !paths.every((value) => typeof value === "string")) {
-        return NextResponse.json({ error: "paths must be an array of strings" }, { status: 400 });
-      }
+      if (!Array.isArray(paths) || !paths.every((value) => typeof value === "string")) return jsonError("paths must be an array of strings", 400);
       const validationError = validateUploadPaths(paths);
-      if (validationError) return NextResponse.json({ error: validationError }, { status: 400 });
+      if (validationError) return jsonError(validationError, 400);
       return NextResponse.json(inspectUploadTargets(directory, paths));
     }
 
     const strategy = parseUploadConflictStrategy(request.nextUrl.searchParams.get("conflict"));
-    if (!strategy) {
-      return NextResponse.json({ error: "Invalid conflict strategy" }, { status: 400 });
-    }
+    if (!strategy) return jsonError("Invalid conflict strategy", 400);
 
     const initialDirectory = fs.statSync(directory);
     let formData: FormData;
     try {
       formData = await parseFormDataWithinLimit(request, MAX_UPLOAD_REQUEST_BYTES);
     } catch (error) {
-      if (error instanceof RequestBodyTooLargeError) {
-        return NextResponse.json({ error: "Uploads must total 100MB or less" }, { status: 413 });
-      }
+      if (error instanceof RequestBodyTooLargeError) return jsonError("Uploads must total 100MB or less", 413);
       throw error;
     }
     const files = formData.getAll("files").filter((entry): entry is File => typeof entry !== "string");
-    if (files.reduce((total, file) => total + file.size, 0) > MAX_UPLOAD_TOTAL_BYTES) {
-      return NextResponse.json({ error: "Uploads must total 100MB or less" }, { status: 413 });
-    }
+    if (files.reduce((total, file) => total + file.size, 0) > MAX_UPLOAD_TOTAL_BYTES) return jsonError("Uploads must total 100MB or less", 413);
     const paths = formData.getAll("paths");
-    if (paths.length !== files.length || !paths.every((value) => typeof value === "string")) {
-      return NextResponse.json({ error: "Each file must have a relative path" }, { status: 400 });
-    }
+    if (paths.length !== files.length || !paths.every((value) => typeof value === "string")) return jsonError("Each file must have a relative path", 400);
     const validationError = validateUploadPaths(paths);
-    if (validationError) {
-      return NextResponse.json({ error: validationError }, { status: 400 });
-    }
+    if (validationError) return jsonError(validationError, 400);
 
     const verifyDirectory = () => {
       const current = fs.lstatSync(directory);
@@ -212,9 +193,8 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> },
 ) {
-  if (!isApiRequestAllowed(request)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
+  const denied = guardApiRequest(request);
+  if (denied) return denied;
   try {
     const filePath = filePathFromApiSegments((await params).path);
     const recursive = request.nextUrl.searchParams.get("recursive") === "1";
@@ -291,14 +271,10 @@ export async function GET(
     const { path: segments } = await params;
     const filePath = filePathFromApiSegments(segments);
     // Session references bypass realpath authorization, but must never bypass traversal refusal.
-    if (hasParentDirectorySegment(filePath)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    if (hasParentDirectorySegment(filePath)) return jsonError("Access denied", 403);
     const rawType = request.nextUrl.searchParams.get("type") ?? "list";
     const type = parseFileRequestType(rawType);
-    if (!type) {
-      return NextResponse.json({ error: "Invalid file request type" }, { status: 400 });
-    }
+    if (!type) return jsonError("Invalid file request type", 400);
     const sessionId = request.nextUrl.searchParams.get("sessionId");
 
     const allowedRoots = await getAllowedFileRoots();
@@ -308,17 +284,13 @@ export async function GET(
       !allowedByRoot &&
       type !== "list" && type !== "kind" &&
       await isFilePathReferencedBySession(filePath, sessionId);
-    if (!allowedByRoot && !allowedBySessionReference) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    if (!allowedByRoot && !allowedBySessionReference) return jsonError("Access denied", 403);
 
     let stat: fs.Stats | undefined;
     try {
       stat = fs.statSync(filePath);
     } catch {
-      if (type !== "watch") {
-        return NextResponse.json({ error: "Not found" }, { status: 404 });
-      }
+      if (type !== "watch") return jsonError("Not found", 404);
     }
 
     const existingAuthorizationPath = stat ? filePath : path.dirname(filePath);
@@ -326,48 +298,30 @@ export async function GET(
       !allowedBySessionReference
       && !isExistingFilePathAllowed(existingAuthorizationPath, allowedRoots)
     ) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+      return jsonError("Access denied", 403);
     }
 
-    if (type === "kind") {
-      return NextResponse.json({ isDirectory: stat?.isDirectory() === true });
-    }
+    if (type === "kind") return NextResponse.json({ isDirectory: stat?.isDirectory() === true });
 
     if (type === "read") {
-      if (!stat?.isFile()) {
-        return NextResponse.json({ error: "Not a file" }, { status: 400 });
-      }
+      if (!stat?.isFile()) return jsonError("Not a file", 400);
       const imageMime = getImageMime(filePath);
       if (imageMime) {
-        if (stat.size > IMAGE_PREVIEW_MAX_BYTES) {
-          return NextResponse.json({ error: "Image too large (>10MB)" }, { status: 413 });
-        }
+        if (stat.size > IMAGE_PREVIEW_MAX_BYTES) return jsonError("Image too large (>10MB)", 413);
         return streamFile(filePath, stat, imageMime, request);
       }
       const audioMime = getAudioMime(filePath);
-      if (audioMime) {
-        return streamFile(filePath, stat, audioMime, request);
-      }
+      if (audioMime) return streamFile(filePath, stat, audioMime, request);
       const videoMime = getVideoMime(filePath);
-      if (videoMime) {
-        return streamFile(filePath, stat, videoMime, request);
-      }
+      if (videoMime) return streamFile(filePath, stat, videoMime, request);
       const documentMime = getDocumentMime(filePath);
-      if (documentMime) {
-        return streamFile(filePath, stat, documentMime, request);
-      }
+      if (documentMime) return streamFile(filePath, stat, documentMime, request);
       const rawOffset = request.nextUrl.searchParams.get("offset");
-      if (rawOffset !== null && !/^\d+$/.test(rawOffset)) {
-        return NextResponse.json({ error: "Invalid text preview offset" }, { status: 400 });
-      }
+      if (rawOffset !== null && !/^\d+$/.test(rawOffset)) return jsonError("Invalid text preview offset", 400);
       const offset = Number(rawOffset ?? 0);
-      if (!Number.isSafeInteger(offset) || offset > stat.size) {
-        return NextResponse.json({ error: "Invalid text preview offset" }, { status: 400 });
-      }
+      if (!Number.isSafeInteger(offset) || offset > stat.size) return jsonError("Invalid text preview offset", 400);
       const chunk = readTextPreviewChunk(filePath, stat.size, offset);
-      if (offset === 0 && chunk.content.slice(0, 8000).includes("\0")) {
-        return NextResponse.json({ error: BINARY_FILE_ERROR }, { status: 415 });
-      }
+      if (offset === 0 && chunk.content.slice(0, 8000).includes("\0")) return jsonError(BINARY_FILE_ERROR, 415);
       if (chunk.edit?.editable && !isEditableFile(filePath, allowedRoots)) {
         chunk.edit = { editable: false, reason: "access" };
       }
@@ -381,17 +335,13 @@ export async function GET(
     }
 
     if (type === "download") {
-      if (!stat?.isFile()) {
-        return NextResponse.json({ error: "Not a file" }, { status: 400 });
-      }
+      if (!stat?.isFile()) return jsonError("Not a file", 400);
       const mime = getImageMime(filePath) || getAudioMime(filePath) || getVideoMime(filePath) || getDocumentMime(filePath) || "application/octet-stream";
       return streamFile(filePath, stat, mime, request, { asDownload: true });
     }
 
     if (type === "meta") {
-      if (!stat?.isFile()) {
-        return NextResponse.json({ error: "Not a file" }, { status: 400 });
-      }
+      if (!stat?.isFile()) return jsonError("Not a file", 400);
       const imageMime = getImageMime(filePath);
       const audioMime = getAudioMime(filePath);
       const videoMime = getVideoMime(filePath);
@@ -406,15 +356,9 @@ export async function GET(
     }
 
     if (type === "preview") {
-      if (!stat?.isFile()) {
-        return NextResponse.json({ error: "Not a file" }, { status: 400 });
-      }
-      if (getFileExt(filePath) !== "docx") {
-        return NextResponse.json({ error: "Preview not available for this file type" }, { status: 400 });
-      }
-      if (stat.size > DOCX_PREVIEW_MAX_BYTES) {
-        return NextResponse.json({ error: "DOCX too large for preview (>10MB)" }, { status: 413 });
-      }
+      if (!stat?.isFile()) return jsonError("Not a file", 400);
+      if (getFileExt(filePath) !== "docx") return jsonError("Preview not available for this file type", 400);
+      if (stat.size > DOCX_PREVIEW_MAX_BYTES) return jsonError("DOCX too large for preview (>10MB)", 413);
 
       const mammoth = await import("mammoth");
       const result = await mammoth.convertToHtml(
@@ -437,108 +381,71 @@ export async function GET(
     }
 
     if (type === "watch") {
-      if (stat && !stat.isFile()) {
-        return NextResponse.json({ error: "Not a file" }, { status: 400 });
-      }
-      let watcher: fs.FSWatcher | null = null;
+      if (stat && !stat.isFile()) return jsonError("Not a file", 400);
       let lastMtimeMs = stat?.mtimeMs ?? 0;
       let lastCtimeMs = stat?.ctimeMs ?? 0;
       let lastIno = stat?.ino ?? 0;
       let lastSize = stat?.size ?? 0;
       let lastExists = stat !== undefined;
-      let heartbeat: ReturnType<typeof setInterval> | undefined;
-      let cleanup: (closeController: boolean) => void = () => { watcher?.close(); };
-      const stream = new ReadableStream({
-        start(controller) {
-          let closed = false;
-          const abort = () => cleanup(true);
-          cleanup = (closeController) => {
-            if (closed) return;
-            closed = true;
-            clearInterval(heartbeat);
-            watcher?.close();
-            watcher = null;
-            request.signal.removeEventListener("abort", abort);
-            if (closeController) {
-              try { controller.close(); } catch { /* already closed */ }
-            }
-          };
-          request.signal.addEventListener("abort", abort, { once: true });
-          if (request.signal.aborted) { cleanup(true); return; }
-          const send = (eventName: string, data: Record<string, unknown>) => {
-            if (closed) return;
-            const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+      const stream = createSseStream(request, ({ close, send, signal }) => {
+        if (signal.aborted) return close();
+        try {
+          const watchedDirectory = path.dirname(filePath);
+          const watcher = fs.watch(watchedDirectory, (_eventType, changedName) => {
+            if (
+              changedName != null
+              && !samePath(path.join(watchedDirectory, changedName.toString()), filePath)
+            ) return;
             try {
-              controller.enqueue(new TextEncoder().encode(payload));
-            } catch {
-              cleanup(false);
-            }
-          };
-          try {
-            const watchedDirectory = path.dirname(filePath);
-            watcher = fs.watch(watchedDirectory, (_eventType, changedName) => {
+              const s = fs.statSync(filePath);
+              // Some platforms emit watch events for file reads/attribute
+              // access. Ignore those or the client's refresh read loops.
               if (
-                changedName != null
-                && !samePath(path.join(watchedDirectory, changedName.toString()), filePath)
+                lastExists
+                && s.mtimeMs === lastMtimeMs
+                && s.ctimeMs === lastCtimeMs
+                && s.ino === lastIno
+                && s.size === lastSize
               ) return;
-              try {
-                const s = fs.statSync(filePath);
-                // Some platforms emit watch events for file reads/attribute
-                // access. Ignore those or the client's refresh read loops.
-                if (
-                  lastExists
-                  && s.mtimeMs === lastMtimeMs
-                  && s.ctimeMs === lastCtimeMs
-                  && s.ino === lastIno
-                  && s.size === lastSize
-                ) return;
-                lastExists = true;
-                lastMtimeMs = s.mtimeMs;
-                lastCtimeMs = s.ctimeMs;
-                lastIno = s.ino;
-                lastSize = s.size;
-                send("change", {
-                  mtime: s.mtime.toISOString(),
-                  size: s.size,
-                  version: getFileVersion(s),
-                });
-              } catch {
-                if (!lastExists) return;
-                lastExists = false;
-                send("change", { mtime: new Date().toISOString(), size: 0 });
-              }
-            });
-            watcher.on("error", () => cleanup(true));
-            heartbeat = setInterval(() => send("heartbeat", {}), 30_000);
-            // The client snapshots only after this event, so emit it after the
-            // watcher exists to avoid dropping changes between those steps.
-            send("connected", {
-              filePath,
-              version: stat ? getFileVersion(stat) : null,
-            });
-          } catch {
-            send("error", { message: "Failed to watch file" });
-            cleanup(true);
-          }
-        },
-        cancel() {
-          cleanup(false);
-        },
+              lastExists = true;
+              lastMtimeMs = s.mtimeMs;
+              lastCtimeMs = s.ctimeMs;
+              lastIno = s.ino;
+              lastSize = s.size;
+              send({
+                mtime: s.mtime.toISOString(),
+                size: s.size,
+                version: getFileVersion(s),
+              }, { event: "change" });
+            } catch {
+              if (!lastExists) return;
+              lastExists = false;
+              send({ mtime: new Date().toISOString(), size: 0 }, { event: "change" });
+            }
+          });
+          watcher.on("error", close);
+          const heartbeat = setInterval(() => send({}, { event: "heartbeat" }), 30_000);
+          signal.addEventListener("abort", () => {
+            clearInterval(heartbeat);
+            watcher.close();
+            close();
+          }, { once: true });
+          // The client snapshots only after this event, so emit it after the
+          // watcher exists to avoid dropping changes between those steps.
+          send({
+            filePath,
+            version: stat ? getFileVersion(stat) : null,
+          }, { event: "connected" });
+        } catch {
+          send({ message: "Failed to watch file" }, { event: "error" });
+          close();
+        }
       });
-      return new Response(stream, {
-        headers: {
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-          "X-Accel-Buffering": "no",
-        },
-      });
+      return new Response(stream, { headers: UNBUFFERED_SSE_HEADERS });
     }
 
     // type === "list"
-    if (!stat?.isDirectory()) {
-      return NextResponse.json({ error: "Not a directory" }, { status: 400 });
-    }
+    if (!stat?.isDirectory()) return jsonError("Not a directory", 400);
 
     // Avoid per-entry stat calls for normal files and directories. Symlinks and
     // filesystems without directory type information use the stat fallback.
@@ -559,6 +466,6 @@ export async function GET(
 
     return NextResponse.json({ entries, path: filePath });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }

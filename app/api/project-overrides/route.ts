@@ -1,10 +1,11 @@
+import { errorMessage } from "@/lib/errors";
+import { guardJsonMutation, jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { basename, dirname, extname } from "path";
 import { getAgentDir, loadSkills } from "@earendil-works/pi-coding-agent";
 import type { ProjectOverridesWriteResponse, ProjectResourceGroup, ProjectResourcesResponse } from "@/lib/api-types";
 import { getOverrideSyncTargets } from "@/lib/project-override-sync";
-import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { requireAllowedCwd } from "@/lib/file-access";
 import {
   ProjectNotTrustedError,
   RESOURCE_TYPES,
@@ -27,17 +28,14 @@ function packageLabel(source: string): string {
   return basename(source.replace(/@[^@/]+$/, "").replace(/\.git$/, "")) || source;
 }
 
-async function cwdAllowed(cwd: string): Promise<boolean> {
-  return isExistingFilePathAllowed(cwd, await getAllowedFileRoots());
-}
-
 // GET /api/project-overrides?cwd=<path> — every resource pi resolves for cwd, grouped by
 // the global package (or top-level scope) it belongs to, with its effective state.
 export async function GET(req: Request) {
   const cwd = new URL(req.url).searchParams.get("cwd");
-  if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
+  if (!cwd) return jsonError("cwd required", 400);
   try {
-    if (!(await cwdAllowed(cwd))) return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    const cwdDenied = await requireAllowedCwd(cwd);
+    if (cwdDenied) return cwdDenied;
     const [{ resources, trusted }, sync] = await Promise.all([
       resolveScopedResources(cwd, getAgentDir()),
       getOverrideSyncTargets(cwd),
@@ -74,7 +72,7 @@ export async function GET(req: Request) {
       sync: { kind: sync.kind, otherWorktrees: sync.dirs.length - 1 },
     } satisfies ProjectResourcesResponse);
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    return jsonError(errorMessage(error), 500);
   }
 }
 
@@ -83,20 +81,17 @@ export async function GET(req: Request) {
 // change into every other worktree of the repo. Targets are matched against the
 // resources pi resolves in each directory; anything else is ignored there.
 export async function POST(req: Request) {
-  if (!isApiRequestAllowed(req)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
-  if (!hasJsonContentType(req)) {
-    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
-  }
+  const denied = guardJsonMutation(req);
+  if (denied) return denied;
   try {
     const body = await req.json() as { cwd?: string; enabled?: unknown; targets?: { type: ResourceType; path: string }[] };
-    if (!body.cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
-    if (typeof body.enabled !== "boolean") return NextResponse.json({ error: "enabled required" }, { status: 400 });
+    if (!body.cwd) return jsonError("cwd required", 400);
+    if (typeof body.enabled !== "boolean") return jsonError("enabled required", 400);
     const targets = (body.targets ?? []).filter((t) =>
       RESOURCE_TYPES.includes(t?.type) && typeof t.path === "string");
-    if (targets.length === 0) return NextResponse.json({ error: "targets required" }, { status: 400 });
-    if (!(await cwdAllowed(body.cwd))) return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    if (targets.length === 0) return jsonError("targets required", 400);
+    const cwdDenied = await requireAllowedCwd(body.cwd);
+    if (cwdDenied) return cwdDenied;
 
     const agentDir = getAgentDir();
     const { dirs } = await getOverrideSyncTargets(body.cwd);
@@ -106,14 +101,12 @@ export async function POST(req: Request) {
       try {
         await setProjectOverrides(dir, agentDir, targets, body.enabled);
       } catch (error) {
-        failures.push({ path: dir, error: error instanceof Error ? error.message : String(error) });
+        failures.push({ path: dir, error: errorMessage(error) });
       }
     }
     return NextResponse.json({ ok: true, failures } satisfies ProjectOverridesWriteResponse);
   } catch (error) {
-    if (error instanceof ProjectNotTrustedError) {
-      return NextResponse.json({ error: error.message }, { status: 403 });
-    }
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    if (error instanceof ProjectNotTrustedError) return jsonError(error.message, 403);
+    return jsonError(errorMessage(error), 500);
   }
 }

@@ -12,9 +12,7 @@ const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium
 
 function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
   if (value === undefined) return undefined;
-  if (typeof value === "string" && THINKING_LEVELS.has(value as ThinkingLevel)) {
-    return value as ThinkingLevel;
-  }
+  if (typeof value === "string" && THINKING_LEVELS.has(value as ThinkingLevel)) return value as ThinkingLevel;
   throw refusal(`Invalid thinking level: ${String(value)}`, 400);
 }
 // POST /api/agent/new  body: { cwd: string; type: string; message?: string; ... }

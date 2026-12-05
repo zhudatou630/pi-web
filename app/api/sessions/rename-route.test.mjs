@@ -1,26 +1,21 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { join } from "node:path";
 import test from "node:test";
-import { createJiti } from "jiti";
 import { createAgentSessionFromServices, createAgentSessionServices, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 
-const dir = await mkdtemp(join(tmpdir(), "pi-web-rename-"));
+const dir = makeTempDir(test.after, "pi-web-rename-");
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = dir;
-const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() }, moduleCache: false });
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { PATCH } = await jiti.import("./[id]/route.ts");
 const { AgentSessionWrapper } = await jiti.import("../../../lib/rpc-manager.ts");
 const { cacheSessionPath, invalidateSessionPathCache } = await jiti.import("../../../lib/session-reader.ts");
-test.after(async () => {
+test.after(() => {
   if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
-  await rm(dir, { recursive: true, force: true });
 });
-const rename = (id, name) => PATCH(new Request(`http://localhost/api/sessions/${id}`, {
-  method: "PATCH", body: JSON.stringify({ name }),
-}), { params: Promise.resolve({ id }) });
+const rename = (id, name) => PATCH(jsonReq(`/api/sessions/${id}`, "PATCH", { name }), { params: Promise.resolve({ id }) });
 const turn = () => new Promise((resolve) => setImmediate(resolve));
 
 function fixture(t) {

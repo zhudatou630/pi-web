@@ -1,20 +1,12 @@
+import { errorMessage } from "@/lib/errors";
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { existsSync } from "fs";
 import { addWorktree, findCurrentWorktreePath, listWorktrees, removeWorktree, resolveProject } from "@/lib/worktree";
-import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed, isMissingFilePathAllowed } from "@/lib/file-access";
+import { allowFileRoot, getAllowedFileRoots, isMissingFilePathAllowed, requireAllowedCwd } from "@/lib/file-access";
 import { projectIdentityKey } from "@/lib/project-identity";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { seedWorktreeOverrides } from "@/lib/project-override-sync";
-
-/** Same gate as /api/files: only session cwds / project roots / explicitly
- *  allowed dirs may be inspected or mutated through this endpoint. */
-async function checkCwdAllowed(cwd: string): Promise<NextResponse | null> {
-  const allowedRoots = await getAllowedFileRoots();
-  if (!isFilePathAllowed(cwd, allowedRoots) || !isExistingFilePathAllowed(cwd, allowedRoots)) {
-    return NextResponse.json({ error: "Access denied" }, { status: 403 });
-  }
-  return null;
-}
 
 async function isRemovedFrom(repoRoot: string, cwd: string): Promise<boolean> {
   try {
@@ -28,13 +20,9 @@ async function isRemovedFrom(repoRoot: string, cwd: string): Promise<boolean> {
 export async function GET(req: Request) {
   try {
     const cwd = new URL(req.url).searchParams.get("cwd");
-    if (!cwd) {
-      return NextResponse.json({ error: "cwd is required" }, { status: 400 });
-    }
-    if (!existsSync(cwd) && isMissingFilePathAllowed(cwd, await getAllowedFileRoots())) {
-      return NextResponse.json({ error: `Directory does not exist: ${cwd}`, reason: "cwd-missing", cwd }, { status: 400 });
-    }
-    const denied = await checkCwdAllowed(cwd);
+    if (!cwd) return jsonError("cwd is required", 400);
+    if (!existsSync(cwd) && isMissingFilePathAllowed(cwd, await getAllowedFileRoots())) return NextResponse.json({ error: `Directory does not exist: ${cwd}`, reason: "cwd-missing", cwd }, { status: 400 });
+    const denied = await requireAllowedCwd(cwd, true);
     if (denied) return denied;
 
     const [project, worktreeOutcome] = await Promise.all([
@@ -68,7 +56,7 @@ export async function GET(req: Request) {
       worktrees,
     });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }
 
@@ -76,17 +64,11 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const body = await req.json() as { cwd?: string; branch?: string };
-    if (!body.cwd || typeof body.cwd !== "string") {
-      return NextResponse.json({ error: "cwd is required" }, { status: 400 });
-    }
-    if (!body.branch || typeof body.branch !== "string") {
-      return NextResponse.json({ error: "branch is required" }, { status: 400 });
-    }
-    const denied = await checkCwdAllowed(body.cwd);
+    if (!body.cwd || typeof body.cwd !== "string") return jsonError("cwd is required", 400);
+    if (!body.branch || typeof body.branch !== "string") return jsonError("branch is required", 400);
+    const denied = await requireAllowedCwd(body.cwd, true);
     if (denied) return denied;
-    if (!existsSync(body.cwd)) {
-      return NextResponse.json({ error: `Directory does not exist: ${body.cwd}` }, { status: 400 });
-    }
+    if (!existsSync(body.cwd)) return jsonError(`Directory does not exist: ${body.cwd}`, 400);
 
     const result = await addWorktree(body.cwd, body.branch);
     // Worktrees are one project to the user: carry this checkout's project overrides over.
@@ -95,8 +77,8 @@ export async function POST(req: Request) {
       .catch((error) => console.warn(`[worktrees] project overrides not copied to ${result.path}:`, error));
     return NextResponse.json(result);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    const message = errorMessage(error);
+    return jsonError(message, 400);
   }
 }
 
@@ -104,19 +86,15 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   try {
     const body = await req.json() as { cwd?: string; path?: string; force?: boolean };
-    if (!body.cwd || typeof body.cwd !== "string") {
-      return NextResponse.json({ error: "cwd is required" }, { status: 400 });
-    }
-    if (!body.path || typeof body.path !== "string") {
-      return NextResponse.json({ error: "path is required" }, { status: 400 });
-    }
-    const denied = await checkCwdAllowed(body.cwd);
+    if (!body.cwd || typeof body.cwd !== "string") return jsonError("cwd is required", 400);
+    if (!body.path || typeof body.path !== "string") return jsonError("path is required", 400);
+    const denied = await requireAllowedCwd(body.cwd, true);
     if (denied) return denied;
 
     await removeWorktree(body.cwd, body.path, body.force === true);
     return NextResponse.json({ success: true });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     // git refuses to remove dirty worktrees without --force; surface that so
     // the UI can offer a force-remove confirmation.
     const dirty = /contains modified or untracked files|is dirty/i.test(message);

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
+import { makeJiti } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { createJiti } from "jiti";
 
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-file-security-route-")));
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -22,7 +22,7 @@ test.after(() => {
   fs.rmSync(base, { recursive: true, force: true });
 });
 
-const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() }, moduleCache: false });
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { GET: files, POST: upload, DELETE: remove } = await jiti.import("./[...path]/route.ts");
 const { GET: diff } = await jiti.import("../git/diff/route.ts");
 const { GET: index } = await jiti.import("../file-index/route.ts");

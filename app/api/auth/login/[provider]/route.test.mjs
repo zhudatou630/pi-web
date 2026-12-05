@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeJiti, makeTempDir } from "../../../../../lib/__fixtures__/test-helpers.mjs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
 
-const root = await mkdtemp(join(tmpdir(), "pi-login-route-"));
+const root = makeTempDir(after, "pi-login-route-");
 const stub = join(root, "services.cjs");
 await writeFile(stub, `module.exports = {
   resolveOptionalCwd: async () => ({ cwd: 'fixture' }),
@@ -16,15 +15,12 @@ const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = root;
 const source = (await readFile(new URL("./route.ts", import.meta.url), "utf8"))
   .replace('"@/lib/model-config-services"', JSON.stringify(stub));
-const { GET } = createJiti(import.meta.url, {
-  tsconfigPaths: true,
-}).evalModule(source, { filename: new URL("./route.ts", import.meta.url).pathname });
-after(async () => {
+const { GET } = makeJiti(import.meta.url).evalModule(source, { filename: new URL("./route.ts", import.meta.url).pathname });
+after(() => {
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
   delete globalThis.__loginRouteServices;
   delete globalThis.__piLoginCallbacks;
-  await rm(root, { recursive: true, force: true });
 });
 const context = { params: Promise.resolve({ provider: "fixture" }) };
 function services(settingsManager, login) {

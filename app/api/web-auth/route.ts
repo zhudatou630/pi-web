@@ -1,6 +1,6 @@
+import { guardApiRequest, guardJsonMutation, jsonError } from "@/lib/api-route";
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthRetryAfterMs, recordAuthFailure, recordAuthSuccess, retryAfterSeconds } from "@/lib/web-auth-throttle";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
   createWebSessionToken,
   isValidBasicAuthorization,
@@ -31,9 +31,8 @@ function clearSessionCookie(response: NextResponse, request: Request): void {
 }
 
 export async function GET(request: NextRequest) {
-  if (!isApiRequestAllowed(request)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
+  const denied = guardApiRequest(request);
+  if (denied) return denied;
 
   const password = process.env.PI_WEB_PASSWORD;
   const enabled = isWebPasswordEnabled(password);
@@ -47,34 +46,22 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!isApiRequestAllowed(request)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
-  if (!hasJsonContentType(request)) {
-    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
-  }
+  const denied = guardJsonMutation(request);
+  if (denied) return denied;
 
   const password = process.env.PI_WEB_PASSWORD;
-  if (!isWebPasswordEnabled(password)) {
-    return NextResponse.json({ error: "Password authentication is disabled" }, { status: 404 });
-  }
+  if (!isWebPasswordEnabled(password)) return jsonError("Password authentication is disabled", 404);
 
   const body = await request.json().catch(() => null) as { password?: unknown } | null;
   // Check after reading the body, so concurrent requests cannot all pass the
   // gate before the first failed attempt has been recorded.
   const retryAfterMs = getAuthRetryAfterMs();
   if (retryAfterMs > 0 && !isValidWebSessionToken(request.cookies.get(PI_WEB_SESSION_COOKIE)?.value, password)) {
-    return NextResponse.json(
-      { error: "Too many failed attempts", retryAfterMs },
-      { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": String(retryAfterSeconds(retryAfterMs)) } },
-    );
+    return jsonError("Too many failed attempts", 429, { retryAfterMs }, { headers: { "Cache-Control": "no-store", "Retry-After": String(retryAfterSeconds(retryAfterMs)) } });
   }
   if (!body || typeof body.password !== "string" || !isValidWebPassword(body.password, password)) {
     const delayMs = recordAuthFailure();
-    return NextResponse.json(
-      { error: "Invalid password", retryAfterMs: delayMs },
-      { status: 401, headers: { "Cache-Control": "no-store", "Retry-After": String(retryAfterSeconds(delayMs)) } },
-    );
+    return jsonError("Invalid password", 401, { retryAfterMs: delayMs }, { headers: { "Cache-Control": "no-store", "Retry-After": String(retryAfterSeconds(delayMs)) } });
   }
 
   recordAuthSuccess();
@@ -92,9 +79,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  if (!isApiRequestAllowed(request)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
+  const denied = guardApiRequest(request);
+  if (denied) return denied;
 
   const response = NextResponse.json({ ok: true });
   clearSessionCookie(response, request);

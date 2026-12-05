@@ -1,28 +1,23 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir } from "../../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-const testAgentDir = await mkdtemp(join(tmpdir(), "pi-web-subagent-route-global-"));
+const testAgentDir = makeTempDir(after, "pi-web-subagent-route-global-");
 process.env.PI_CODING_AGENT_DIR = testAgentDir;
 
-const jiti = createJiti(import.meta.url, {
-  alias: { "@": process.cwd() },
-  interopDefault: true,
-  moduleCache: false,
-});
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { GET, PUT, PATCH, DELETE } = await jiti.import("./route.ts");
 const { allowFileRoot } = await jiti.import("../../../../lib/file-access.ts");
 
-after(async () => {
+after(() => {
   if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-  await rm(testAgentDir, { recursive: true, force: true });
 });
 
 function profile(overrides = {}) {
@@ -50,10 +45,9 @@ function jsonRequest(method, body) {
 }
 
 test("profiles route creates, lists, and deletes a project profile", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-web-subagent-route-"));
+  const cwd = makeTempDir(t, "pi-web-subagent-route-");
   new ProjectTrustStore(testAgentDir).set(cwd, true);
   allowFileRoot(cwd);
-  t.after(() => rm(cwd, { recursive: true, force: true }));
 
   const putResponse = await PUT(jsonRequest("PUT", { cwd, scope: "project", profile: profile() }));
   const putBody = await putResponse.json();
@@ -85,10 +79,9 @@ test("profiles route creates, lists, and deletes a project profile", async (t) =
 });
 
 test("profiles route keeps same-name global and project profiles independently editable", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-web-subagent-route-"));
+  const cwd = makeTempDir(t, "pi-web-subagent-route-");
   new ProjectTrustStore(testAgentDir).set(cwd, true);
   allowFileRoot(cwd);
-  t.after(() => rm(cwd, { recursive: true, force: true }));
 
   let response = await PUT(jsonRequest("PUT", {
     cwd,
@@ -137,9 +130,8 @@ test("profiles route keeps same-name global and project profiles independently e
 });
 
 test("profiles route rejects missing paths, malformed profiles, and unsafe names", async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-web-subagent-route-"));
+  const cwd = makeTempDir(t, "pi-web-subagent-route-");
   allowFileRoot(cwd);
-  t.after(() => rm(cwd, { recursive: true, force: true }));
 
   let response = await GET(new Request("http://localhost/api/subagents/profiles"));
   assert.equal(response.status, 400);

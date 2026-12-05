@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { getModelsConfigReadServices, resolveOptionalCwd } from "@/lib/model-config-services";
 import { buildAmbientProviderList, buildApiKeyProviderList, buildOAuthProviderList } from "@/lib/provider-listing";
 import { collectProviderListingInputs } from "@/lib/provider-listing-runtime";
@@ -16,9 +17,7 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(req: Request) {
   const resolved = await resolveOptionalCwd(new URL(req.url).searchParams.get("cwd"));
-  if ("error" in resolved) {
-    return Response.json({ error: resolved.error }, { status: resolved.status });
-  }
+  if ("error" in resolved) return jsonError(resolved.error, resolved.status);
 
   const services = await getModelsConfigReadServices(resolved.cwd);
   const inputs = await collectProviderListingInputs(services.modelRuntime);

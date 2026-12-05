@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
+import { makeJiti } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createJiti } from "jiti";
 
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const jiti = makeJiti(import.meta.url);
 const { GET } = await jiti.import("./route.ts");
 const { invalidateProjectCache } = await jiti.import("../../../lib/worktree.ts");
 

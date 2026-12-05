@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { errorResponse, validateCwd } from "@/lib/subagent-route";
 import {
@@ -38,9 +39,7 @@ export async function PUT(req: Request) {
     };
     const cwd = await validateCwd(body.cwd);
     const scope = validateScope(body.scope);
-    if (!body.profile || typeof body.profile.name !== "string") {
-      return NextResponse.json({ error: "profile required" }, { status: 400 });
-    }
+    if (!body.profile || typeof body.profile.name !== "string") return jsonError("profile required", 400);
     const profile = body.profile;
     const save = () => saveSubagentProfile(cwd, scope, profile);
     return NextResponse.json({ profile: scope === "global" ? save() : await writeProjectAgents(cwd, save) });
@@ -53,17 +52,15 @@ export async function PATCH(req: Request) {
   try {
     const body = await req.json() as { cwd?: unknown; name?: unknown; enabled?: unknown; projectEnabled?: unknown };
     const cwd = await validateCwd(body.cwd);
-    if (typeof body.name !== "string") return NextResponse.json({ error: "name required" }, { status: 400 });
+    if (typeof body.name !== "string") return jsonError("name required", 400);
     // projectEnabled is the Project-page switch (available here?); enabled toggles the effective file.
     if (typeof body.projectEnabled === "boolean") {
-      if (typeof body.enabled === "boolean") {
-        return NextResponse.json({ error: "enabled and projectEnabled are mutually exclusive" }, { status: 400 });
-      }
+      if (typeof body.enabled === "boolean") return jsonError("enabled and projectEnabled are mutually exclusive", 400);
       const { name, projectEnabled } = body;
       await writeProjectAgents(cwd, () => setSubagentProjectAvailability(cwd, name, projectEnabled));
       return NextResponse.json({ ok: true });
     }
-    if (typeof body.enabled !== "boolean") return NextResponse.json({ error: "enabled required" }, { status: 400 });
+    if (typeof body.enabled !== "boolean") return jsonError("enabled required", 400);
     setSubagentProfileEnabled(cwd, body.name, body.enabled);
     return NextResponse.json({ ok: true });
   } catch (error) {
@@ -76,7 +73,7 @@ export async function DELETE(req: Request) {
     const body = await req.json() as { cwd?: unknown; scope?: unknown; name?: unknown };
     const cwd = await validateCwd(body.cwd);
     const scope = validateScope(body.scope);
-    if (typeof body.name !== "string") return NextResponse.json({ error: "name required" }, { status: 400 });
+    if (typeof body.name !== "string") return jsonError("name required", 400);
     deleteSubagentProfile(cwd, scope, body.name);
     return NextResponse.json({ ok: true });
   } catch (error) {

@@ -1,3 +1,5 @@
+import { errorMessage } from "@/lib/errors";
+import { guardJsonMutation, jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { existsSync, readFileSync, statSync } from "fs";
 import { basename, dirname, extname, join, relative } from "path";
@@ -9,8 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { dropRemovedPackageDeltas, resolveScopedResources, setGlobalResourceEnabled, type ResourceType, type ScopedResource } from "@/lib/project-resource-overrides";
 import { getOverrideSyncTargets } from "@/lib/project-override-sync";
-import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { getAllowedFileRoots, requireAllowedCwd } from "@/lib/file-access";
 import { createHostPackageManager } from "@/lib/host-package-manager";
 import { getProjectTrustStatus } from "@/lib/project-trust";
 import { invalidateModelsCache } from "@/lib/models-cache";
@@ -41,7 +42,7 @@ function emptyCounts(): PluginResourceCounts {
   return { extensions: 0, skills: 0, prompts: 0, themes: 0 };
 }
 
-function toPluginScope(scope: string): PluginScope {
+function toPluginScope(scope: unknown): PluginScope {
   return scope === "project" ? "project" : "global";
 }
 
@@ -240,7 +241,7 @@ async function readPlugins(cwd: string): Promise<PluginsResponse> {
   } catch (error) {
     diagnostics.push({
       type: "error",
-      message: error instanceof Error ? error.message : String(error),
+      message: errorMessage(error),
     });
   }
 
@@ -309,34 +310,24 @@ async function dropProjectDeltas(cwd: string, agentDir: string, removedSource: s
   }
 }
 
-function readScope(scope: unknown): PluginScope {
-  return scope === "project" ? "project" : "global";
-}
-
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const cwd = searchParams.get("cwd");
-  if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
+  if (!cwd) return jsonError("cwd required", 400);
 
   try {
-    const allowedRoots = await getAllowedFileRoots();
-    if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    const cwdDenied = await requireAllowedCwd(cwd);
+    if (cwdDenied) return cwdDenied;
     return NextResponse.json(await readPlugins(cwd));
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }
 
 // POST /api/plugins body: { action, source?, scope?, path?, cwd }
 export async function POST(req: Request) {
-  if (!isApiRequestAllowed(req)) {
-    return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  }
-  if (!hasJsonContentType(req)) {
-    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
-  }
+  const denied = guardJsonMutation(req);
+  if (denied) return denied;
 
   try {
     const body = await req.json() as {
@@ -347,25 +338,18 @@ export async function POST(req: Request) {
       kind?: PluginResourceKind;
       cwd?: string;
     };
-    if (!body.cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
-    if (!body.action) return NextResponse.json({ error: "action required" }, { status: 400 });
-    const allowedRoots = await getAllowedFileRoots();
-    if (!isExistingFilePathAllowed(body.cwd, allowedRoots)) {
-      return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    }
+    if (!body.cwd) return jsonError("cwd required", 400);
+    if (!body.action) return jsonError("action required", 400);
+    const cwdDenied = await requireAllowedCwd(body.cwd);
+    if (cwdDenied) return cwdDenied;
 
     const agentDir = getAgentDir();
     const projectTrust = getProjectTrustStatus(body.cwd, agentDir);
     const settingsManager = SettingsManager.create(body.cwd, agentDir, {
       projectTrusted: projectTrust.trusted,
     });
-    const scope = readScope(body.scope);
-    if (scope === "project" && !projectTrust.trusted) {
-      return NextResponse.json(
-        { error: "Project resources must be trusted before modifying project plugins" },
-        { status: 403 },
-      );
-    }
+    const scope = toPluginScope(body.scope);
+    if (scope === "project" && !projectTrust.trusted) return jsonError("Project resources must be trusted before modifying project plugins", 403);
     const packageManager = createHostPackageManager({
       cwd: body.cwd,
       agentDir,
@@ -375,35 +359,26 @@ export async function POST(req: Request) {
     const local = scope === "project";
 
     if (body.action === "install") {
-      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
+      if (!source) return jsonError("source required", 400);
       await packageManager.installAndPersist(source, { local });
     } else if (body.action === "remove") {
-      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
+      if (!source) return jsonError("source required", 400);
       const removed = await packageManager.removeAndPersist(source, { local });
       if (removed && !local) await dropProjectDeltas(body.cwd, agentDir, source);
     } else if (body.action === "update") {
-      if (!source && !projectTrust.trusted && packageManager.listConfiguredPackages().some((pkg) => pkg.scope === "project")) {
-        return NextResponse.json(
-          { error: "Project resources must be trusted before updating project plugins" },
-          { status: 403 },
-        );
-      }
+      if (!source && !projectTrust.trusted && packageManager.listConfiguredPackages().some((pkg) => pkg.scope === "project")) return jsonError("Project resources must be trusted before updating project plugins", 403);
       await packageManager.update(source);
-    } else if (body.action === "disable") {
-      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
-      setPackageDisabled(settingsManager, source, scope, true);
-      await settingsManager.flush();
-    } else if (body.action === "enable") {
-      if (!source) return NextResponse.json({ error: "source required" }, { status: 400 });
-      setPackageDisabled(settingsManager, source, scope, false);
+    } else if (body.action === "enable" || body.action === "disable") {
+      if (!source) return jsonError("source required", 400);
+      setPackageDisabled(settingsManager, source, scope, body.action === "disable");
       await settingsManager.flush();
     } else if (body.action === "enable-resource" || body.action === "disable-resource") {
-      if (!body.path) return NextResponse.json({ error: "path required" }, { status: 400 });
+      if (!body.path) return jsonError("path required", 400);
       const type = body.kind && Object.hasOwn(RESOURCE_TYPES_BY_KIND, body.kind) ? RESOURCE_TYPES_BY_KIND[body.kind] : undefined;
-      if (!type) return NextResponse.json({ error: "kind must be extension, skill, prompt, or theme" }, { status: 400 });
+      if (!type) return jsonError("kind must be extension, skill, prompt, or theme", 400);
       await setGlobalResourceEnabled(body.cwd, agentDir, { type, path: body.path }, body.action === "enable-resource");
     } else {
-      return NextResponse.json({ error: `Unsupported action: ${body.action}` }, { status: 400 });
+      return jsonError(`Unsupported action: ${body.action}`, 400);
     }
 
     invalidateModelsCache();
@@ -411,6 +386,6 @@ export async function POST(req: Request) {
   } catch (error) {
     // Package operations can partially succeed before reporting an error.
     invalidateModelsCache();
-    return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+    return jsonError(errorMessage(error), 500);
   }
 }

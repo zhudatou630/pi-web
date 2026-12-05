@@ -1,14 +1,10 @@
 import assert from "node:assert/strict";
+import { makeJiti } from "../../../lib/__fixtures__/test-helpers.mjs";
 import test, { after, before, beforeEach } from "node:test";
-import { createJiti } from "jiti";
 import { NextRequest } from "next/server.js";
 
 const originalPassword = process.env.PI_WEB_PASSWORD;
-const jiti = createJiti(import.meta.url, {
-  alias: { "@": process.cwd() },
-  interopDefault: true,
-  moduleCache: false,
-});
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { GET, POST, DELETE } = await jiti.import("./route.ts");
 const { recordAuthSuccess, getAuthRetryAfterMs } = await import("../../../lib/web-auth-throttle.ts");
 

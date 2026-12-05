@@ -1,22 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeJiti, makeTempDir, jsonReq, readJson } from "../../../../lib/__fixtures__/test-helpers.mjs";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 
-const agentDir = await mkdtemp(join(tmpdir(), "pi-tool-settings-route-"));
+const agentDir = makeTempDir(after, "pi-tool-settings-route-");
 const previous = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = agentDir;
-const { GET, PUT } = await createJiti(import.meta.url, { tsconfigPaths: true }).import("./route.ts");
-after(async () => {
+const { GET, PUT } = await makeJiti(import.meta.url).import("./route.ts");
+after(() => {
   if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previous;
-  await rm(agentDir, { recursive: true, force: true });
 });
-const request = body => new Request("http://localhost/api/tools/settings", {
-  method: "PUT", headers: { Host: "localhost", "Content-Type": "application/json" }, body: JSON.stringify(body),
-});
+const request = (body, headers) => jsonReq("/api/tools/settings", "PUT", body, headers);
 
 test("global built-in tools can be changed on every platform while retaining extension defaults", async () => {
   await writeFile(join(agentDir, "settings.json"), JSON.stringify({ defaultTools: ["+codemode"], other: "keep" }));
@@ -31,6 +27,11 @@ test("global built-in tools can be changed on every platform while retaining ext
 
 test("invalid and mixed tool mutations are refused without changing settings", async () => {
   const before = await readFile(join(agentDir, "settings.json"), "utf8");
+  for (const [req, status, error] of [
+    [request({}, { origin: "https://untrusted.example" }), 403, "Untrusted API request"],
+    [request({}, { "content-type": "text/plain" }), 415, "Content-Type must be application/json"],
+    [request("{"), 400, "Invalid JSON"],
+  ]) assert.deepEqual(await readJson(await PUT(req)), [status, { error }]);
   for (const body of [null, [], {}, { builtinTools: ["extension"] }, { builtinTools: ["+read"] }, { builtinTools: "read" }, { builtinTools: [], enabled: true }]) {
     assert.equal((await PUT(request(body))).status, 400, JSON.stringify(body));
   }

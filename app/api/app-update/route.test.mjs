@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
+import { makeJiti } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import test from "node:test";
 import ts from "typescript";
-import { createJiti } from "jiti";
 
-const jiti = createJiti(import.meta.url);
+const jiti = makeJiti(import.meta.url);
 const offline = await jiti.import("../../../lib/pi-offline.ts");
 const versionHelpers = await jiti.import("../../../lib/app-update.ts");
 const source = ts.transpileModule(readFileSync(new URL("./route.ts", import.meta.url), "utf8"), {
@@ -30,7 +30,7 @@ function route({ enabled = true, sessions = false, terminals = false, blocked = 
       if (name === "@/lib/app-update") return versionHelpers;
       if (name === "@/lib/rpc-manager") return { hasAppUpdateBlockingSessions: () => sessions };
       if (name === "@/lib/terminal-manager") return { hasAppUpdateBlockingTerminals: () => terminals };
-      throw new Error(`Unexpected import: ${name}`);
+      return jiti(name);
     },
   });
   vm.runInContext(source, context);

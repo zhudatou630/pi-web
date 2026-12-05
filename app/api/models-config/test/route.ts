@@ -1,3 +1,5 @@
+import { errorMessage } from "@/lib/errors";
+import { isRecord } from "@/lib/model-config-validation";
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
@@ -13,14 +15,6 @@ export const dynamic = "force-dynamic";
 
 const TEST_TIMEOUT_MS = 20_000;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function getAssistantText(message: AssistantMessage): string {
   return message.content
     .filter((block) => block.type === "text")
@@ -29,9 +23,7 @@ function getAssistantText(message: AssistantMessage): string {
 }
 
 export async function POST(req: Request) {
-  if (!isApiRequestAllowed(req)) {
-    return NextResponse.json({ ok: false, error: "Untrusted API request" }, { status: 403 });
-  }
+  if (!isApiRequestAllowed(req)) return NextResponse.json({ ok: false, error: "Untrusted API request" }, { status: 403 });
   if (!hasJsonContentType(req)) {
     return NextResponse.json(
       { ok: false, error: "Content-Type must be application/json" },
@@ -54,9 +46,7 @@ export async function POST(req: Request) {
     const resolvedCwd = await resolveOptionalCwd(
       typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : null,
     );
-    if ("error" in resolvedCwd) {
-      return NextResponse.json({ ok: false, error: resolvedCwd.error }, { status: resolvedCwd.status });
-    }
+    if ("error" in resolvedCwd) return NextResponse.json({ ok: false, error: resolvedCwd.error }, { status: resolvedCwd.status });
     // The sandbox is isolated from real config on purpose, but it must still
     // inherit endpoint fields an extension supplies, otherwise every provider
     // that inherits its baseUrl from an extension fails validation here while
@@ -92,9 +82,7 @@ export async function POST(req: Request) {
     if (!model) return NextResponse.json({ ok: false, error: `Model not found: ${providerName}/${modelId}` });
 
     // Request preparation resolves auth; the precheck must not execute a !command key too.
-    if (!modelRuntime.getProviderAuthStatus(providerName).configured) {
-      return NextResponse.json({ ok: false, error: `No API key found for "${providerName}"` });
-    }
+    if (!modelRuntime.getProviderAuthStatus(providerName).configured) return NextResponse.json({ ok: false, error: `No API key found for "${providerName}"` });
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS);

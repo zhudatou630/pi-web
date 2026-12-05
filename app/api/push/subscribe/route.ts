@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { addSubscription, type PushSubscriptionRecord } from "@/lib/web-push";
 
 export const dynamic = "force-dynamic";
@@ -23,12 +24,10 @@ export async function POST(req: Request): Promise<Response> {
   try {
     body = await req.json();
   } catch {
-    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+    return jsonError("Invalid JSON body", 400);
   }
 
-  if (!isValidSubscription(body.subscription)) {
-    return Response.json({ error: "Invalid push subscription" }, { status: 400 });
-  }
+  if (!isValidSubscription(body.subscription)) return jsonError("Invalid push subscription", 400);
 
   const locale = body.locale === "zh-CN" ? "zh-CN" : "en";
   await addSubscription({

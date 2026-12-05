@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { makeJiti, makeTempDir } from "../../../lib/__fixtures__/test-helpers.mjs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 
-const root = mkdtempSync(join(tmpdir(), "pi-web-mcp-route-"));
+const root = makeTempDir(after, "pi-web-mcp-route-");
 const agentDir = join(root, "agent");
 const cwd = join(root, "project");
 mkdirSync(agentDir, { recursive: true });
@@ -26,7 +25,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 `);
 
-const jiti = createJiti(import.meta.url, { alias: { "@": process.cwd() } });
+const jiti = makeJiti(import.meta.url);
 const { allowFileRoot } = await jiti.import("../../../lib/file-access.ts");
 const { GET, PUT, PATCH, DELETE } = await jiti.import("./route.ts");
 const { POST: CHECK } = await jiti.import("./check/route.ts");
@@ -35,7 +34,6 @@ allowFileRoot(cwd);
 after(() => {
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  rmSync(root, { recursive: true, force: true });
 });
 
 const send = (handler, method, body) => handler(new Request("http://localhost/api/mcp", {

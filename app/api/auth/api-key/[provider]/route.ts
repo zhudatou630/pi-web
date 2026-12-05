@@ -1,10 +1,9 @@
+import { readJsonMutation, jsonError } from "@/lib/api-route";
 import { createModelsConfigServices, resolveOptionalCwd } from "@/lib/model-config-services";
 import { NextResponse } from "next/server";
 import { isPiOffline } from "@/lib/pi-offline";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { LLAMA_CPP_PROVIDER_ID } from "@/lib/provider-listing";
-import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
-import { isRecord } from "@/lib/model-config-validation";
 import { removeStoredCredentialIfType, storeProviderCredential } from "@/lib/provider-credential-store";
 
 export const dynamic = "force-dynamic";
@@ -13,35 +12,22 @@ type Params = { params: Promise<{ provider: string }> };
 
 // POST /api/auth/api-key/[provider] — llama.cpp also accepts a router URL and optional key.
 export async function POST(req: Request, { params }: Params) {
-  if (!isApiRequestAllowed(req)) return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  if (!hasJsonContentType(req)) return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  const body = await readJsonMutation(req);
+  if (body instanceof Response) return body;
   const { provider } = await params;
-  let body: unknown;
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
-  }
-  if (!isRecord(body)) return NextResponse.json({ error: "Expected an object" }, { status: 400 });
   const llama = provider === LLAMA_CPP_PROVIDER_ID;
   const apiKey = body.apiKey ?? "";
-  if (typeof apiKey !== "string" || (!llama && !apiKey.trim())) {
-    return NextResponse.json({ error: "apiKey is required" }, { status: 400 });
-  }
-  if (body.cwd !== undefined && body.cwd !== null && typeof body.cwd !== "string") {
-    return NextResponse.json({ error: "cwd must be a string" }, { status: 400 });
-  }
+  if (typeof apiKey !== "string" || (!llama && !apiKey.trim())) return jsonError("apiKey is required", 400);
+  if (body.cwd !== undefined && body.cwd !== null && typeof body.cwd !== "string") return jsonError("cwd must be a string", 400);
   let routerUrl: URL | undefined;
   if (llama) {
     try { routerUrl = new URL(typeof body.serverUrl === "string" ? body.serverUrl.trim() : ""); } catch { /* validation below */ }
-    if (!routerUrl || !["http:", "https:"].includes(routerUrl.protocol) || routerUrl.username || routerUrl.password) {
-      return NextResponse.json({ error: "Enter an http or https llama.cpp router URL without embedded credentials" }, { status: 400 });
-    }
+    if (!routerUrl || !["http:", "https:"].includes(routerUrl.protocol) || routerUrl.username || routerUrl.password) return jsonError("Enter an http or https llama.cpp router URL without embedded credentials", 400);
   }
   const signal = llama ? AbortSignal.any([req.signal, AbortSignal.timeout(15_000)]) : req.signal;
   try {
     const resolved = await resolveOptionalCwd(body.cwd ?? null);
-    if ("error" in resolved) {
-      return NextResponse.json({ error: resolved.error }, { status: resolved.status });
-    }
+    if ("error" in resolved) return jsonError(resolved.error, resolved.status);
     // Composed runtime: a provider registered by an extension is only known to
     // the same runtime chat uses, so its auth methods must come from there too.
     const services = await createModelsConfigServices(resolved.cwd);
@@ -91,7 +77,7 @@ export async function POST(req: Request, { params }: Params) {
     }
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }
 
@@ -100,15 +86,10 @@ export async function DELETE(_req: Request, { params }: Params) {
   const { provider } = await params;
   try {
     const removal = await removeStoredCredentialIfType(provider, "api_key");
-    if (removal.status === "type_mismatch") {
-      return NextResponse.json(
-        { error: `${provider} is authenticated with OAuth, not an API key` },
-        { status: 409 },
-      );
-    }
+    if (removal.status === "type_mismatch") return jsonError(`${provider} is authenticated with OAuth, not an API key`, 409);
     invalidateModelsCache();
     return NextResponse.json({ success: true });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }

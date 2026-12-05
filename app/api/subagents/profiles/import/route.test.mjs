@@ -1,36 +1,27 @@
 import assert from "node:assert/strict";
+import { makeJiti, makeTempDir, jsonReq } from "../../../../../lib/__fixtures__/test-helpers.mjs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { createJiti } from "jiti";
 import { ProjectTrustStore } from "@earendil-works/pi-coding-agent";
 
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-const testAgentDir = await mkdtemp(join(tmpdir(), "pi-web-subagent-import-"));
+const testAgentDir = makeTempDir(after, "pi-web-subagent-import-");
 process.env.PI_CODING_AGENT_DIR = testAgentDir;
 
-const jiti = createJiti(import.meta.url, {
-  alias: { "@": process.cwd() },
-  interopDefault: true,
-  moduleCache: false,
-});
+const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { GET, POST } = await jiti.import("./route.ts");
 const { allowFileRoot } = await jiti.import("../../../../../lib/file-access.ts");
 const { listAllSessions } = await jiti.import("../../../../../lib/session-reader.ts");
 
-after(async () => {
+after(() => {
   if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
-  await rm(testAgentDir, { recursive: true, force: true });
 });
 
 const url = (params) => new Request(`http://localhost/api/subagents/profiles/import?${new URLSearchParams(params)}`);
-const post = (body) => POST(new Request("http://localhost/api/subagents/profiles/import", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(body),
-}));
+const post = (body) => POST(jsonReq("/api/subagents/profiles/import", "POST", body));
 
 /** A checkout the app "knows": it has a session with that cwd. */
 async function knownProject(prefix, agents = {}) {

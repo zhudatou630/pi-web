@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { existsSync, statSync } from "fs";
 import { deleteSessionById } from "@/lib/session-delete-operation";
@@ -74,9 +75,7 @@ export async function GET(
     const force = new URL(req.url).searchParams.get("force") === "1";
     const liveRpc = getEvictableWrapperForExternalWrite(id, force);
     const resolvedPath = liveRpc ? null : await resolveSessionPath(id);
-    if (!liveRpc && (!resolvedPath || !existsSync(resolvedPath))) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
-    }
+    if (!liveRpc && (!resolvedPath || !existsSync(resolvedPath))) return jsonError("Session not found", 404);
 
     const sm = liveRpc?.inner.sessionManager ?? openSessionForRead(resolvedPath!);
     const filePath = liveRpc?.sessionFile || sm.getSessionFile() || resolvedPath || "";
@@ -170,7 +169,7 @@ export async function GET(
       ...(toolNames !== undefined ? { toolNames } : {}),
     });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }
 
@@ -182,29 +181,21 @@ export async function PATCH(
   const { id } = await params;
   try {
     const body: unknown = await req.json().catch(() => null);
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return NextResponse.json({ error: "Expected a JSON object" }, { status: 400 });
-    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) return jsonError("Expected a JSON object", 400);
     const { name, pinned, archived } = body as { name?: unknown; pinned?: unknown; archived?: unknown };
     if ((name !== undefined && typeof name !== "string")
       || (pinned !== undefined && typeof pinned !== "boolean")
       || (archived !== undefined && typeof archived !== "boolean")
       || (pinned !== undefined && archived !== undefined)
       || (name === undefined && pinned === undefined && archived === undefined)) {
-      return NextResponse.json({ error: "Send name, pinned or archived with the correct type" }, { status: 400 });
+      return jsonError("Send name, pinned or archived with the correct type", 400);
     }
     const filePath = await resolveSessionPath(id);
-    if (!filePath || !existsSync(filePath)) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
-    }
+    if (!filePath || !existsSync(filePath)) return jsonError("Session not found", 404);
     if (typeof pinned === "boolean" || typeof archived === "boolean") {
       const family = getSessionFamily(mergeSessionLists(await listAllSessions(), getRpcSessionInfos()), id);
-      if (!family || family.root.transient) {
-        return NextResponse.json({ error: "Session family not found" }, { status: 404 });
-      }
-      if (archived === true && familyHasMemberIn(family, new Set(getRunningRpcSessionIds()))) {
-        return NextResponse.json({ error: "Session family is running" }, { status: 409 });
-      }
+      if (!family || family.root.transient) return jsonError("Session family not found", 404);
+      if (archived === true && familyHasMemberIn(family, new Set(getRunningRpcSessionIds()))) return jsonError("Session family is running", 409);
       await updateSidebarState([family.root.id], typeof pinned === "boolean" ? { pinned } : { archived: archived as boolean });
     }
     if (typeof name === "string") await renameRpcSession(id, filePath, name.trim());
@@ -212,7 +203,7 @@ export async function PATCH(
     invalidateSessionListCache();
     return NextResponse.json({ ok: true });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }
 

@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { resolveSessionPath, buildSessionContext, openSessionForRead } from "@/lib/session-reader";
 import { getRpcSession } from "@/lib/rpc-manager";
@@ -29,9 +30,7 @@ export async function GET(
     const rpc = getRpcSession(id);
     const liveRpc = rpc?.isAlive() ? rpc : undefined;
     const filePath = liveRpc ? null : await resolveSessionPath(id);
-    if (!liveRpc && !filePath) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
-    }
+    if (!liveRpc && !filePath) return jsonError("Session not found", 404);
 
     const sm = liveRpc?.inner.sessionManager ?? openSessionForRead(filePath!);
     // `before` is the oldest entry already on the client; fetch its ancestors
@@ -50,6 +49,6 @@ export async function GET(
 
     return NextResponse.json({ context, tail, before: before ?? null });
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }

@@ -1,3 +1,4 @@
+import { jsonError } from "@/lib/api-route";
 import { randomUUID } from "crypto";
 import { execFile } from "child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
@@ -5,7 +6,6 @@ import { tmpdir } from "os";
 import { basename, dirname, join } from "path";
 import { promisify } from "util";
 import { fileURLToPath, pathToFileURL } from "url";
-import { NextResponse } from "next/server";
 import { getSessionEntries, readSessionHeader, resolveSessionPath } from "@/lib/session-reader";
 import { buildSessionMarkdown } from "@/lib/session-export-markdown";
 import { skinExportHtml } from "@/lib/export-html-skin";
@@ -14,17 +14,13 @@ const execFileAsync = promisify(execFile);
 
 export const runtime = "nodejs";
 
-type PiCodingAgentModule = {
-  getPackageDir: () => string;
-};
-
 type ExportHtmlModule = {
   exportFromFile: (inputPath: string, outputPath: string) => Promise<string>;
 };
 
 async function getPiPackageDir(): Promise<string | null> {
   try {
-    const { getPackageDir } = (await import("@earendil-works/pi-coding-agent")) as PiCodingAgentModule;
+    const { getPackageDir } = await import("@earendil-works/pi-coding-agent");
     return getPackageDir();
   } catch {
     return null;
@@ -47,9 +43,7 @@ async function getPiCliPath(): Promise<string | null> {
   const candidates = new Set<string>();
   const packageDir = await getPiPackageDir();
 
-  if (packageDir) {
-    candidates.add(join(packageDir, "dist", "cli.js"));
-  }
+  if (packageDir) candidates.add(join(packageDir, "dist", "cli.js"));
 
   try {
     const resolver = (import.meta as ImportMeta & {
@@ -63,21 +57,9 @@ async function getPiCliPath(): Promise<string | null> {
     // Next.js production bundles can strip import.meta.resolve.
   }
 
-  candidates.add(
-    join(
-      process.cwd(),
-      "node_modules",
-      "@earendil-works",
-      "pi-coding-agent",
-      "dist",
-      "cli.js"
-    )
-  );
+  candidates.add(join(process.cwd(), "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js"));
 
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
+  return [...candidates].find((candidate) => existsSync(candidate)) ?? null;
 }
 
 async function exportSession(filePath: string, outputPath: string): Promise<void> {
@@ -116,9 +98,7 @@ export async function GET(
 
   try {
     const filePath = await resolveSessionPath(id);
-    if (!filePath) {
-      return NextResponse.json({ error: "Session not found" }, { status: 404 });
-    }
+    if (!filePath) return jsonError("Session not found", 404);
 
     if (format === "md" || format === "markdown") {
       const leafId = searchParams.get("leafId") || undefined;
@@ -132,9 +112,7 @@ export async function GET(
         createdAt: header?.timestamp,
         locale: searchParams.get("lang") ?? undefined,
       });
-      if (!result.ok) {
-        return NextResponse.json({ error: result.error }, { status: 422 });
-      }
+      if (!result.ok) return jsonError(result.error, 422);
       return new Response(result.markdown, {
         headers: {
           "Content-Type": "text/markdown; charset=utf-8",
@@ -169,6 +147,6 @@ export async function GET(
       rmSync(tempDir, { recursive: true, force: true });
     }
   } catch (error) {
-    return NextResponse.json({ error: String(error) }, { status: 500 });
+    return jsonError(String(error), 500);
   }
 }

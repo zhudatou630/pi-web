@@ -1,29 +1,27 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeJiti, makeTempDir } from "../../../../lib/__fixtures__/test-helpers.mjs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { createJiti } from "jiti";
 import { ProjectTrustStore, SettingsManager } from "@earendil-works/pi-coding-agent";
 
-const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const jiti = makeJiti(import.meta.url);
 const { GET, PUT } = await jiti.import("./route.ts");
 const { allowFileRoot } = await jiti.import("../../../../lib/file-access.ts");
 const { resolveVisibleModels } = await jiti.import("../../../../lib/model-scope.ts");
 
 // All settings, credentials and trust records belong to this fixture.
 test("clearing project rules keeps an unrestricted override; clearing global rules removes the key", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-model-scope-layers-"));
+  const root = makeTempDir(t, "pi-model-scope-layers-");
   const agentDir = join(root, "agent");
   const cwd = join(root, "project");
   await Promise.all([mkdir(agentDir), mkdir(join(cwd, ".pi"), { recursive: true })]);
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = agentDir;
-  t.after(async () => {
+  t.after(() => {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previous;
     delete globalThis.__piModelsConfigReadServices;
-    await rm(root, { recursive: true, force: true });
   });
   allowFileRoot(cwd);
   new ProjectTrustStore(agentDir).set(cwd, true);
