@@ -133,7 +133,7 @@ test("a running ! draft offers Send without a misleading steering menu", () => {
 test("keeps the main composer compact in idle and streaming states", () => {
   for (const isStreaming of [false, true]) {
     const html = renderInput({ onSteer() {}, onFollowUp() {}, isStreaming });
-    assert.match(html, /<textarea[^>]*rows="1"[^>]*min-height:24px;max-height:max\(200px, calc\(var\(--app-viewport-height, 100dvh\) \* 0\.3\)\)/);
+    assert.match(html, /<textarea[^>]*rows="1"[^>]*min-height:24px;max-height:200px/);
     assert.match(html, /class="chat-input-composer"[\s\S]*class="chat-input-dock"/);
     assert.equal((html.match(/class="composer-send[" ]/g) ?? []).length, 1);
     assert.match(html, new RegExp(`class="composer-send${isStreaming ? " is-stop" : ""}" aria-label="${isStreaming ? "Stop" : "Send"}"`));
@@ -961,12 +961,33 @@ test("native paste recovery leaves edits, a detached textarea and prevented past
     [{ ...ta, isConnected: false }, ta, "draft", false]]) assert.equal(canRecoverNativePaste(...args), false);
 });
 
-test("a capped textarea grows when the available height grows", () => {
-  const textarea = { style: {}, value: "long draft", scrollHeight: 285 };
-  for (const [cap, height, overflowY] of [[300, 285, "hidden"], [225, 225, "auto"], [300, 285, "hidden"], [NaN, 200, "auto"]]) {
-    measureComposerTextarea(textarea, cap);
-    assert.deepEqual(textarea.style, { height: height + "px", overflowY });
-  }
+test("composer textarea caps at 200px and shrinks back when cleared", () => {
+  let heightSets = 0;
+  let contentHeight = 285;
+  const style = {
+    overflowY: "",
+    _height: "",
+    get height() { return this._height; },
+    set height(v) { heightSets += 1; this._height = v; },
+  };
+  const textarea = {
+    style,
+    value: "long draft",
+    get scrollHeight() { return style._height === "auto" ? contentHeight : Math.max(contentHeight, 200); },
+  };
+  measureComposerTextarea(textarea);
+  assert.deepEqual({ height: style.height, overflowY: style.overflowY }, { height: "200px", overflowY: "auto" });
+
+  // Already capped and overflowing: skip collapsing to auto so the caret stays in view.
+  const setsBefore = heightSets;
+  measureComposerTextarea(textarea);
+  assert.equal(heightSets, setsBefore);
+
+  // Clearing the draft always shrinks back to single-line height.
+  textarea.value = "";
+  contentHeight = 24;
+  measureComposerTextarea(textarea);
+  assert.deepEqual({ height: style.height, overflowY: style.overflowY }, { height: "24px", overflowY: "hidden" });
 });
 
 test("prompt image selection reserves slots and rejects oversized and non-image files", () => {

@@ -157,7 +157,7 @@ const TOOL_PRESET_MAP: Record<ToolPresetLabel, ToolPreset> = {
   full: "full",
 };
 const COMPOSITION_END_ENTER_GRACE_MS = 100;
-const COMPOSER_MAX_HEIGHT = "max(200px, calc(var(--app-viewport-height, 100dvh) * 0.3))";
+const COMPOSER_MAX_HEIGHT = 200;
 const TEXT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const ANCHORED_MENU_GAP = 8;
 
@@ -404,12 +404,11 @@ function focusTextareaAt(ref: React.RefObject<HTMLTextAreaElement | null>, posit
   });
 }
 
-export function measureComposerTextarea(ta: HTMLTextAreaElement, resolvedMaxHeight: number): void {
-  const maxHeight = Number.isFinite(resolvedMaxHeight) ? resolvedMaxHeight : 200;
+export function measureComposerTextarea(ta: HTMLTextAreaElement): void {
   // Already at max and still overflowing: the height cannot change. Collapsing anyway forces
   // a layout at full content height, where the browser's pending scroll-to-caret finds the
   // caret visible, so a new last line stayed hidden below.
-  if (ta.style.overflowY === "auto" && Number.parseFloat(ta.style.height) === maxHeight && ta.scrollHeight > maxHeight) return;
+  if (ta.value && ta.style.height === `${COMPOSER_MAX_HEIGHT}px` && ta.scrollHeight > COMPOSER_MAX_HEIGHT) return;
   // Measure without a scrollbar: the fine-pointer ::-webkit-scrollbar takes
   // 5px of layout width, which would wrap a nearly-full last line during
   // measurement and leave a phantom blank line afterwards.
@@ -422,8 +421,8 @@ export function measureComposerTextarea(ta: HTMLTextAreaElement, resolvedMaxHeig
   // Measure even when empty: scrollHeight is an integer, so leaving an empty draft at its
   // fractional natural height (15px × 1.5) made the first keystroke grow the composer.
   const height = ta.scrollHeight;
-  ta.style.height = `${Math.min(height, maxHeight)}px`;
-  if (height > maxHeight) ta.style.overflowY = "auto";
+  ta.style.height = `${Math.min(height, COMPOSER_MAX_HEIGHT)}px`;
+  if (height > COMPOSER_MAX_HEIGHT) ta.style.overflowY = "auto";
   if (row) row.style.minHeight = "";
 }
 
@@ -1349,8 +1348,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, [applyComposerDraft, draftKey, onDraftChange]);
 
   const resizeTextarea = useCallback(() => {
-    const ta = textareaRef.current;
-    if (ta) measureComposerTextarea(ta, typeof getComputedStyle === "function" ? Number.parseFloat(getComputedStyle(ta).maxHeight) : NaN);
+    if (textareaRef.current) measureComposerTextarea(textareaRef.current);
   }, []);
 
   useLayoutEffect(resizeTextarea, [value, fontSize, resizeTextarea]);
@@ -1360,27 +1358,13 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (!ta) return;
     let previousWidth = -1;
     const observer = new ResizeObserver(([entry]) => {
-      const clipped = Boolean(ta.value) && ta.style.overflowY === "hidden" && ta.scrollHeight > ta.clientHeight;
-      if (entry.contentRect.width === previousWidth && !clipped) return;
+      // Height updates also notify the observer; only remeasure on width changes.
+      if (entry.contentRect.width === previousWidth) return;
       previousWidth = entry.contentRect.width;
       resizeTextarea();
     });
     observer.observe(ta);
-    const viewport = window.visualViewport;
-    let frame = 0;
-    const onResize = () => {
-      cancelAnimationFrame(frame);
-      // The viewport hook updates the height token in its own animation frame.
-      frame = requestAnimationFrame(() => { frame = requestAnimationFrame(resizeTextarea); });
-    };
-    window.addEventListener("resize", onResize);
-    viewport?.addEventListener("resize", onResize);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", onResize);
-      viewport?.removeEventListener("resize", onResize);
-      cancelAnimationFrame(frame);
-    };
+    return () => observer.disconnect();
   }, [resizeTextarea]);
 
   useEffect(() => {
