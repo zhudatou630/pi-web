@@ -9,8 +9,7 @@ import type {
   UserBashEvent,
   UserBashEventResult,
 } from "@earendil-works/pi-coding-agent";
-import type { ModelTiming } from "./model-timing";
-import type { TokenCounts } from "./types";
+import type { SessionFileStats } from "./session-stats";
 import type {
   AgentMessage as PiAgentMessage,
   AgentTurnContext,
@@ -45,21 +44,13 @@ export interface NavigateTreeResult {
   aborted?: boolean;
 }
 
-export interface SessionStatsInfo {
+export interface SessionStatsInfo extends Omit<SessionFileStats, "costs" | "timing"> {
   sessionFile?: string;
   sessionId: string;
   sessionName?: string;
-  userMessages: number;
-  assistantMessages: number;
-  toolCalls: number;
-  toolResults: number;
-  totalMessages: number;
-  tokens: TokenCounts & { total: number };
-  cost: number;
-  /** Per-token-class cost; the SDK stats omit it, pi-web adds it. */
-  costs?: TokenCounts;
-  /** pi-web's locally measured model latency (`lib/model-timing.ts`). */
-  timing?: ModelTiming;
+  /** The SDK stats omit these; pi-web adds them. */
+  costs?: SessionFileStats["costs"];
+  timing?: SessionFileStats["timing"];
   contextUsage?: ContextUsage;
   /** Estimated active time across all entries in the session file. */
   totalActiveMs?: number;

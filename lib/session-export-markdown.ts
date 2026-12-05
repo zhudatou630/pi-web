@@ -1,4 +1,5 @@
 import { partitionAssistantMessage } from "./message-display";
+import { resolveEntryBranch } from "./session-reader";
 import { truncateText } from "./truncate-text";
 import type { AssistantMessage } from "./types";
 
@@ -60,7 +61,7 @@ export function buildSessionMarkdown(
   entries: readonly SessionMarkdownExportEntry[],
   options: SessionMarkdownExportOptions = {},
 ): SessionMarkdownExportResult {
-  const branch = activeBranch(entries, options.leafId);
+  const { chain: branch } = resolveEntryBranch(entries, options.leafId, true);
   const rounds = buildRounds(branch);
   if (rounds.length === 0) return { ok: false, error: "empty" };
 
@@ -155,22 +156,6 @@ function normalizeTimezoneOffset(value: number | null | undefined): number | nul
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   const rounded = Math.round(value);
   return Math.abs(rounded) <= MAX_TIMEZONE_OFFSET_MINUTES ? rounded : null;
-}
-
-function activeBranch(
-  entries: readonly SessionMarkdownExportEntry[],
-  leafId?: string | null,
-): SessionMarkdownExportEntry[] {
-  if (entries.length === 0) return [];
-  const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  let current: SessionMarkdownExportEntry | undefined = (leafId ? byId.get(leafId) : undefined) ?? entries.at(-1);
-  const chain: SessionMarkdownExportEntry[] = [];
-  while (current) {
-    chain.push(current);
-    current = current.parentId ? byId.get(current.parentId) : undefined;
-  }
-  chain.reverse();
-  return chain;
 }
 
 function sessionNameFromEntries(entries: readonly SessionMarkdownExportEntry[]): string | undefined {

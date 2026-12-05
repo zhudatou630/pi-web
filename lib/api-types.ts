@@ -68,7 +68,8 @@ export interface SkillSearchResult {
   url: string;
 }
 
-export type SkillInstallScope = "global" | "project";
+export type ConfigScope = "global" | "project";
+export type SkillInstallScope = ConfigScope;
 
 export interface SkillInstallInfo {
   package: string;
@@ -82,11 +83,7 @@ export interface SkillInstallInfo {
   canCheckForUpdates: boolean;
 }
 
-export type SkillUpdateState =
-  | "up-to-date"
-  | "update-available"
-  | "unsupported"
-  | "error";
+export type SkillUpdateState = "up-to-date" | "update-available" | "unsupported" | "error";
 
 export interface SkillUpdateResult {
   package: string;
@@ -143,7 +140,7 @@ export interface PushConfigResponse {
   publicKey: string;
 }
 
-export type PluginScope = "global" | "project";
+export type PluginScope = ConfigScope;
 /** Per-project override of a global resource, same states as `pi config --local`. */
 export type ProjectOverride = "inherit" | "load" | "unload";
 export type PluginResourceKind = "extension" | "skill" | "prompt" | "theme";

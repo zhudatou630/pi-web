@@ -1,8 +1,5 @@
 import { getGlobalSingleton } from "./server-singleton";
-import {
-  SessionManager,
-  getAgentDir,
-} from "@earendil-works/pi-coding-agent";
+import { SessionManager, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { closeSync, createReadStream, type Dirent, fstatSync, openSync, readSync, statSync } from "fs";
 import { readdir, stat } from "fs/promises";
 import { createInterface } from "node:readline";
@@ -11,9 +8,8 @@ import type { AgentMessage, ImageContent, SessionEntry, SessionHeader, SessionIn
 import type { AgentSessionWrapper } from "./rpc-manager";
 import { normalizeToolCalls, projectMessageForBrowser } from "./normalize";
 import { getMessageGroupBoundaries, getThinkingPreview, isMessageGroupBoundary, type MessageGroupMessage } from "./message-display";
-import { samePath } from "./paths";
+import { samePath, sessionPathKey } from "./paths";
 import { projectIdentityKey } from "./project-identity";
-import { sessionPathKey } from "./paths";
 import { skillExpansionToCommand } from "./slash-display";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./image-attachments";
 import { resolveProject, type ProjectInfo } from "./worktree";
@@ -584,18 +580,22 @@ function getSessionSettingsFromBranch(branch: SessionEntry[]): Pick<SessionConte
   };
 }
 
-function walkEntryBranch(entries: SessionEntry[], leafId: string | null | undefined, visit: (entry: SessionEntry) => void) {
-  const byId = new Map<string, SessionEntry>();
+type BranchEntry = { id: string; parentId?: string | null };
+
+function walkEntryBranch<T extends BranchEntry>(entries: readonly T[], leafId: string | null | undefined, visit: (entry: T) => void, fallbackToLatest = false) {
+  const byId = new Map<string, T>();
   for (const entry of entries) byId.set(entry.id, entry);
-  for (let entry = leafId ? byId.get(leafId) : entries.at(-1); entry; entry = entry.parentId ? byId.get(entry.parentId) : undefined) {
+  const leaf = leafId ? byId.get(leafId) : entries.at(-1);
+  for (let entry = leaf ?? (fallbackToLatest ? entries.at(-1) : undefined); entry; entry = entry.parentId ? byId.get(entry.parentId) : undefined) {
     visit(entry);
   }
   return byId;
 }
 
-function resolveBranchEntries(entries: SessionEntry[], leafId: string | null) {
-  const chain: SessionEntry[] = [];
-  const byId = walkEntryBranch(entries, leafId, (entry) => chain.push(entry));
+/** Omitted leaves use the newest entry; only export falls back when a requested leaf is missing. */
+export function resolveEntryBranch<T extends BranchEntry>(entries: readonly T[], leafId?: string | null, fallbackToLatest = false) {
+  const chain: T[] = [];
+  const byId = walkEntryBranch(entries, leafId, (entry) => chain.push(entry), fallbackToLatest);
   return { byId, chain: chain.reverse() };
 }
 
@@ -632,12 +632,10 @@ export function buildSessionContext(
   const { tail, excludeLeaf } = options;
   // History pages retain the original branch order, including compacted messages.
   // SDK context filtering can drop a page's messages when firstKeptEntryId is outside it.
-  const resolved = leafId === null ? null : resolveBranchEntries(entries, leafId ?? null);
+  const resolved = leafId === null ? null : resolveEntryBranch(entries, leafId);
   const fullChain = resolved?.chain ?? [];
   const pageChain = excludeLeaf ? fullChain.slice(0, -1) : fullChain;
-  const sliced = leafId === null
-    ? []
-    : sliceBranchTail(pageChain, tail && tail > 0 ? tail : pageChain.length);
+  const sliced = sliceBranchTail(pageChain, tail && tail > 0 ? tail : 0);
   const hasMore = Boolean(tail && tail > 0 && sliced[0]?.parentId);
 
   // Convert messages and their IDs together to keep fork/navigation targets aligned.
@@ -683,7 +681,7 @@ export function buildSessionContext(
     entryIds,
     oldestEntryId: sliced[0]?.id ?? null,
     hasMore,
-    ...(leafId === null ? { thinkingLevel: "off", model: null } : getSessionSettingsFromBranch(fullChain)),
+    ...getSessionSettingsFromBranch(fullChain),
   };
 }
 
@@ -776,12 +774,10 @@ export function sliceActiveBranch(
   excludeLeaf = false,
 ): SessionEntry[] {
   if (tail <= 0) return entries;
-  const { chain } = resolveBranchEntries(entries, leafId);
+  const { chain } = resolveEntryBranch(entries, leafId);
   // Pagination: `before` is the oldest entry already loaded, so the next page
   // must start at its parent to avoid duplicating `before` when prepended.
-  const activeChain = excludeLeaf ? chain.slice(0, -1) : chain;
-  if (activeChain.length === 0) return [];
-  return sliceBranchTail(activeChain, tail);
+  return sliceBranchTail(excludeLeaf ? chain.slice(0, -1) : chain, tail);
 }
 function parseEntryTimestamp(timestamp: string): number | undefined {
   const parsed = Date.parse(timestamp);

@@ -82,19 +82,10 @@ export async function resolveVisibleModels(
   signal?: AbortSignal,
 ): Promise<ModelScopeResult> {
   const cleaned = (patterns ?? []).map((pattern) => pattern.trim()).filter(Boolean);
-  if (cleaned.length === 0) {
-    const available = await modelRuntime.getAvailable(undefined, { signal });
-    return {
-      visible: available,
-      available,
-      scopedModels: [],
-      thinkingLevelPins: {},
-      warnings: [],
-      ambiguous: [],
-    };
-  }
-
   const available = await modelRuntime.getAvailable(undefined, { signal });
+  if (!cleaned.length) {
+    return { visible: available, available, scopedModels: [], thinkingLevelPins: {}, warnings: [], ambiguous: [] };
+  }
   const snapshotRuntime = {
     getAvailable: async () => available,
   } as ModelRuntime;
@@ -116,17 +107,6 @@ export async function resolveVisibleModels(
       || !isSuppressibleUnmatchedGlob(diagnostic.pattern)
     ))
     .map((diagnostic) => diagnostic.message);
-  if (scopedModels.length === 0) {
-    return {
-      visible: available,
-      available,
-      scopedModels: [],
-      thinkingLevelPins: {},
-      warnings,
-      ambiguous,
-    };
-  }
-
   // `anthropic/*:high` pins a thinking level on every model the glob matched.
   // pi applies the pin of the model a new session starts with; report them all
   // so the client can look up whichever model it pre-selects.
@@ -137,7 +117,7 @@ export async function resolveVisibleModels(
     }
   }
   return {
-    visible: scopedModels.map((scoped) => scoped.model),
+    visible: scopedModels.length ? scopedModels.map((scoped) => scoped.model) : available,
     available,
     scopedModels,
     thinkingLevelPins,
