@@ -1012,3 +1012,32 @@ test("streamed thinking survives assignment of its persisted entry ID, not a new
     assert.equal(shouldResetThinkingSource(saved, next), true);
   }
 });
+
+test("message action menus clamp within the viewport and flip above near the bottom edge", async () => {
+  const { computeActionMenuPosition } = await jitiJsx.import("@/components/MessageActionMenu.tsx");
+  assert.deepEqual(
+    computeActionMenuPosition({
+      trigger: { top: 100, bottom: 122, left: 40, right: 62 },
+      menu: { width: 150, height: 62 },
+      viewport: { width: 800, height: 600 },
+    }),
+    { top: 126, left: 40 },
+  );
+  assert.deepEqual(
+    computeActionMenuPosition({
+      trigger: { top: 560, bottom: 582, left: 320, right: 342 },
+      menu: { width: 150, height: 62 },
+      viewport: { width: 390, height: 600 },
+    }),
+    { top: 494, left: 232 },
+  );
+});
+
+test("assistant answer footer renders export-excluded menu triggers for copy and export image", () => {
+  const html = renderMsg(
+    { role: "assistant", content: [{ type: "text", text: "Hello world" }], timestamp: 1700000000000 },
+    { isTurnEnd: true },
+  );
+  assert.match(html, /data-export-exclude=""[^>]*><button[^>]*aria-haspopup="menu"[^>]*title="Copy message"/);
+  assert.match(html, /data-export-exclude=""[^>]*><button[^>]*aria-haspopup="menu"[^>]*title="Export as image"/);
+});

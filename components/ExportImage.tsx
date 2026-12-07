@@ -1,10 +1,11 @@
 "use client";
 
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useRef, useState } from "react";
 import type { NoticeType } from "@/hooks/useAgentSession";
 import { useConfirm } from "@/hooks/useConfirm";
 import { useI18n } from "@/hooks/useI18n";
-import { exportMessageImage, type MessageImageResult } from "@/lib/message-image";
+import { exportMessageImage, type ExportMessageImageOptions, type MessageImageResult } from "@/lib/message-image";
+import { PENDING_SHARE_MS } from "@/lib/save-file";
 
 /** Chat-level toasts; message actions report their outcome through it. */
 export const MessageNoticeContext = createContext<((notice: { message: string; type?: NoticeType }) => void) | null>(null);
@@ -15,15 +16,23 @@ export function useExportImage() {
   const confirm = useConfirm();
   const addNotice = useContext(MessageNoticeContext);
   const [state, setState] = useState<"idle" | "busy" | MessageImageResult>("idle");
+  const pendingRetryRef = useRef<{
+    el: HTMLElement;
+    fileName: string;
+    options?: ExportMessageImageOptions;
+    at: number;
+  } | null>(null);
   const done = state !== "idle" && state !== "busy";
 
-  const run = (el: HTMLElement | null, fileName: string) => {
+  const run = (el: HTMLElement | null, fileName: string, options?: ExportMessageImageOptions) => {
     if (!el || state === "busy") return;
+    pendingRetryRef.current = null;
     setState("busy");
-    exportMessageImage(el, fileName).then(
+    exportMessageImage(el, fileName, options).then(
       (result) => {
         if (result === "canceled") return setState("idle");
         if (result === "retry") {
+          pendingRetryRef.current = { el, fileName, options, at: Date.now() };
           setState("idle");
           addNotice?.({ type: "info", message: t("i18n.imageTapToShare") });
           return;
@@ -43,8 +52,18 @@ export function useExportImage() {
     );
   };
 
+  /** Immediately invoke a prepared share-sheet retry on the next tap, skipping menu selection. */
+  const retryPendingShare = (): boolean => {
+    const pending = pendingRetryRef.current;
+    if (!pending) return false;
+    pendingRetryRef.current = null;
+    if (Date.now() - pending.at >= PENDING_SHARE_MS || !pending.el.isConnected) return false;
+    run(pending.el, pending.fileName, pending.options);
+    return true;
+  };
+
   const title = state === "copied" ? t("i18n.imageCopied") : state === "downloaded" ? t("i18n.imageDownloaded") : t("i18n.exportImage");
-  return { busy: state === "busy", done, title, run };
+  return { busy: state === "busy", done, title, run, retryPendingShare };
 }
 
 export function ExportImageIcon({ done, size = 12 }: { done: boolean; size?: number }) {

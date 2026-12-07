@@ -34,7 +34,7 @@ async function shareFile(file: File): Promise<"shared" | "canceled" | "unavailab
 }
 
 // Callers put whatever changes the file into the key; the age limit only drops abandoned retries.
-const PENDING_SHARE_MS = 30_000;
+export const PENDING_SHARE_MS = 30_000;
 let pendingShare: { key: string; file: File; at: number } | null = null;
 
 /**

@@ -3,8 +3,20 @@ import { downloadBlob, prefersShareSheet, shareProducedFile } from "./save-file"
 import { createBooleanPreference } from "./boolean-preference";
 
 export type MessageImageResult = "copied" | "shared" | "downloaded" | "canceled" | "retry";
+export type MessageImageLayout = "mobile" | "desktop";
+
+export interface ExportMessageImageOptions {
+  layout?: MessageImageLayout;
+}
+
+// Fixed content widths keep exported images consistent across phones and browser window sizes.
+const EXPORT_IMAGE_WIDTHS: Record<MessageImageLayout, number> = {
+  mobile: 390,
+  desktop: 820,
+};
 
 const PADDING = 24;
+const IMAGE_DECODE_TIMEOUT_MS = 3_000;
 // Canvas limits: Chrome stops rendering past ~16k px per side, iOS Safari past
 // 16.7M px in total. Scale down just enough to stay under both.
 const MAX_CANVAS_SIDE = 16000;
@@ -15,16 +27,23 @@ const EXCLUDE = ".markdown-code-actions, .markdown-table-actions, .message-actio
 // then paints a classic scrollbar inside a table/code wrapper's fixed height, covering
 // its last row. A picture cannot scroll, so hide scrollbars and edge masks only in
 // the clone; !important beats the inline copies (including an active scroll animation).
-const EXPORT_CSS = "*{scrollbar-width:none!important;mask-image:none!important;-webkit-mask-image:none!important;animation:none!important}*::-webkit-scrollbar{display:none!important}"
-  // Wide tables and code blocks scroll on screen; a picture cannot, so they unfold to full width
-  // (the bordered box grows with them) while the prose keeps its on-screen line length.
-  + ".markdown-table-frame,.markdown-table-wrap,.markdown-code-block{width:max-content!important;min-width:100%!important;max-width:none!important;overflow:visible!important}"
+const EXPORT_CSS_BASE = "*{scrollbar-width:none!important;mask-image:none!important;-webkit-mask-image:none!important;animation:none!important}*::-webkit-scrollbar{display:none!important}"
   // flow-root keeps the block formatting context overflow:hidden gave, so margins and height stay put.
   + ".markdown-body{overflow:visible!important;display:flow-root!important}"
-  + ".markdown-code-block>*{width:auto!important}.markdown-code-block .markdown-code-line{width:auto!important}.markdown-code-block pre{overflow:visible!important}"
   // A diagram preview scrolls vertically past min(600px, 60dvh); the picture shows all of it.
   + ".mermaid-preview-button{max-height:none!important;overflow:visible!important}";
-const SCROLLERS = ".markdown-table-wrap, .markdown-code-block pre";
+// Wide tables and code blocks scroll on screen; a picture cannot, so desktop/raw exports unfold
+// both to full width (the bordered box grows with them) while prose keeps its line length.
+const EXPORT_CSS_DESKTOP = EXPORT_CSS_BASE
+  + ".markdown-table-frame,.markdown-table-wrap,.markdown-code-block{width:max-content!important;min-width:100%!important;max-width:none!important;overflow:visible!important}"
+  + ".markdown-code-block>*{width:auto!important}.markdown-code-block .markdown-code-line{width:auto!important}.markdown-code-block pre{overflow:visible!important}";
+// Mobile exports wrap code blocks to preserve the phone portrait proportion while still
+// letting wide tables expand so columns do not collapse into unreadable slivers.
+const EXPORT_CSS_MOBILE = EXPORT_CSS_BASE
+  + ".markdown-table-frame,.markdown-table-wrap{width:max-content!important;min-width:100%!important;max-width:none!important;overflow:visible!important}"
+  + ".markdown-code-block,.markdown-code-block pre{overflow:visible!important}";
+const DESKTOP_SCROLLERS = ".markdown-table-wrap, .markdown-code-block pre";
+const MOBILE_SCROLLERS = ".markdown-table-wrap";
 const V_SCROLLERS = ".mermaid-preview-button";
 const footerPreference = createBooleanPreference("pi-export-image-footer", false);
 // Printable ASCII plus the list bullet, so markers and digits drawn outside the text still resolve.
@@ -107,8 +126,13 @@ function exportedHeight(el: HTMLElement, footer: HTMLElement | null): number {
 }
 
 // Extra canvas width the unfolded scrollers need beyond the message's own width.
-function overflowWidth(el: HTMLElement): number {
-  return Math.max(0, ...[...el.querySelectorAll(SCROLLERS)].map((node) => node.scrollWidth - node.clientWidth));
+function overflowWidth(el: HTMLElement, layout?: MessageImageLayout): number {
+  const selector = layout === "mobile" ? MOBILE_SCROLLERS : DESKTOP_SCROLLERS;
+  return Math.max(0, ...[...el.querySelectorAll(selector)].map((node) => node.scrollWidth - node.clientWidth));
+}
+
+function exportCssForLayout(layout?: MessageImageLayout): string {
+  return layout === "mobile" ? EXPORT_CSS_MOBILE : EXPORT_CSS_DESKTOP;
 }
 
 // Extra canvas height the unfolded diagram previews add; they stack, so their overflows sum.
@@ -119,46 +143,121 @@ function overflowHeight(el: HTMLElement): number {
     .reduce((sum, node) => sum + node.scrollHeight - node.clientHeight, 0);
 }
 
-async function renderPng(el: HTMLElement): Promise<Blob> {
+// Reflow an off-screen clone at a fixed target width so mobile/desktop exports look identical
+// regardless of the current viewport, without mutating or jumping the visible chat DOM.
+async function withStagedElement<T>(
+  el: HTMLElement,
+  layout: MessageImageLayout | undefined,
+  run: (target: HTMLElement) => Promise<T>,
+): Promise<T> {
+  if (!layout) return run(el);
+  const targetWidth = EXPORT_IMAGE_WIDTHS[layout];
+  const host = document.createElement("div");
+  host.setAttribute("aria-hidden", "true");
+  host.setAttribute("data-export-stage", layout);
+  host.inert = true;
+  host.style.cssText = [
+    "position: fixed",
+    "left: -99999px",
+    "top: 0",
+    `width: ${targetWidth}px`,
+    `min-width: ${targetWidth}px`,
+    `max-width: ${targetWidth}px`,
+    "margin: 0",
+    "padding: 0",
+    "border: 0",
+    "pointer-events: none",
+    "z-index: -1",
+  ].join(";");
+
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone.style.width = "100%";
+  clone.style.maxWidth = "none";
+  clone.style.minWidth = "0";
+  clone.style.margin = "0";
+  clone.style.boxSizing = "border-box";
+  // Off-screen clones never enter the viewport, so eager-load any lazy images before decoding.
+  for (const img of clone.querySelectorAll("img")) img.loading = "eager";
+  host.appendChild(clone);
+
+  const mountParent = el.closest<HTMLElement>(".chat-content") ?? document.body;
+  mountParent.appendChild(host);
+  try {
+    const pendingImages = [...clone.querySelectorAll("img")].filter((img) => !img.complete);
+    if (pendingImages.length > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all(pendingImages.map((img) => img.decode?.().catch(() => {}) ?? Promise.resolve())),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, IMAGE_DECODE_TIMEOUT_MS);
+        }),
+      ]);
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    return await run(clone);
+  } finally {
+    host.remove();
+  }
+}
+
+async function renderPng(el: HTMLElement, layout?: MessageImageLayout): Promise<Blob> {
   const { toBlob } = await import("html-to-image");
-  const footer = isExportImageFooterEnabled() ? null : el.querySelector<HTMLElement>("[data-answer-footer]");
-  // The export padding replaces the element's own (a diagram's), so only its content box is kept.
-  const own = getComputedStyle(el);
-  const width = el.offsetWidth - parseFloat(own.paddingLeft) - parseFloat(own.paddingRight) + overflowWidth(el) + PADDING * 2;
-  const height = exportedHeight(el, footer) + overflowHeight(el) - parseFloat(own.paddingTop) - parseFloat(own.paddingBottom) + PADDING * 2;
-  const pixelRatio = exportPixelRatio(width, height);
-  const blob = await toBlob(el, {
-    width,
-    height,
-    pixelRatio,
-    // Remote diagram images suppress the referrer when the exporter re-fetches them too.
-    fetchRequestInit: { referrerPolicy: "no-referrer" },
-    // A diagram keeps its own panel color (its edge labels are painted to match); a message has none, so the page's.
-    backgroundColor: own.backgroundColor !== "rgba(0, 0, 0, 0)" ? own.backgroundColor : getComputedStyle(document.body).backgroundColor,
-    // fontEmbedCSS is injected as a <style> inside the clone, so it carries the export CSS too.
-    fontEmbedCSS: EXPORT_CSS + await buildFontEmbedCSS(el),
-    style: { margin: "0", padding: `${PADDING}px`, boxSizing: "border-box" },
-    filter: (node) => !(node instanceof Element && (node.matches(EXCLUDE) || node === footer)),
+  return withStagedElement(el, layout, async (target) => {
+    const footer = isExportImageFooterEnabled() ? null : target.querySelector<HTMLElement>("[data-answer-footer]");
+    // The export padding replaces the element's own (a diagram's), so only its content box is kept.
+    const own = getComputedStyle(target);
+    const width = target.offsetWidth - parseFloat(own.paddingLeft) - parseFloat(own.paddingRight) + overflowWidth(target, layout) + PADDING * 2;
+    const height = exportedHeight(target, footer) + overflowHeight(target) - parseFloat(own.paddingTop) - parseFloat(own.paddingBottom) + PADDING * 2;
+    const pixelRatio = exportPixelRatio(width, height);
+    const blob = await toBlob(target, {
+      width,
+      height,
+      pixelRatio,
+      // Remote diagram images suppress the referrer when the exporter re-fetches them too.
+      fetchRequestInit: { referrerPolicy: "no-referrer" },
+      // A diagram keeps its own panel color (its edge labels are painted to match); a message has none, so the page's.
+      backgroundColor: own.backgroundColor !== "rgba(0, 0, 0, 0)" ? own.backgroundColor : getComputedStyle(document.body).backgroundColor,
+      // fontEmbedCSS is injected as a <style> inside the clone, so it carries the export CSS too.
+      fontEmbedCSS: exportCssForLayout(layout) + await buildFontEmbedCSS(target),
+      style: { margin: "0", padding: `${PADDING}px`, boxSizing: "border-box" },
+      filter: (node) => !(node instanceof Element && (node.matches(EXCLUDE) || node === footer)),
+    });
+    if (!blob) throw new Error("Failed to render message image");
+    return blob;
   });
-  if (!blob) throw new Error("Failed to render message image");
-  return blob;
 }
 
 // Touch devices get the share sheet; desktops get the clipboard; download is the fallback.
-export async function exportMessageImage(el: HTMLElement, fileName: string): Promise<MessageImageResult> {
+export async function exportMessageImage(
+  el: HTMLElement,
+  fileName: string,
+  options?: ExportMessageImageOptions,
+): Promise<MessageImageResult> {
+  const layout = options?.layout;
   if (prefersShareSheet()) {
     const root = document.documentElement;
     // Everything that changes the rendered image, so a retry never shares an outdated one.
-    const renderKey = [fileName, isExportImageFooterEnabled(), el.offsetWidth, overflowWidth(el), el.offsetHeight, overflowHeight(el), getComputedStyle(el).fontSize, root.className, JSON.stringify(root.dataset)].join("|");
+    const renderKey = [
+      fileName,
+      layout ?? "auto",
+      isExportImageFooterEnabled(),
+      el.offsetWidth,
+      overflowWidth(el, layout),
+      el.offsetHeight,
+      overflowHeight(el),
+      getComputedStyle(el).fontSize,
+      root.className,
+      JSON.stringify(root.dataset),
+    ].join("|");
     const { result, file } = await shareProducedFile(
       renderKey,
-      async () => new File([await renderPng(el)], fileName, { type: "image/png" }),
+      async () => new File([await renderPng(el, layout)], fileName, { type: "image/png" }),
     );
     if (result !== "unavailable") return result;
     downloadBlob(file, fileName);
     return "downloaded";
   }
-  const png = renderPng(el);
+  const png = renderPng(el, layout);
   if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
     try {
       // Pass the pending blob so Safari still sees the write inside the click gesture.

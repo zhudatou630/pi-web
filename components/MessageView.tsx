@@ -1,7 +1,7 @@
 "use client";
 
 import type { MessageKey } from "@/lib/i18n/types";
-import { memo, useState, useRef, useEffect, useLayoutEffect, useMemo, useId, type CSSProperties, type ReactNode } from "react";
+import { memo, useContext, useState, useRef, useEffect, useLayoutEffect, useMemo, useId, type CSSProperties, type ReactNode } from "react";
 import { parseStreamingJson } from "@earendil-works/pi-ai";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
 import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
@@ -23,7 +23,10 @@ import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { usePrismLanguage, usePrismLanguages } from "@/hooks/usePrismLanguages";
 import { useTheme } from "@/hooks/useTheme";
-import { ExportImageIcon, useExportImage } from "./ExportImage";
+import { ExportImageIcon, MessageNoticeContext, useExportImage } from "./ExportImage";
+import { MessageActionMenu } from "./MessageActionMenu";
+import { markdownToPlainText } from "@/lib/markdown-plain-text";
+import type { MessageImageLayout } from "@/lib/message-image";
 import { formatDuration } from "@/lib/i18n/format";
 import { toolClockMs, type ToolClock, type ToolClocks } from "@/lib/tool-clock";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
@@ -807,6 +810,7 @@ function AssistantMessageView({
   compactError,
 }: Omit<Props, "message" | "forkEntryId" | "searchTarget" | "onFork" | "forking" | "prevAssistantEntryId" | "onEditContent" | "onCancelEdit" | "isEditing" | "expandOutput"> & { message: AssistantMessage }) {
   const { t, locale } = useI18n();
+  const addNotice = useContext(MessageNoticeContext);
   const [copied, setCopied] = useState(false);
   const image = useExportImage();
   const rootRef = useRef<HTMLDivElement>(null);
@@ -845,15 +849,26 @@ function AssistantMessageView({
   const duration = isTurnEnd && !isStreaming && turnDurationSeconds ? formatDuration(turnDurationSeconds, t) : null;
   const timing = isTurnEnd && !isStreaming ? turnTiming ?? null : null;
   const showFooter = aborted || steered || (isTurnEnd && !isStreaming && Boolean(modelLabel || duration || time || hasTextContent));
-  const copyContent = () => {
-    const textContent = blocks
-      .filter((block): block is TextContent => block.type === "text")
-      .map((block) => stripAnsi(block.text))
-      .join("\n");
-    copyText(textContent).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    }, () => {});
+  const getRawTextBlocks = () => blocks
+    .filter((block): block is TextContent => block.type === "text")
+    .map((block) => stripAnsi(block.text));
+  const markCopied = () => {
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+  const copyMarkdown = () => {
+    copyText(getRawTextBlocks().join("\n")).then(markCopied, () => {});
+  };
+  const copyPlainText = () => {
+    const plain = markdownToPlainText(getRawTextBlocks().join("\n\n"));
+    if (!plain) {
+      addNotice?.({ type: "info", message: t("i18n.noPlainTextToCopy") });
+      return;
+    }
+    copyText(plain).then(markCopied, () => {});
+  };
+  const exportAnswerImage = (layout: MessageImageLayout) => {
+    image.run(rootRef.current, `pi-answer-${entryId ?? message.timestamp}-${layout}.png`, { layout });
   };
 
 
@@ -1015,39 +1030,88 @@ function AssistantMessageView({
             </span>
           )}
           {hasTextContent && (
-              <button
-                type="button"
-                className="answer-copy-button message-action-button"
-                style={{ marginLeft: -5 }}
-                data-copied={copied ? "true" : undefined}
-                onClick={copyContent}
-                title={copied ? t("i18n.copied") : t("i18n.copyMessage")}
-                aria-label={copied ? t("i18n.copied") : t("i18n.copy")}
-              >
-                {copied ? (
-                  <Icon size={12}>
-                    <polyline points="20 6 9 17 4 12" />
-                  </Icon>
-                ) : (
-                  <Icon size={12}>
-                    <CopyGlyph />
-                  </Icon>
-                )}
-              </button>
+            <MessageActionMenu
+              className="answer-copy-button message-action-button"
+              style={{ marginLeft: -5 }}
+              dataCopied={copied ? "true" : undefined}
+              title={copied ? t("i18n.copied") : t("i18n.copyMessage")}
+              ariaLabel={copied ? t("i18n.copied") : t("i18n.copy")}
+              items={[
+                {
+                  key: "markdown",
+                  label: t("i18n.copyMarkdown"),
+                  icon: (
+                    <Icon size={13}>
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                      <polyline points="14 2 14 8 20 8" />
+                      <path d="M8 13h8" />
+                      <path d="M8 17h5" />
+                    </Icon>
+                  ),
+                  onSelect: copyMarkdown,
+                },
+                {
+                  key: "plain",
+                  label: t("i18n.copyPlainText"),
+                  icon: (
+                    <Icon size={13}>
+                      <line x1="4" y1="7" x2="20" y2="7" />
+                      <line x1="4" y1="12" x2="20" y2="12" />
+                      <line x1="4" y1="17" x2="14" y2="17" />
+                    </Icon>
+                  ),
+                  onSelect: copyPlainText,
+                },
+              ]}
+            >
+              {copied ? (
+                <Icon size={12}>
+                  <polyline points="20 6 9 17 4 12" />
+                </Icon>
+              ) : (
+                <Icon size={12}>
+                  <CopyGlyph />
+                </Icon>
+              )}
+            </MessageActionMenu>
           )}
           {hasTextContent && (
-              <button
-                type="button"
-                className="answer-copy-button message-action-button"
-                style={{ marginLeft: -10 }}
-                data-copied={image.done ? "true" : undefined}
-                disabled={image.busy}
-                onClick={() => image.run(rootRef.current, `pi-answer-${entryId ?? message.timestamp}.png`)}
-                title={image.title}
-                aria-label={t("i18n.exportImage")}
-              >
-                <ExportImageIcon done={image.done} />
-              </button>
+            <MessageActionMenu
+              className="answer-copy-button message-action-button"
+              style={{ marginLeft: -10 }}
+              dataCopied={image.done ? "true" : undefined}
+              disabled={image.busy}
+              title={image.title}
+              ariaLabel={t("i18n.exportImage")}
+              onBeforeOpen={() => image.retryPendingShare()}
+              items={[
+                {
+                  key: "mobile",
+                  label: t("i18n.exportImageMobile"),
+                  icon: (
+                    <Icon size={13}>
+                      <rect x="6" y="2" width="12" height="20" rx="2" ry="2" />
+                      <line x1="12" y1="18" x2="12.01" y2="18" />
+                    </Icon>
+                  ),
+                  onSelect: () => exportAnswerImage("mobile"),
+                },
+                {
+                  key: "desktop",
+                  label: t("i18n.exportImageDesktop"),
+                  icon: (
+                    <Icon size={13}>
+                      <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                      <line x1="8" y1="21" x2="16" y2="21" />
+                      <line x1="12" y1="17" x2="12" y2="21" />
+                    </Icon>
+                  ),
+                  onSelect: () => exportAnswerImage("desktop"),
+                },
+              ]}
+            >
+              <ExportImageIcon done={image.done} />
+            </MessageActionMenu>
           )}
         </div>
       )}
