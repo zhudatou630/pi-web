@@ -71,12 +71,14 @@ import { QuoteSelectionPopover } from "./QuoteSelectionPopover";
 import { formatModelTiming, turnModelTiming } from "@/lib/model-timing";
 import { claimDoneChime, SAME_COMPLETION_MS } from "@/lib/done-chime";
 import {
+  capturePrependScroll,
   captureScrollDistance,
   getMountedRange,
   isScrollAtTail,
   MOUNT_WINDOW_SHIFT,
   MOUNTED_GROUP_LIMIT,
-  restoreScrollTop,
+  resolvePrependScrollTop,
+  type PendingPrependScroll,
 } from "@/lib/chat-lazy-load";
 
 interface Props {
@@ -1541,7 +1543,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   // The element itself: a process row and its answer are sibling rows with one entry id.
   const pendingWindowAnchorRef = useRef<{ element: HTMLElement; anchorOffset: number } | null>(null);
   const messageContentRef = useRef<HTMLDivElement | null>(null);
-  const prevScrollDistanceRef = useRef<number | null>(null);
+  const pendingPrependScrollRef = useRef<PendingPrependScroll | null>(null);
   const readingAnchorRef = useRef<ChatReadingAnchor | null>(null);
   const loadingOlderRef = useRef(false);
   const outlineJumpControllerRef = useRef<AbortController | null>(null);
@@ -1621,19 +1623,26 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     setMountLimit(MOUNTED_GROUP_LIMIT);
   }, []);
 
+  const clearPendingHistoryScroll = useCallback(() => {
+    pendingPrependScrollRef.current = null;
+    pendingWindowAnchorRef.current = null;
+  }, []);
+
   const startLocate = useCallback(() => {
+    clearPendingHistoryScroll();
     const controller = beginLocate(outlineJumpControllerRef);
     setPendingOutlineJump(null);
     setPendingSearchScroll(null);
     return controller;
-  }, []);
+  }, [clearPendingHistoryScroll]);
   const releaseLocate = useCallback((controller: AbortController) => {
     if (outlineJumpControllerRef.current === controller) outlineJumpControllerRef.current = null;
   }, []);
   const resetToTailWindow = useCallback(() => {
+    clearPendingHistoryScroll();
     setUnmountedNewerCount(0);
     setMountLimit(MOUNTED_GROUP_LIMIT);
-  }, []);
+  }, [clearPendingHistoryScroll]);
 
   useEffect(() => {
     const position = pendingScrollRestore;
@@ -1700,7 +1709,6 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       try {
         await locateHistoryEntryRef.current(searchTarget.entryId, sid, controller.signal);
         if (controller.signal.aborted) return;
-        prevScrollDistanceRef.current = null;
         setPendingSearchScroll(searchTarget);
       } catch (error) {
         if (isLocateAbortError(error, controller.signal)) return;
@@ -1774,6 +1782,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     };
     const onScroll = () => {
       updateScrollBottom();
+      const pendingPrepend = pendingPrependScrollRef.current;
+      if (pendingPrepend) {
+        pendingPrepend.distance = captureScrollDistance(container.scrollHeight, container.scrollTop);
+      }
       // Mid-animation the column may already be rewrapped but not yet corrected: leave that to the observer.
       if (content?.clientWidth === contentWidth) captureAnchor();
       if (outlineJumpControllerRef.current || unmountedNewerCount > 0) return;
@@ -1843,17 +1855,26 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     // Already requested (in flight, or landed before the next cursor renders): no new page, so no scroll anchor either; a stale one would apply at the next message change.
     if (isOlderPageRequested(sid, activeLeafId, oldestId)) return;
     loadingOlderRef.current = true;
-    if (container) {
-      prevScrollDistanceRef.current = captureScrollDistance(container.scrollHeight, container.scrollTop);
-    }
+    const pendingPrepend = container
+      ? capturePrependScroll(oldestId, container.scrollHeight, container.scrollTop)
+      : null;
+    pendingPrependScrollRef.current = pendingPrepend;
     void loadContext(sid, activeLeafId, oldestId).then((context) => {
       loadingOlderRef.current = false;
-      if (context) setSentinelCheck((count) => count + 1);
-      // A failed page leaves the sentinel for a click retry; a stale offset must not move a later message.
-      else prevScrollDistanceRef.current = null;
+      if (context) {
+        if ((context.messages.length === 0 || context.oldestEntryId === oldestId) && pendingPrependScrollRef.current === pendingPrepend) {
+          pendingPrependScrollRef.current = null;
+        }
+        setSentinelCheck((count) => count + 1);
+      } else if (pendingPrependScrollRef.current === pendingPrepend) {
+        // A failed page leaves the sentinel for a click retry; a stale offset must not move a later message.
+        pendingPrependScrollRef.current = null;
+      }
     }, () => {
       loadingOlderRef.current = false;
-      prevScrollDistanceRef.current = null;
+      if (pendingPrependScrollRef.current === pendingPrepend) {
+        pendingPrependScrollRef.current = null;
+      }
     });
   }, [historyCursor, hasEarlierMessages, session, activeLeafId, isOlderPageRequested, loadContext, sessionIdRef, scrollContainerRef]);
 
@@ -1883,6 +1904,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries[0]?.isIntersecting || outlineJumpControllerRef.current) return;
+        pendingPrependScrollRef.current = null;
         setUnmountedNewerCount((current) => Math.max(0, current - MOUNT_WINDOW_SHIFT));
       },
       { root: container, threshold: 0 },
@@ -1898,13 +1920,14 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     pendingWindowAnchorRef.current = null;
   }, [unmountedNewerCount, scrollToMessage]);
 
-  useEffect(() => {
-    if (prevScrollDistanceRef.current == null) return;
+  useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
-    container.scrollTop = restoreScrollTop(container.scrollHeight, prevScrollDistanceRef.current);
-    prevScrollDistanceRef.current = null;
-  }, [messages.length, scrollContainerRef]);
+    const restoredTop = resolvePrependScrollTop(pendingPrependScrollRef.current, historyCursor, container.scrollHeight);
+    if (restoredTop == null) return;
+    container.scrollTop = restoredTop;
+    pendingPrependScrollRef.current = null;
+  }, [historyCursor, messages.length, scrollContainerRef]);
   // Push session stats up to AppShell for the top bar.
   // Compare scalar fields to avoid loops from new object identity each render.
   const statsKey = sessionStats
@@ -2060,11 +2083,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     previousLeafIdRef.current = activeLeafId;
     if (!shouldAbortLocateOnLeafChange(previousLeafId, activeLeafId)) return;
     outlineJumpControllerRef.current?.abort();
+    clearPendingHistoryScroll();
     if (pendingScrollRestoreRef.current) {
       setPendingScrollRestore(null);
       setRestoreAnchorReady(false);
     }
-  }, [activeLeafId]);
+  }, [activeLeafId, clearPendingHistoryScroll]);
   useEffect(() => () => {
     outlineJumpControllerRef.current?.abort();
   }, [session?.id]);
@@ -2074,8 +2098,6 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     if (!sid) return;
     const controller = startLocate();
     try {
-      prevScrollDistanceRef.current = null;
-      pendingWindowAnchorRef.current = null;
       await locateHistoryEntry(entryId, sid, controller.signal);
       controller.signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {

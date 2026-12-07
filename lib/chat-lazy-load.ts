@@ -25,6 +25,32 @@ export function restoreScrollTop(scrollHeight: number, savedDistance: number): n
   return Math.max(0, scrollHeight - savedDistance);
 }
 
+export interface PendingPrependScroll {
+  beforeCursor: string;
+  distance: number;
+}
+
+export function capturePrependScroll(
+  beforeCursor: string,
+  scrollHeight: number,
+  scrollTop: number,
+): PendingPrependScroll {
+  return {
+    beforeCursor,
+    distance: captureScrollDistance(scrollHeight, scrollTop),
+  };
+}
+
+/** Restore saved scroll distance only after the requested older page advances `historyCursor`. */
+export function resolvePrependScrollTop(
+  pending: PendingPrependScroll | null,
+  currentCursor: string | null,
+  scrollHeight: number,
+): number | null {
+  if (!pending || currentCursor === pending.beforeCursor) return null;
+  return restoreScrollTop(scrollHeight, pending.distance);
+}
+
 export function isScrollAtTail(
   scrollTop: number,
   clientHeight: number,
