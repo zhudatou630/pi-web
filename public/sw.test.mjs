@@ -154,6 +154,24 @@ for (const order of [["push", "page"], ["page", "push"]]) {
   });
 }
 
+test("push passes valid sentAt as notification timestamp and ignores invalid ones", async () => {
+  const withTime = dispatchPush({
+    title: "Digest",
+    body: "Task finished.",
+    url: "/?session=session-1",
+    tag: "pi-routine:r1",
+    sentAt: 1700000000000,
+  }, []);
+  await withTime.pending;
+  assert.equal(withTime.shown[0].options.timestamp, 1700000000000);
+
+  for (const sentAt of [undefined, 0, -5, "1700000000000", NaN]) {
+    const withoutTime = dispatchPush({ title: "Digest", body: "Done", sentAt }, []);
+    await withoutTime.pending;
+    assert.equal("timestamp" in withoutTime.shown[0].options, false);
+  }
+});
+
 test("push ignores malformed payloads", async () => {
   const event = dispatchPush(
     { title: "", body: 42 },

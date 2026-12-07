@@ -56,7 +56,13 @@ import { ModalDialog } from "./ModalDialog";
 import { ImagesConfig } from "./ImagesConfig";
 import { UsageStats } from "./UsageStats";
 import { subscribeNotificationPermission } from "@/lib/browser-notifications";
-import { setupPushSubscription } from "@/lib/push-client";
+import {
+  disablePushSubscription,
+  enablePushSubscription,
+  isPushOptedOut,
+  isPushSupported,
+  setupPushSubscription,
+} from "@/lib/push-client";
 import { AppUpdateNotice } from "./AppUpdateNotice";
 import { AppIdentityRows } from "./AppIdentityRows";
 import { SettingsMessage, ConfigButton, SettingsSegmented, SwitchRow, SettingsGroup, SettingsRow } from "./SettingsUi";
@@ -120,8 +126,10 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
   const [singleProject, setSingleProject] = useState(false);
   const [shiftEnterToSend, setShiftEnterToSendState] = useState(false);
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | null>(null);
-  const [pushRegistering, setPushRegistering] = useState(false);
-  const [pushStatus, setPushStatus] = useState<{ kind: "ok" | "error"; message: string } | null>(null);
+  const [pushSupported, setPushSupported] = useState(false);
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
   const { data: webAuth } = useCachedResource<{ enabled?: boolean }>(settingsUrls.webAuth);
   const webAuthEnabled = webAuth?.enabled === true;
   const [loggingOut, setLoggingOut] = useState(false);
@@ -135,6 +143,21 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
     setShiftEnterToSendState(isShiftEnterToSend());
   }, []);
   useEffect(() => subscribeNotificationPermission(setNotificationPermission), []);
+  useEffect(() => {
+    const supported = isPushSupported();
+    setPushSupported(supported);
+    if (!supported || notificationPermission !== "granted" || isPushOptedOut()) {
+      setPushEnabled(false);
+      return;
+    }
+    let cancelled = false;
+    // Reflect server-synced registration rather than local PushManager state alone;
+    // reuses AppShell's cached promise when already subscribed.
+    void setupPushSubscription(locale).then((ok) => {
+      if (!cancelled) setPushEnabled(ok);
+    });
+    return () => { cancelled = true; };
+  }, [notificationPermission, locale]);
   const themeOptions: { id: ThemePreference; label: string }[] = [
     { id: "light", label: t("settings.themeLight") },
     { id: "dark", label: t("settings.themeDark") },
@@ -174,25 +197,36 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
     });
   };
 
-  const registerPush = async () => {
-    if (pushRegistering) return;
-    setPushRegistering(true);
-    setPushStatus(null);
+  const togglePush = async (enabled: boolean) => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setPushError(null);
     try {
-      if (typeof window === "undefined" || !("Notification" in window)) {
+      if (!enabled) {
+        await disablePushSubscription();
+        setPushEnabled(false);
+        return;
+      }
+      if (typeof window === "undefined" || !("Notification" in window) || !isPushSupported()) {
         throw new Error("unsupported or not permitted");
       }
       const permission = Notification.permission === "default"
         ? await Notification.requestPermission()
         : Notification.permission;
-      if (permission !== "granted") throw new Error("unsupported or not permitted");
-      const ok = await setupPushSubscription(locale);
+      if (permission !== "granted") {
+        setNotificationPermission(permission);
+        throw new Error("unsupported or not permitted");
+      }
+      // Start the attempt before updating permission so the sync effect joins this same promise.
+      const pending = enablePushSubscription(locale);
+      setNotificationPermission(permission);
+      const ok = await pending;
       if (!ok) throw new Error("unsupported or not permitted");
-      setPushStatus({ kind: "ok", message: t("settings.pushRegistered") });
+      setPushEnabled(true);
     } catch (cause) {
-      setPushStatus({ kind: "error", message: `${t("settings.pushRegisterFailed")} ${errorMessage(cause)}` });
+      setPushError(`${t("settings.pushRegisterFailed")} ${errorMessage(cause)}`);
     } finally {
-      setPushRegistering(false);
+      setPushBusy(false);
     }
   };
 
@@ -306,16 +340,14 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
             )}
           </SettingsRow>
         )}
-        <SettingsRow label={t("settings.pushPermission")}>
-          <ConfigButton size="small" disabled={pushRegistering} onClick={() => void registerPush()}>
-            {pushRegistering ? t("settings.pushRegisterLoading") : t("settings.pushRegister")}
-          </ConfigButton>
-        </SettingsRow>
-        {pushStatus && (
-          <p role="status" className={`settings-row-message ${pushStatus.kind === "ok" ? "is-success" : "is-error"}`}>
-            {pushStatus.message}
-          </p>
-        )}
+        <SwitchRow
+          label={t("settings.pushPermission")}
+          checked={pushEnabled}
+          disabled={!pushSupported || notificationPermission === "denied"}
+          loading={pushBusy}
+          onChange={(enabled) => void togglePush(enabled)}
+        />
+        {pushError && <SettingsMessage>{pushError}</SettingsMessage>}
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.about")}>

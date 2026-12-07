@@ -150,11 +150,12 @@ interface RoutineRun {
 
 ## 通知
 
-`lib/routine-notify.ts` 复用 Web Push、订阅者语言和每任务 tag `pi-routine:<id>`；重复跳过替换旧通知。成功沿用会话完成推送，手动中止不另发。
+`lib/routine-notify.ts` 复用 Web Push 与订阅者语言，按 `routine-runner` 的最终状态统一发送（运行标记激活期间 `rpc-manager` 跳过通用完成推送），手动中止不发。继续同一对话（`same_session`）的成功与失败沿用 `pi-session-complete:<会话>`，与后台标签页的页内通知共享 10 秒去重；新建会话（`new_session`）与任务级提醒统一按 `pi-routine:<id>` 合并为单槽位。成功、跳过与补跑用 1 小时 TTL，失败、超时与自动暂停用 24 小时 TTL；所有推送均按 `tag` 的 SHA-256 前 32 字符发送 Web Push `Topic` 头。
 
 | 事件 | 时机与去向 |
 |---|---|
-| 失败、超时 | 写完记录后；有会话打开会话并替换 `pi-session-complete:<会话>`，否则到任务概览 |
+| 成功 | 写完记录后；打开会话，新会话用 `pi-routine:<id>`、同对话用 `pi-session-complete:<会话>` |
+| 失败、超时 | 写完记录后；有会话打开会话，否则到任务概览 |
 | 跳过 | 认领判定或同对话等待超时后；到任务概览 |
 | 自动暂停 | 绑定会话已删、运行失败时；到任务概览 |
 | 补跑 | 调度器开始补跑时；到任务概览 |

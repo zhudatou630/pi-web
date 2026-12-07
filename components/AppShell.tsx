@@ -105,7 +105,7 @@ import {
   showBrowserNotification,
   subscribeNotificationPermission,
 } from "@/lib/browser-notifications";
-import { setupPushSubscription } from "@/lib/push-client";
+import { isPushOptedOut, setupPushSubscription } from "@/lib/push-client";
 
 function pathForChatMention(path: string, sourceCwd?: string, targetCwd?: string | null): string {
   if (!sourceCwd || !targetCwd) return path;
@@ -368,9 +368,10 @@ export function AppShell() {
   useTheme();
 
   // Subscribe to push once notification permission is granted — including
-  // grants made later from Chrome site controls rather than our own prompt.
+  // grants made later from Chrome site controls rather than our own prompt —
+  // unless this device explicitly opted out in Settings.
   useEffect(() => subscribeNotificationPermission((permission) => {
-    if (permission === "granted") void setupPushSubscription(locale);
+    if (permission === "granted" && !isPushOptedOut()) void setupPushSubscription(locale);
   }), [locale]);
   // Audio ownership lives here (not in ChatWindow) so the completion tone can
   // also fire for tasks finishing in a non-active workspace whose ChatWindow

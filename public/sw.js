@@ -92,15 +92,16 @@ self.addEventListener("push", (event) => {
   } catch {
     // Ignore malformed or missing push payloads.
   }
-  const { title, body, url, tag } = payload;
+  const { title, body, url, tag, sentAt } = payload;
   if (typeof title !== "string" || !title || typeof body !== "string" || !body) return;
 
   // iOS revokes the subscription if a push completes without a notification.
-  event.waitUntil(showPushNotification(title, body, url, tag));
+  event.waitUntil(showPushNotification(title, body, url, tag, sentAt));
 });
 
-async function showPushNotification(title, body, url, tag) {
+async function showPushNotification(title, body, url, tag, sentAt) {
   const shownAt = Date.now();
+  const timestamp = typeof sentAt === "number" && Number.isFinite(sentAt) && sentAt > 0 ? sentAt : undefined;
   const hasTag = typeof tag === "string" && tag;
   let renotify = true;
   if (hasTag) {
@@ -119,6 +120,7 @@ async function showPushNotification(title, body, url, tag) {
     icon: "/icons/icon-192.png",
     badge: "/icons/icon-192.png",
     data: { url: typeof url === "string" && url ? url : "/", shownAt },
+    ...(timestamp !== undefined ? { timestamp } : {}),
     ...(hasTag ? { tag, renotify } : {}),
   });
 }

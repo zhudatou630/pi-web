@@ -276,11 +276,11 @@ export async function executeRoutineRun(store: RoutineStore, routine: Routine, r
   } catch (error) {
     console.error("[pi-web] failed to record routine run:", error instanceof Error ? error.message : error);
   }
-  // Unattended work must not fail quietly (docs/routines.md, Notifications). Success needs
-  // nothing extra: the run's chat sends the usual "session complete" push.
+  // Unattended work notifies from one place (docs/routines.md, Notifications); rpc-manager
+  // skips its generic completion push while the run marker is active. Manual abort stays silent.
   const noticeRun = { ...run, ...outcome, sessionId };
   if (paused) notifyRoutine({ routine, run: noticeRun, kind: "paused" });
-  else if (outcome.status === "failed" || outcome.status === "timed_out" || outcome.status === "skipped") {
+  else if (outcome.status === "succeeded" || outcome.status === "failed" || outcome.status === "timed_out" || outcome.status === "skipped") {
     notifyRoutine({ routine, run: noticeRun, kind: outcome.status });
   }
 }

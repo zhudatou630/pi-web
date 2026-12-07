@@ -583,6 +583,8 @@ export class AgentSessionWrapper {
     const marker = this.routineRunMarker;
     this.routineRunMarker = null;
     this.pendingRoutineRun = null;
+    // Routine notifications cover this run even if background subagents settle after endRoutineRun().
+    this.agentRunNeedsCompletion = false;
     if (!marker) return;
     const branch = this.inner.sessionManager.getBranch();
     const at = branch.findIndex((entry) => entry.id === marker.id);
@@ -686,7 +688,7 @@ export class AgentSessionWrapper {
     }
     if (hasUnsettledSubagents(this.sessionId)) return;
     this.agentRunNeedsCompletion = false;
-    if (this.suppressCompletionNotifications) return;
+    if (this.suppressCompletionNotifications || this.routineRunMarker) return;
     try {
       this.onAgentRunComplete?.(this.sessionId, this.inner.sessionManager.getSessionName());
     } catch (error) {

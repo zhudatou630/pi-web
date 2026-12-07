@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { getGlobalSingleton } from "./server-singleton";
 import { existsSync, mkdirSync, readFileSync } from "fs";
 import { dirname, join } from "path";
@@ -18,11 +19,22 @@ interface PushStateFile {
   subscriptions: PushSubscriptionRecord[];
 }
 
+export interface PushSendOptions {
+  ttlSeconds?: number;
+}
+
+interface PushTransportOptions {
+  TTL: number;
+  urgency: "high";
+  topic?: string;
+}
+
 interface WebPushEnvironment {
   send: (
     subscription: PushSubscriptionRecord,
     payload: string,
     vapidKeys: PushStateFile["vapidKeys"],
+    options: PushTransportOptions,
   ) => Promise<void>;
   loadState: () => PushStateFile | null;
   saveState: (state: PushStateFile) => void;
@@ -32,10 +44,16 @@ interface WebPushEnvironment {
 export interface WebPushNotifier {
   getVapidPublicKey: () => string;
   addSubscription: (subscription: PushSubscriptionRecord) => void;
+  removeSubscription: (endpoint: string) => void;
   /** `sessionName` titles the notification; without one it reads "Session complete". */
   notifySessionComplete: (sessionId: string, sessionName?: string) => Promise<void>;
   /** Any notification: text per subscriber locale, the page a click opens, a tag that replaces earlier ones. */
-  notify: (build: (locale: string) => { title: string; body: string }, url: string, tag: string) => Promise<void>;
+  notify: (
+    build: (locale: string) => { title: string; body: string },
+    url: string,
+    tag: string,
+    options?: PushSendOptions,
+  ) => Promise<void>;
 }
 
 function stateFilePath(): string {
@@ -57,11 +75,19 @@ export function vapidSubject(): string {
 
 // Ask the push service to deliver immediately. Lower urgencies let idle
 // devices (especially iOS) defer delivery to an arbitrary later window.
-export const PUSH_OPTIONS = { TTL: 2419200, urgency: "high" as const };
+// Short TTLs keep offline devices from bursting days-old completion notices on reconnect.
+export const PUSH_TTL_COMPLETION_SECONDS = 3600;
+export const PUSH_TTL_ALERT_SECONDS = 86400;
+export const PUSH_OPTIONS = { TTL: PUSH_TTL_COMPLETION_SECONDS, urgency: "high" as const };
+
+/** RFC 8030 §5.4 Topic header: ≤32 URL-safe chars so push services collapse queued notices. */
+export function pushTopicForTag(tag: string): string {
+  return createHash("sha256").update(tag).digest("base64url").slice(0, 32);
+}
 
 function getDefaultEnvironment(): WebPushEnvironment {
   return {
-    async send(subscription, payload, vapidKeys) {
+    async send(subscription, payload, vapidKeys, options) {
       await webpush.sendNotification(
         { endpoint: subscription.endpoint, keys: subscription.keys },
         payload,
@@ -71,8 +97,9 @@ function getDefaultEnvironment(): WebPushEnvironment {
             publicKey: vapidKeys.publicKey,
             privateKey: vapidKeys.privateKey,
           },
-          TTL: PUSH_OPTIONS.TTL,
-          urgency: PUSH_OPTIONS.urgency,
+          TTL: options.TTL,
+          urgency: options.urgency,
+          ...(options.topic ? { topic: options.topic } : {}),
         },
       );
     },
@@ -135,27 +162,43 @@ export function createWebPushNotifier(environment: WebPushEnvironment): WebPushN
       ];
       saveState();
     },
+    removeSubscription(endpoint) {
+      const next = state.subscriptions.filter((s) => s.endpoint !== endpoint);
+      if (next.length === state.subscriptions.length) return;
+      state.subscriptions = next;
+      saveState();
+    },
     async notifySessionComplete(sessionId, sessionName) {
       await this.notify((locale) => ({
         title: sessionName ?? localeText(locale, "sessionComplete"),
         body: localeText(locale, "taskFinished"),
       }), `/?session=${encodeURIComponent(sessionId)}`, `pi-session-complete:${sessionId}`);
     },
-    async notify(build, url, tag) {
+    async notify(build, url, tag, options) {
       if (state.subscriptions.length === 0) return;
+      const sentAt = Date.now();
+      const topic = tag ? pushTopicForTag(tag) : undefined;
+      const transportOptions: PushTransportOptions = {
+        TTL: options?.ttlSeconds ?? PUSH_OPTIONS.TTL,
+        urgency: PUSH_OPTIONS.urgency,
+        ...(topic ? { topic } : {}),
+      };
       let pruned = false;
       for (const subscription of [...state.subscriptions]) {
         try {
           await environment.send(
             subscription,
-            JSON.stringify({ ...build(subscription.locale), url, tag }),
+            JSON.stringify({ ...build(subscription.locale), url, tag, sentAt }),
             state.vapidKeys,
+            transportOptions,
           );
         } catch (error) {
           const statusCode = pushStatusCode(error);
           if (statusCode === 404 || statusCode === 410) {
             state.subscriptions = state.subscriptions.filter((s) => s.endpoint !== subscription.endpoint);
             pruned = true;
+          } else {
+            console.error("[pi-web] push send failed:", statusCode ?? (error instanceof Error ? error.message : error));
           }
         }
       }
@@ -176,12 +219,21 @@ export function addSubscription(subscription: PushSubscriptionRecord): Promise<v
   return getNotifier().then((notifier) => notifier.addSubscription(subscription));
 }
 
+export function removeSubscription(endpoint: string): Promise<void> {
+  return getNotifier().then((notifier) => notifier.removeSubscription(endpoint));
+}
+
 export async function notifySessionComplete(sessionId: string, sessionName?: string): Promise<void> {
   const notifier = await getNotifier();
   await notifier.notifySessionComplete(sessionId, sessionName);
 }
 
-export async function sendNotification(build: (locale: string) => { title: string; body: string }, url: string, tag: string): Promise<void> {
+export async function sendNotification(
+  build: (locale: string) => { title: string; body: string },
+  url: string,
+  tag: string,
+  options?: PushSendOptions,
+): Promise<void> {
   const notifier = await getNotifier();
-  await notifier.notify(build, url, tag);
+  await notifier.notify(build, url, tag, options);
 }
