@@ -17,6 +17,13 @@ export function parseSidebarOrdering(raw: string | null | undefined): SidebarOrd
   return raw === "created" || raw === "status" ? raw : "updated";
 }
 
+/** Whether rows outside a project section (Pinned, by status, by time) show their project inline. Remembered per device. */
+export const SIDEBAR_SHOW_PROJECT_STORAGE_KEY = "pi-web:sidebar-show-project";
+
+export function parseSidebarShowProject(raw: string | null | undefined): boolean {
+  return raw !== "0" && raw !== "false";
+}
+
 /** The time a family sorts, buckets and shows by: its root's creation, else its latest activity. */
 export function familyTime(family: SessionFamily, ordering: SidebarOrdering): number {
   return Date.parse(ordering === "created" ? family.root.created : family.latestModified) || 0;

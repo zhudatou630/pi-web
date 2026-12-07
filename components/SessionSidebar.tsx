@@ -35,8 +35,8 @@ import { SessionSearchDialog } from "./SessionSearchDialog";
 import { MenuCheck } from "./MenuCheck";
 import { useMenuDismiss } from "@/hooks/useMenuDismiss";
 import {
-  familyTime, groupByStatus, groupByTime, orderFamilies, parseSidebarGrouping, parseSidebarOrdering, readAllTargets,
-  SIDEBAR_GROUPING_STORAGE_KEY, SIDEBAR_ORDERING_STORAGE_KEY, TIME_BUCKETS, type SidebarGrouping, type SidebarOrdering, type TimeBucket,
+  familyTime, groupByStatus, groupByTime, orderFamilies, parseSidebarGrouping, parseSidebarOrdering, parseSidebarShowProject, readAllTargets,
+  SIDEBAR_GROUPING_STORAGE_KEY, SIDEBAR_ORDERING_STORAGE_KEY, SIDEBAR_SHOW_PROJECT_STORAGE_KEY, TIME_BUCKETS, type SidebarGrouping, type SidebarOrdering, type TimeBucket,
 } from "@/lib/sidebar-grouping";
 
 // Fixed row height for the session list. SessionItem renders at exactly this
@@ -296,6 +296,7 @@ function loadExpandedWorkspaceKeys(): Set<string> | null {
 const saveExpandedWorkspaceKeys = (keys: Set<string>) => writeStorage(WORKSPACE_EXPANSION_STORAGE_KEY, JSON.stringify([...keys]));
 const loadSidebarGrouping = () => parseSidebarGrouping(readStorage(SIDEBAR_GROUPING_STORAGE_KEY));
 const loadSidebarOrdering = () => parseSidebarOrdering(readStorage(SIDEBAR_ORDERING_STORAGE_KEY));
+const loadSidebarShowProject = () => parseSidebarShowProject(readStorage(SIDEBAR_SHOW_PROJECT_STORAGE_KEY));
 const loadLastCustomCwd = () => readStorage(LAST_CUSTOM_CWD_STORAGE_KEY) ?? "";
 const saveLastCustomCwd = (cwd: string) => writeStorage(LAST_CUSTOM_CWD_STORAGE_KEY, cwd);
 const loadUnreadMarks = () => parseUnreadMarks(readStorage(UNREAD_SESSIONS_STORAGE_KEY));
@@ -550,6 +551,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   useLayoutEffect(() => setGrouping(loadSidebarGrouping()), []);
   const [ordering, setOrdering] = useState<SidebarOrdering>("updated");
   useLayoutEffect(() => setOrdering(loadSidebarOrdering()), []);
+  const [showProjectNames, setShowProjectNames] = useState(true);
+  useLayoutEffect(() => setShowProjectNames(loadSidebarShowProject()), []);
   // By status and by time list every project in titled sections; the archive always lists by project.
   const flatView = grouping !== "project" && !archiveView;
   const [filterOpen, setFilterOpen] = useState(false);
@@ -1848,6 +1851,11 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     const key = workspaceKeyOf(family.root);
     return projectNames.get(key) ?? getFileName(family.root.projectRoot ?? family.root.cwd);
   };
+  const familyProjectHint = (family: SessionFamily) => {
+    const path = displayCwd(family.root.projectRoot ?? family.root.cwd, homeDir);
+    const customName = projectNames.get(workspaceKeyOf(family.root));
+    return customName ? `${customName} (${path})` : path;
+  };
 
   // Same as each row's Mark as read: the next polls write the shared readAt, errors included.
   const markAllRead = () => {
@@ -1874,6 +1882,14 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     setFilterOpen(false);
     setOrdering(next);
     writeStorage(SIDEBAR_ORDERING_STORAGE_KEY, next);
+  };
+  const toggleShowProjectNames = () => {
+    setFilterOpen(false);
+    setShowProjectNames((current) => {
+      const next = !current;
+      writeStorage(SIDEBAR_SHOW_PROJECT_STORAGE_KEY, next ? "1" : "0");
+      return next;
+    });
   };
   const startNewSession = () => createSessionForCwd(selectedCwd ?? workspaceProjects[0]?.root ?? null);
 
@@ -1946,7 +1962,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           onFork={onForkSession ? () => onForkSession(family.root) : undefined}
           forking={forking}
           isPinned={pinned}
-          projectHint={showProject ? displayCwd(family.root.projectRoot ?? family.root.cwd, homeDir) : undefined}
+          projectHint={showProject ? familyProjectHint(family) : undefined}
           projectLabel={projectLabel}
           onTogglePin={() => void toggleSessionPinned(family.root.id)}
           onToggleRead={() => toggleFamilyRead(family)}
@@ -2125,6 +2141,17 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                 <span style={{ flex: 1 }}>{t("sidebar.showArchived")}</span>
                 <MenuCheck checked={archiveView} />
               </button>
+              {(flatView || (!archiveView && pinnedFamilies.length > 0)) && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={showProjectNames}
+                  onClick={toggleShowProjectNames}
+                >
+                  <span style={{ flex: 1 }}>{t("sidebar.showProject")}</span>
+                  <MenuCheck checked={showProjectNames} />
+                </button>
+              )}
               <div role="separator" className="menu-surface-divider" />
               {!archiveView && !singleProject && !flatView && (
                 <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => {
@@ -2212,7 +2239,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           </div>
           {pinnedOpen && (
             <div ref={pinnedListRef} className="sidebar-list-scroll">
-              {pinnedFamilies.map((family) => <div key={family.root.id}>{renderSessionFamily(family, true, familyProjectLabel(family))}</div>)}
+              {pinnedFamilies.map((family) => <div key={family.root.id}>{renderSessionFamily(family, true, showProjectNames ? familyProjectLabel(family) : undefined)}</div>)}
             </div>
           )}
         </div>
@@ -2390,7 +2417,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
               </div>
             </div>
             {section.families.map((family) => (
-              <div key={family.root.id} data-family-id={family.root.id}>{renderSessionFamily(family, false, familyProjectLabel(family))}</div>
+              <div key={family.root.id} data-family-id={family.root.id}>{renderSessionFamily(family, true, showProjectNames ? familyProjectLabel(family) : undefined)}</div>
             ))}
             {/* Paging rows stay short here so the next section's title keeps Cursor's spacing. */}
             {section.remaining > 0 && (
@@ -3084,7 +3111,8 @@ export function SessionItem({
       >
         <div className="menu-surface-head">
           <div className="menu-surface-head-title">{title}</div>
-          {reasonLine && <><SessionStatusWord status={needsYou!} /> · {statusReason}</>}
+          {projectHint && <div>{projectHint}</div>}
+          {reasonLine && <div><SessionStatusWord status={needsYou!} /> · {statusReason}</div>}
         </div>
         <div role="separator" className="menu-surface-divider" />
         {onOpenInNewTab && (

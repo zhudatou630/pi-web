@@ -810,3 +810,58 @@ test("sidebar filter menu portals to body, updates on resize, manages focus, and
   assert.equal(confirmSurface.style.left, 8);
   assert.ok(confirmSurface.style.top >= 8);
 });
+
+test("show project toggle hides inline project labels in flat and pinned rows while keeping full project hints", async (t) => {
+  const sessions = [
+    session("pinned-1", "/work/alpha", { name: "Pinned talk" }),
+    session("recent-1", "/work/beta", { name: "Recent talk" }),
+  ];
+  const h = renderSidebar(t, {
+    sessions,
+    list: { pinnedSessionIds: ["pinned-1"], projectNames: { "/work/beta": "Beta Renamed" } },
+    storage: { "pi-web:sidebar-grouping": "time" },
+  });
+  await h.settled();
+
+  // Default: inline project labels and hover/menu hints are both populated.
+  assert.equal(h.row("pinned-1").projectLabel, "alpha");
+  assert.equal(h.row("pinned-1").projectHint, "/work/alpha");
+  assert.equal(h.row("recent-1").projectLabel, "Beta Renamed");
+  assert.equal(h.row("recent-1").projectHint, "Beta Renamed (/work/beta)");
+
+  // Toggle Show project off in the filter menu.
+  h.label("sidebar.filterMenu").onClick({ detail: 1 }); h.flush();
+  const showProjectItem = h.nodes((node) => node.props.role === "menuitemcheckbox")[1];
+  assert.ok(showProjectItem);
+  assert.equal(showProjectItem.props["aria-checked"], true);
+  showProjectItem.props.onClick(); h.flush();
+
+  assert.equal(h.storage.get("pi-web:sidebar-show-project"), "0");
+  assert.equal(h.row("pinned-1").projectLabel, undefined);
+  assert.equal(h.row("pinned-1").projectHint, "/work/alpha");
+  assert.equal(h.row("recent-1").projectLabel, undefined);
+  assert.equal(h.row("recent-1").projectHint, "Beta Renamed (/work/beta)");
+});
+
+test("project grouping without pinned sessions omits the show project toggle", async (t) => {
+  const h = renderSidebar(t, { sessions: [session("only", "/work/alpha")] });
+  await h.settled();
+  h.label("sidebar.filterMenu").onClick({ detail: 1 }); h.flush();
+  assert.equal(h.nodes((node) => node.props.role === "menuitemcheckbox").length, 1);
+});
+
+test("session row without inline projectLabel keeps projectHint in tooltip and context menu", (t) => {
+  const previousDocument = globalThis.document;
+  globalThis.document = { body: {} };
+  t.after(() => { if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument; });
+  t.mock.method(portalBridge, "createPortal", (children) => children);
+  const hiddenHtml = row({
+    session: session("recent-1", "/work/beta", { name: "Recent talk" }),
+    projectHint: "Beta Renamed (/work/beta)",
+    projectLabel: undefined,
+    menuAt: { x: 10, y: 10 },
+  });
+  assert.doesNotMatch(hiddenHtml, /session-row-project/);
+  assert.ok(hiddenHtml.includes("Recent talk\nBeta Renamed (/work/beta)"));
+  assert.match(hiddenHtml, /menu-surface-head[\s\S]*Beta Renamed \(\/work\/beta\)/);
+});

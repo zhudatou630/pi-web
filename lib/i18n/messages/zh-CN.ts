@@ -761,6 +761,7 @@ export const zhCNLocale: LocalePlugin = {
     "sidebar.groupByProject": "按项目",
     "sidebar.groupByStatus": "按状态",
     "sidebar.showArchived": "显示归档",
+    "sidebar.showProject": "显示项目名",
     "sidebar.markAllRead": "全部标为已读",
     "sidebar.groupNeedsYou": "需要你处理",
     "sidebar.groupRunning": "运行中",

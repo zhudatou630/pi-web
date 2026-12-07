@@ -757,6 +757,7 @@ export const enMessages = {
     "sidebar.groupByProject": "By project",
     "sidebar.groupByStatus": "By status",
     "sidebar.showArchived": "Show archived",
+    "sidebar.showProject": "Show project",
     "sidebar.markAllRead": "Mark all as read",
     "sidebar.groupNeedsYou": "Needs you",
     "sidebar.groupRunning": "Running",
