@@ -203,6 +203,7 @@ export default function piAgyAcp(pi: ExtensionAPI) {
             generation = new AbortController();
             const release = rt.releaseOwner(inst, f.bindings.map((b) => b.acpSessionId));
             f.bindings = [];
+            f.reset = true;
             rt.store.save(f);
             session = undefined;
             await release;

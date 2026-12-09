@@ -10,7 +10,7 @@
 | D2 | 进程模型 | 每个 ACP 会话独占一个 `agy acp` 进程组，在会话的 cwd 懒启动；Runtime 共享注册表和缓存 | 并行聊天各付一次启动和内存成本；崩溃、回收和重启互不影响 |
 | D3 | 权限 | 会话进程默认加 `--dangerously-skip-permissions`，登录不加；收到 ACP 请求时仍按 3.8 处理 | 未上报的请求无法由插件干预，也不保证 agy 会上报提问 |
 | D4 | 发给 agy 的内容 | **只发用户输入和图片**，外加第 4 节列出的几类带标记的说明。不发 pi 的 system prompt，也不用 `systemPrompt.append` | agy 的约束由用户写在 agy 自己的规则文件里：项目级的 `AGENTS.md`/`GEMINI.md`/`.agents/rules/`，全局的在 `~/.gemini/` 下 |
-| D5 | fork、分支不一致或会话丢失时怎么接上 | 新建 ACP 会话，把**有界的历史转录**（6 万字符，带明确标记）放在第一条 prompt 前面。对话优先，工具只留“做了什么、结果如何”的一行摘要 | agy 原生的上下文（之前读过的文件等）不会带过去；读文件、搜索和工具输出的细节靠 agy 自己重读。备选：不 replay，从空白开始 |
+| D5 | fork、分支不一致或会话丢失时怎么接上 | 在父会话最新回复处 fork / 开 side chat 时，优先用原生 `session/fork` 继承上下文；历史中间分叉、父会话正忙、分支不一致或会话丢失时，新建 ACP 会话并把**有界的历史转录**（6 万字符，带明确标记）放在第一条 prompt 前面 | 原生 fork 保留完整上下文且不重抄；回退 replay 时读文件、搜索和工具输出细节靠 agy 自己重读 |
 | D6 | 命名 | provider id 定为 **`antigravity`**，模型 id 用 agy 的基础模型 value（如 `antigravity/gemini-4-neon`），思考档位走 pi 的 thinking level。管理命令用较短的 `/agy` | 使用 `enabledModels` 时需要把这些模型加进去 |
 | D7 | steering | 与 pi 其他模型一致：运行中发 steer 时先在 pi 队列排队（可撤回），不打断正在流式输出的回复；在工具边界或本轮结束后由 pi 投递，此时若 ACP turn 仍在进行，则发新的 `session/prompt` 原生接管 | 无工具调用的长回复/内置子代理等待期间 steer 不会中途叫停，需立即中断时按 Stop 后再发 |
 
@@ -138,7 +138,10 @@ provider 不能假定“注册它的那个实例”就是发请求的会话，�
 4. 会话不存在或 resume 失败时，新建会话并做 replay，同时 `ctx.ui.notify` 提示“原 agy 会话已失效，已用历史重建”。
 5. 用 `session/resume` 而不是 `session/load`：恢复时不需要 ACP 回放历史。
 
-**fork**：pi-web 的 fork 或 `/clone` 会生成新的 pi session id。新 id 没有 binding，所以在**第一次发送消息时**懒创建新的 ACP 会话，并把 fork 点之前的历史做有界 replay。绝不和父会话共用同一个 ACP 会话，因为两边会互相污染。agy 不支持 `session/fork`。
+**fork 与侧聊**：pi-web 的 fork、side chat 或 `/clone` 会生成新的 pi session id。新 id 没有 binding，在**第一次发送消息时**按以下顺序懒建自己的 ACP 会话（绝不和父会话共用同一个 ACP 会话，两边互不污染）：
+
+1. **原生 `session/fork`（agy 1.5.23+）**：在未执行过 `/agy new` 时，按最后一条 `agy:` 锚点查找原会话的 binding；仅当该锚点恰好是原 ACP 会话最新产出的一条非失败消息（之后没有新回复或失败记录），且原 ACP 会话当前不在本进程运行/恢复/关闭中，且 agy 握手宣告了 `sessionCapabilities.fork` 时，在子会话独占的 agy 进程里发 `session/fork({ sessionId, cwd, mcpServers })`。成功后不发送 `<pi_conversation_history>` 转录，只发送锚点之后的增量输入（包括 `<side-chat>` 边界与中途其他模型回答），按规则重设 model / thought_level，并把父锚点记入子 binding 的 `produced` 首条，确保首轮失败重试仍留在已分叉会话上。
+2. **回退 `session/new` + replay**：若父会话已继续往前走（含从历史中间消息 fork）、父会话正忙、执行过 `/agy new`、旧版 agy 不支持 `sessionCapabilities.fork`，或 `session/fork` 返回非鉴权/非超时拒绝（如 `-32002` 原会话已删除），在同一已初始化进程上直接改走 `session/new`，并把 fork 点之前的历史做有界 replay。
 
 **replay 格式**（只在新建 ACP 会话、且 pi 已有历史时才会发）：
 
@@ -387,7 +390,7 @@ agy 按用户要求调用 pi-web 的子代理。父会话的委派卡片可以�
    - slash 命令的原文；压缩时由插件代发的 `/compact`（3.13）。
 
    除此以外没有别的。
-2. **`session/new` / `session/resume` 的参数**：`{cwd, mcpServers}`，不带 `_meta`。pi-web 允许委派的聊天会话有一个 MCP server `pi_<hash>`，只提供子代理工具（3.14）；其余会话是 `[]`。
+2. **`session/new` / `session/resume` / `session/fork` 的参数**：`{cwd, mcpServers}`（`resume`/`fork` 另带 `sessionId`），不带 `_meta`。pi-web 允许委派的聊天会话有一个 MCP server `pi_<hash>`，只提供子代理工具（3.14）；其余会话（含 side chat）是 `[]`。
 3. **不会发送的**：pi 的 system prompt、工具清单、skills、AGENTS.md、时间戳、pi 内部 id。子代理 MCP 工具会提供工具描述（含可用 profile 和模型）和子代理 id（3.14）。
 4. **`initialize` 的参数**：`clientInfo` 如实写 `{name: "pi-agy-acp", version: VERSION}`；`fs.readTextFile`、`fs.writeTextFile` 和 `terminal` 都声明为 false，agy 用它自己的工具。
 5. 以上全部可以通过 ACP_DEBUG 的 `out` 帧逐条核对。
@@ -423,7 +426,7 @@ replay 上限（6 万字符）、空闲退出（10 分钟，后台静默保护 4
 |---|---|
 | 单元 | JSON-RPC 分帧和双向请求；ACP 事件 → pi 事件，包括 index 配对和唯一的终止事件；diff 生成；锚点匹配；replay 截断；权限选项映射 |
 | 集成（provider + 假 agent） | 文本和思考流；tool → toolUse → 镜像 resolve → 续接；静默 25 ms、总计最多 150 ms 的并行合批；权限的允许、拒绝、超时、无 UI；取消；steer 不重发；进程重启后 resume 并重新设置配置；list 里没有该会话时 replay；未登录提示；崩溃不自动重发；进程组清理后不留孙子进程 |
-| pi SDK 端到端 | 用 `createAgentSessionServices` 在进程内跑真实的 agent loop：验证镜像工具对模型隐藏但可以执行、toolResult 续接、fork 后新建 ACP 会话、压缩后保留 ACP 会话、responseId 能保存到下一轮 |
+| pi SDK 端到端 | 用 `createAgentSessionServices` 在进程内跑真实的 agent loop：验证镜像工具对模型隐藏但可以执行、toolResult 续接、头部分叉走原生 `session/fork` 与各类回退新建+replay、压缩后保留 ACP 会话、responseId 能保存到下一轮 |
 | 子代理（`test/subagents.test.ts`） | 假 agy 按真实顺序走 MCP：tool_call、权限、tools/call；假 v2 桥验证四个工具的参数、父会话归属和卡片链接；不允许委派或只有 v1 桥时不挂 MCP |
 | 宿主行为（`test/host.test.ts`） | pi-web 的做法照搬到 SDK 上：子代理共用父会话的 ModelRuntime、完成通知在父会话空闲和运行中各只发一次、自动命名的临时 Agent、只读工具集、压缩钩子、`/agy compact` |
 | 实录回放（`test/fixtures/`） | 真实 agy 抓包里的一段（后台命令结束后 agy 自己读、写、跑命令）由假 agent 按原顺序重放，停顿按比例缩短 |

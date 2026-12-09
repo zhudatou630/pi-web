@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { BindingStore, inputHash, matchBinding, newInputs, splitFresh, type BindingFile } from "../src/bindings.ts";
+import { BindingStore, inputHash, matchBinding, newInputs, parentSessionHints, splitFresh, type BindingFile } from "../src/bindings.ts";
 import { mapThinkingLevel, toPiModels, SEED_CATALOG } from "../src/catalog.ts";
 import { redact } from "../src/debug.ts";
 import { isSubagentTool, mergeToolUpdate, mirrorCall, mirrorResult, unifiedDiff } from "../src/mirror.ts";
@@ -380,6 +380,60 @@ test("anchor matching: continue, branch divergence, discardable errors", () => {
   // mirror results after the anchor are not new input; foreign assistant turns are
   const withTools = [...msgs.slice(0, 4), { role: "toolResult", toolName: "agy_bash", toolCallId: "x", content: [] }, { role: "assistant", provider: "claude", model: "opus", content: [{ type: "text", text: "claude here" }] }, { role: "user", content: "u4" }];
   assert.deepEqual(newInputs(withTools, 3).map((x) => x.role), ["assistant", "user"]);
+});
+
+test("findForkSource matches only a settled parent head and never an already-forked child or moved parent", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-fork-store-"));
+  try {
+    const store = new BindingStore(dir);
+    const parentAcp = "41eb2c5e-1315-4de9-9447-869179af112a";
+    const childAcp = "728e1347-d7aa-4eca-af35-56faf0c5cc00";
+    const r1 = "agy:41eb2c5e:t1";
+    const r2 = "agy:41eb2c5e:t2";
+    const parentFile: BindingFile = {
+      v: 1,
+      piSessionId: "parent-pi",
+      bindings: [{ acpSessionId: parentAcp, cwd: "/w", createdAt: 1, lastActive: 1, produced: [{ id: r1, discardable: false }] }],
+    };
+    store.save(parentFile);
+    // A child seeded with r1 must never be mistaken for the author of r1.
+    const childFile: BindingFile = {
+      v: 1,
+      piSessionId: "child-pi",
+      bindings: [{ acpSessionId: childAcp, cwd: "/w", createdAt: 2, lastActive: 2, produced: [{ id: r1, discardable: false }] }],
+    };
+    store.save(childFile);
+
+    const msgs = [{ role: "user", content: "hi" }, { role: "assistant", responseId: r1 }, { role: "user", content: "next" }];
+    // Excludes own pi session
+    assert.equal(store.findForkSource(msgs, "parent-pi"), undefined);
+    // Cache hit resolves parent (not child)
+    assert.deepEqual(store.findForkSource(msgs, "grandchild-pi"), { acpSessionId: parentAcp, responseId: r1, anchor: 1 });
+
+    // Cold store: resolves via hint first, and via disk scan without hints
+    const cold1 = new BindingStore(dir);
+    assert.deepEqual(cold1.findForkSource(msgs, "grandchild-pi", ["parent-pi"]), { acpSessionId: parentAcp, responseId: r1, anchor: 1 });
+    const cold2 = new BindingStore(dir);
+    assert.deepEqual(cold2.findForkSource(msgs, "grandchild-pi"), { acpSessionId: parentAcp, responseId: r1, anchor: 1 });
+
+    // If parent has a failed/discardable turn after r1, do not fork (ACP trajectory already moved past r1)
+    parentFile.bindings[0].produced.push({ id: r2, discardable: true });
+    store.save(parentFile);
+    assert.equal(store.findForkSource(msgs, "grandchild-pi"), undefined);
+
+    // If parent has a failedKey set at r1, do not fork
+    parentFile.bindings[0].produced = [{ id: r1, discardable: false }];
+    parentFile.bindings[0].failedKey = "abc";
+    store.save(parentFile);
+    assert.equal(store.findForkSource(msgs, "grandchild-pi"), undefined);
+
+    assert.deepEqual(
+      parentSessionHints({ piWebSide: { parentSessionId: "side-root" }, parentSession: "/s/2026-12-09T00-00-00-000Z_01a25809-7c1f-76f9-8c5f-810d5b17105f.jsonl" }),
+      ["side-root", "01a25809-7c1f-76f9-8c5f-810d5b17105f"],
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("new input blocks: foreign turns become notes, unsupported images become placeholders", () => {

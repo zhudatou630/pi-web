@@ -351,27 +351,104 @@ test("lost ACP session: new session with a bounded history transcript", async ()
   assert.ok(mock.calls.some((c) => c.method === "notify" && /earlier agy conversation is gone/.test(c.args[0])));
 });
 
-test("fork (new pi session id with copied history) gets its own ACP session plus replay", async () => {
+test("fork at parent head uses ACP session/fork without replay, re-applies config, and isolates parent", async () => {
   const { session } = await createSession(env);
   await session.prompt("parent says mango");
   const parentAcp = env.prompts().at(-1).params.sessionId;
   const entries = session.sessionManager.getEntries();
-  const fork = await createSession(env, { entries });
+
+  const fork = await createSession(env, { entries, model: "gemini-3.8-flash", thinking: "low" });
+  const from = env.frames().length;
   await fork.session.prompt("fork continues");
+  const forks = env.frames().slice(from).filter((f) => f.method === "session/fork");
+  assert.equal(forks.length, 1);
+  assert.equal(forks[0].params.sessionId, parentAcp);
+  assert.equal(env.frames().slice(from).filter((f) => f.method === "session/new").length, 0);
+
   const p = env.prompts().at(-1);
   assert.notEqual(p.params.sessionId, parentAcp);
-  assert.match(p.params.prompt[0].text, /parent says mango/);
+  assert.deepEqual(p.params.prompt, [{ type: "text", text: "fork continues" }], "native fork sends no history replay");
+  assert.match(lastText(fork.session), /^echo\[gemini-3\.8-flash\/low\/default\]: fork continues$/, "config re-applied after fork");
+
+  // parent remains untouched on its own ACP session
+  await session.prompt("parent next");
+  assert.equal(env.prompts().at(-1).params.sessionId, parentAcp);
+});
+
+test("fork falls back to session/new + replay when parent moved on, fork target is missing, /agy new reset, or agy lacks fork capability", async () => {
+  const { session } = await createSession(env);
+  await session.prompt("turn one mango");
+  const midEntries = session.sessionManager.getEntries();
+  await session.prompt("turn two kiwi");
+  const headEntries = session.sessionManager.getEntries();
+
+  // 1) Mid-history fork (parent moved past turn one): must NOT call session/fork
+  const midFork = await createSession(env, { entries: midEntries });
+  const fromMid = env.frames().length;
+  await midFork.session.prompt("branch from turn one");
+  assert.equal(env.frames().slice(fromMid).filter((f) => f.method === "session/fork").length, 0);
+  assert.match(env.prompts().at(-1).params.prompt[0].text, /turn one mango/);
+
+  // 2) /agy new on a forked session before its first prompt forces a fresh session/new + replay
+  const resetFork = await createSession(env, { entries: headEntries });
+  await resetFork.session.prompt("/agy new");
+  const fromReset = env.frames().length;
+  await resetFork.session.prompt("fresh after reset");
+  assert.equal(env.frames().slice(fromReset).filter((f) => f.method === "session/fork").length, 0);
+  assert.match(env.prompts().at(-1).params.prompt[0].text, /turn two kiwi/);
+
+  // 3) Agent without sessionCapabilities.fork skips session/fork and replays
+  process.env.FAKE_FORK = "0";
+  try {
+    const legacyFork = await createSession(env, { entries: headEntries });
+    const fromLegacy = env.frames().length;
+    await legacyFork.session.prompt("legacy agy fork");
+    assert.equal(env.frames().slice(fromLegacy).filter((f) => f.method === "session/fork").length, 0);
+    assert.match(env.prompts().at(-1).params.prompt[0].text, /turn two kiwi/);
+  } finally {
+    delete process.env.FAKE_FORK;
+  }
+
+  // 4) Target missing (-32002): falls back to session/new on the SAME process with replay
+  fs.writeFileSync(env.stateFile, "");
+  const missingFork = await createSession(env, { entries: headEntries });
+  const fromMissing = env.frames().length;
+  await missingFork.session.prompt("missing parent fork");
+  const slice = env.frames().slice(fromMissing);
+  const forkReq = slice.find((f) => f.method === "session/fork");
+  const newReq = slice.find((f) => f.method === "session/new");
+  assert.ok(forkReq && newReq);
+  assert.equal(forkReq.pid, newReq.pid, "fallback reuses the same agy process");
+  assert.match(env.prompts().at(-1).params.prompt[0].text, /turn two kiwi/);
+});
+
+test("first-turn crash on a native fork keeps retries on the forked session without forking twice", async () => {
+  const { session } = await createSession(env);
+  await session.prompt("parent base");
+  const entries = session.sessionManager.getEntries();
+
+  const fork = await createSession(env, { entries });
+  const from = env.frames().length;
+  await fork.session.prompt("SCRIPT:crash");
+  const forkedAcp = env.prompts().at(-1).params.sessionId;
+  assert.equal(assistants(fork.session).at(-1).stopReason, "error");
+
+  // Sending a new prompt resumes the already-forked ACP session instead of forking parent again
+  await fork.session.prompt("continue on fork");
+  assert.equal(env.frames().slice(from).filter((f) => f.method === "session/fork").length, 1);
+  assert.equal(env.prompts().at(-1).params.sessionId, forkedAcp);
 });
 
 test("crash mid-turn: error, no automatic resend, next prompt recovers", async () => {
   const { session } = await createSession(env);
+  const from = env.prompts().length;
   await session.prompt("SCRIPT:crash");
   const a = assistants(session).at(-1);
   assert.equal(a.stopReason, "error");
   assert.match(a.errorMessage, /agy process exited/);
   await session.prompt("are you back?");
   assert.match(lastText(session), /are you back\?$/);
-  assert.equal(env.prompts().filter((p) => JSON.stringify(p.params.prompt).includes("SCRIPT:crash")).length, 1);
+  assert.equal(env.prompts().slice(from).filter((p) => JSON.stringify(p.params.prompt).includes("SCRIPT:crash")).length, 1);
 });
 
 test("agy's own slash commands pass through as plain text, nothing is registered", async () => {

@@ -28,6 +28,14 @@ export interface BindingFile {
   v: 1;
   piSessionId: string;
   bindings: Binding[];
+  /** Set by /agy new so the next prompt starts fresh instead of forking an earlier ACP session. */
+  reset?: true;
+}
+
+export interface ForkCandidate {
+  acpSessionId: string;
+  responseId: string;
+  anchor: number;
 }
 
 export class BindingStore {
@@ -79,6 +87,62 @@ export class BindingStore {
       try { if (fs.statSync(file).mtimeMs < cutoff) fs.unlinkSync(file); } catch {}
     }
   }
+
+  /**
+   * Find a settled parent ACP session whose latest produced reply is the last agy message in `messages`.
+   * Only matches the authoring ACP session at its exact head (no later replies, not even failed ones),
+   * so native `session/fork` never leaks turns from a parent that has moved on or from a mid-history branch.
+   */
+  findForkSource(messages: readonly any[], excludePiSessionId: string, hints: readonly string[] = []): ForkCandidate | undefined {
+    let anchor = -1;
+    let id = "";
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (isOurResponse(messages[i])) { anchor = i; id = messages[i].responseId as string; break; }
+    }
+    if (anchor < 0) return undefined;
+    const prefix = responseIdPrefix(id);
+    if (!prefix) return undefined;
+
+    const matchFile = (data: BindingFile | undefined): ForkCandidate | undefined => {
+      if (!data || data.piSessionId === excludePiSessionId) return undefined;
+      for (const b of data.bindings) {
+        if (!b.acpSessionId.startsWith(prefix) || b.failedKey || !b.produced.length) continue;
+        const last = b.produced[b.produced.length - 1];
+        if (last.id === id && !last.discardable) return { acpSessionId: b.acpSessionId, responseId: id, anchor };
+      }
+      return undefined;
+    };
+
+    const checked = new Set<string>([excludePiSessionId]);
+    for (const cached of this.cache.values()) {
+      checked.add(cached.piSessionId);
+      const hit = matchFile(cached);
+      if (hit) return hit;
+    }
+    for (const hint of hints) {
+      if (!hint || checked.has(hint)) continue;
+      checked.add(hint);
+      const p = this.file(hint);
+      if (!fs.existsSync(p)) continue;
+      const hit = matchFile(this.load(hint));
+      if (hit) return hit;
+    }
+    let names: string[];
+    try { names = fs.readdirSync(this.dir); } catch { return undefined; }
+    const checkedFiles = new Set<string>([...checked].map((sid) => path.basename(this.file(sid))));
+    for (const name of names) {
+      if (!name.endsWith(".json") || checkedFiles.has(name)) continue;
+      try {
+        const text = fs.readFileSync(path.join(this.dir, name), "utf8");
+        if (!text.includes(id)) continue;
+        const data = JSON.parse(text) as BindingFile;
+        if (data?.v !== 1 || !Array.isArray(data.bindings)) continue;
+        const hit = matchFile(data);
+        if (hit) return hit;
+      } catch {}
+    }
+    return undefined;
+  }
 }
 
 export function newResponseId(acpSessionId: string): string {
@@ -87,6 +151,26 @@ export function newResponseId(acpSessionId: string): string {
 
 export function isOurResponse(msg: any): boolean {
   return msg?.role === "assistant" && typeof msg.responseId === "string" && msg.responseId.startsWith(RESPONSE_PREFIX);
+}
+
+function responseIdPrefix(id: string): string | undefined {
+  if (!id.startsWith(RESPONSE_PREFIX)) return undefined;
+  const end = id.indexOf(":", RESPONSE_PREFIX.length);
+  return end > RESPONSE_PREFIX.length ? id.slice(RESPONSE_PREFIX.length, end) : undefined;
+}
+
+/** Parent pi session IDs hinted by a forked or side-chat session header, if present. */
+export function parentSessionHints(header: unknown): string[] {
+  if (!header || typeof header !== "object") return [];
+  const h = header as Record<string, any>;
+  const out: string[] = [];
+  const sideParent = h.piWebSide?.parentSessionId;
+  if (typeof sideParent === "string" && sideParent) out.push(sideParent);
+  if (typeof h.parentSession === "string" && h.parentSession) {
+    const m = /_([0-9a-f-]{8,})\.jsonl$/i.exec(h.parentSession);
+    if (m && !out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
 }
 
 export function inputHash(text: string): string {

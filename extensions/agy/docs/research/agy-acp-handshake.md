@@ -170,3 +170,11 @@ prompt 里放 `{"type":"image","mimeType":"image/png","data":"<base64>"}`，模�
 - 结果回到同一个 prompt：父代理先说“在等”，子代理做完后转述，然后才返回 `end_turn`；要求它“派出后立刻结束”也一样（changelog 1.5.15：非 daemon 子代理会让 ACP turn 一直开着）。
 - 派出和子代理的读写都**没有**触发 `session/request_permission`，所以拒绝权限挡不住它（changelog 1.5.16 说需要审批时会转发子代理的请求，本次没触发）。
 - 没有全局开关：`session/new` 的 config 只有 `model`、`thought_level`、`mode`；`--include-default-customizations=false` 无效。只有 `agy acp --agent <自定义主代理>` 配一个不含 `invoke_subagent` 的工具白名单才能去掉它。
+
+## 15. `session/fork`（agy 1.5.26，2026-12-09）
+
+- 握手 `agentCapabilities.sessionCapabilities.fork` 为 `{}`（agy 1.5.23 引入）。
+- 可以在**全新的独立 `agy acp` 进程**里直接冷调用 `session/fork({ sessionId, cwd, mcpServers })`，即使源会话的原进程仍在运行也可以成功分叉，无需先 `session/resume`。
+- 返回 `{ sessionId, models, modes, configOptions, _meta }`：新 `sessionId` 独立于源会话；实测上下文完整继承且与源会话双向隔离；支持跨 `cwd` 分叉；`mcpServers` 按本次入参替换（例如传 `[]` 时不会继承源会话的 MCP server）。
+- 与 `session/resume` 一样，`session/fork` 会把 `model` 和 `thought_level` 重置为默认值，需要在首次 `session/prompt` 前重新 `session/set_config_option`。
+- `sessionId` 不存在时直接返回 JSON-RPC `-32002`（`Session not found`），无需提前 `session/list`。

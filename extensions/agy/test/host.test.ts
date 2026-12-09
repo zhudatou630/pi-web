@@ -138,6 +138,56 @@ test("a side chat sends its parent's session id and still gets its own ACP sessi
   assert.deepEqual(env.prompts().at(-1).params.prompt, [{ type: "text", text: "main two" }]);
 });
 
+test("a side chat with copied history forks an idle parent natively and falls back to replay while parent is busy", async () => {
+  const main = await createSession(env);
+  await main.session.prompt("main context secret");
+  const mainAcp = promptSid();
+  const entries = main.session.sessionManager.getEntries();
+
+  // Idle parent -> native session/fork with no history replay
+  const idleSide = await createSession(env, { entries });
+  idleSide.session.agent.sessionId = main.session.sessionId;
+  const fromIdle = env.frames().length;
+  await idleSide.session.prompt("<side-chat>aside</side-chat>\nwhat did we decide?");
+  const idleFork = env.frames().slice(fromIdle).find((f) => f.method === "session/fork");
+  assert.ok(idleFork, "idle side chat uses native session/fork");
+  assert.equal(idleFork.params.sessionId, mainAcp);
+  assert.deepEqual(idleFork.params.mcpServers, []);
+  const idlePrompt = env.prompts().at(-1);
+  assert.notEqual(idlePrompt.params.sessionId, mainAcp);
+  assert.doesNotMatch(idlePrompt.params.prompt[0].text, /<pi_conversation_history/);
+  assert.match(idlePrompt.params.prompt[0].text, /<side-chat>/);
+
+  // Busy parent -> never forks mid-turn; falls back to session/new + replay
+  const running = main.session.prompt("SCRIPT:slow");
+  await until(() => env.prompts().at(-1).params.sessionId === mainAcp && JSON.stringify(env.prompts().at(-1).params.prompt).includes("SCRIPT:slow"), 5000);
+  const busySide = await createSession(env, { entries });
+  busySide.session.agent.sessionId = main.session.sessionId;
+  const fromBusy = env.frames().length;
+  await busySide.session.prompt("<side-chat>aside</side-chat>\nquick question");
+  assert.equal(env.frames().slice(fromBusy).filter((f) => f.method === "session/fork").length, 0, "busy parent is not forked mid-turn");
+  assert.match(env.prompts().at(-1).params.prompt[0].text, /main context secret/);
+  await main.session.abort();
+  await running;
+
+  // Ended but unconsumed turn on parent (e.g. finished during a mirror wait or background wake) -> still treated as busy
+  const liveParent = runtime().sessions.get(mainAcp);
+  assert.ok(liveParent);
+  const unreadTurn = { ended: true, closed: false } as any;
+  liveParent.turn = unreadTurn;
+  try {
+    assert.equal(runtime().isSessionBusy(mainAcp), true);
+    const unconsumedSide = await createSession(env, { entries });
+    unconsumedSide.session.agent.sessionId = main.session.sessionId;
+    const fromUnconsumed = env.frames().length;
+    await unconsumedSide.session.prompt("<side-chat>aside</side-chat>\nunread check");
+    assert.equal(env.frames().slice(fromUnconsumed).filter((f) => f.method === "session/fork").length, 0, "unconsumed ended turn blocks native fork");
+    assert.match(env.prompts().at(-1).params.prompt[0].text, /main context secret/);
+  } finally {
+    unreadTurn.closed = true;
+  }
+});
+
 test("a request made with the session's id outside its agent run (pi-web auto-name) stays out of the ACP session", async () => {
   const { session } = await createSession(env);
   await session.prompt("first question");

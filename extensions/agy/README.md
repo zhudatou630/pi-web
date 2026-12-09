@@ -31,7 +31,7 @@ pi-web 内置的 provider：通过官方 Antigravity CLI 自带的 ACP 服务端
 - **运行中发消息**：和 pi-web 其他模型一致，steer 会先在 pi 队列里排队（按停止可退回输入框），在工具边界或本轮结束后转给 agy；想要在长回复或等待期间立刻介入时，按停止（向 agy 发送 `session/cancel`）再发送即可。
 - **后台命令**：agy 把耗时命令转到后台时，回复会一直等到命令结束，agy 的结果汇报会接在同一条回复里，和 pi 自己的 bash 一样。dev server 这类常驻进程不会占住回复；之后 agy 如果主动汇报，插件会自动开一轮回复显示出来。
 - **语言**：插件自身的提示文字都是英文；agy 的回答语言跟随你提问的语言。
-- **会话**：每个 pi 会话对应一个 agy 会话，重启后自动接上。fork 出来的会话会新开一个 agy 会话，并附上之前的对话转录。这些会话也会出现在 agy CLI 的会话列表里，可以用 `agy --conversation <id>` 接着聊（`/agy status` 可以看到 id），但不要两边同时用同一个会话。
+- **会话**：每个 pi 会话对应一个 agy 会话，重启后自动接上。在父会话最新回复处 fork 或开启 side chat 时，agy 1.5.23+ 优先用原生 `session/fork` 继承上下文；从历史中间分叉、父会话正忙或旧版 agy 则自动回退为新开会话并附上对话转录。这些会话也会出现在 agy CLI 的会话列表里，可以用 `agy --conversation <id>` 接着聊（`/agy status` 可以看到 id），但不要两边同时用同一个会话。
 - **压缩**：pi 的 `/compact`（和 pi-web 的压缩按钮）会先让 agy 压缩自己的上下文，再照常压缩 pi 的历史，比原来多一次请求。只想压缩 agy 那边就用 `/agy compact`，一次请求，pi 的历史不动；它开始后不能用停止按钮取消，期间再发消息会打断它。上下文占用在下一轮回复后更新。
 - **pi-web 子代理**：子代理选 antigravity 的模型时自动带上本 provider，不需要打开 `load_extensions`。agy 在子会话实际 cwd 中运行；采用 `worktree` 隔离时即为子代理的工作树；只读的子代理对 agy 也只是建议（见上）。
 - **让 agy 调用 pi 的子代理**（需要支持这四个工具的 pi-web v2 子代理桥）：agy 决定委派时优先使用 Pi 子代理，也可以显式指定 profile 或模型（如“用 pi 的 explore agent 看一下 …”或“让 opus review …”）。工具与 pi-web 原生对齐：`Agent` 发起或恢复任务，`get_subagent_result` 读取结果或查状态，`steer_subagent` 补充指令，`abort_subagent` 请求停止。`Agent` 只在后台运行，报告由 pi-web 自动投递，无须等待或轮询。需要用 `get_subagent_result` 等待时默认 120 秒，上限 170 秒。从父会话卡片或右上角的 Agents 列表可进入子会话。父会话按停止不停止子代理，只暂停投递到用户下一次发消息。pi TUI 不提供。

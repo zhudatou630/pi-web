@@ -1,7 +1,7 @@
 // streamSimple: pi context → ACP prompt (or continuation) → pi assistant events.
 import { calculateCost, createAssistantMessageEventStream, isContextOverflow, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type { AssistantMessage, AssistantMessageEventStream, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { type Binding, type BindingFile, matchBinding, newInputs, newResponseId, splitFresh } from "./bindings.ts";
+import { type Binding, type BindingFile, type ForkCandidate, matchBinding, newInputs, newResponseId, parentSessionHints, splitFresh } from "./bindings.ts";
 import { mirrorCall, planMarkdown } from "./mirror.ts";
 import { historyTranscript, inputsToBlocks, promptHash, REPLAY_MAX_CHARS, type AcpBlock } from "./replay.ts";
 import { type AcpSession, addUsage, type Runtime, type SessionOwner } from "./runtime.ts";
@@ -192,6 +192,7 @@ async function run(registered: Instance, model: Model<any>, messages: any[], opt
     let inputs: any[];
     let history: any[] = [];
     let notice: string | undefined;
+    let forkCandidate: ForkCandidate | undefined;
     if (match) {
       b = match.binding;
       inputs = newInputs(messages, match.anchor);
@@ -208,13 +209,27 @@ async function run(registered: Instance, model: Model<any>, messages: any[], opt
     } else {
       history = splitFresh(messages).history;
       inputs = newInputs(messages, -1); // mirror results alone must not open a new session after /agy new
+      if (!file.reset) {
+        forkCandidate = rt.store.findForkSource(messages, own, parentSessionHints(ctx.sessionManager?.getHeader?.()));
+      }
     }
     if (!session) {
       if (!inputs.length) return new Writer(stream, model).done("stop");
-      session = await rt.newSession(ctx.cwd, inst);
+      const opened = await rt.forkOrNewSession(ctx.cwd, inst, forkCandidate?.acpSessionId);
       generation?.throwIfAborted();
+      session = opened.session;
       if (b) file.bindings = file.bindings.filter((x) => x !== b);
-      b = { acpSessionId: session.id, cwd: ctx.cwd, createdAt: Date.now(), lastActive: Date.now(), produced: [] };
+      if (opened.forked && forkCandidate) {
+        history = [];
+        inputs = newInputs(messages, forkCandidate.anchor);
+        b = {
+          acpSessionId: session.id, cwd: ctx.cwd, createdAt: Date.now(), lastActive: Date.now(),
+          produced: [{ id: forkCandidate.responseId, discardable: false }],
+        };
+      } else {
+        b = { acpSessionId: session.id, cwd: ctx.cwd, createdAt: Date.now(), lastActive: Date.now(), produced: [] };
+      }
+      delete file.reset;
       file.bindings.unshift(b);
     }
     b!.lastActive = Date.now();

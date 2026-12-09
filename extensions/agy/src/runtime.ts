@@ -10,7 +10,7 @@ import { isFinished, isTerminal, mergeToolUpdate, type ToolState } from "./mirro
 import { SubagentHost } from "./subagents.ts";
 import { dispatchesBackgroundAgent, holdsTurn, runsForever, TIMING, type Timing, Turn } from "./turn.ts";
 
-export const VERSION = "0.6.5";
+export const VERSION = "0.6.6";
 // Google's backend answers this mid-turn now and then (other agy clients report it, mostly on gemini-4-neon).
 const TRANSIENT = /^NOT_FOUND \(code 404\): Requested entity was not found\.$/;
 const TRANSIENT_CONTINUE = "Continue from where you stopped.";
@@ -372,8 +372,23 @@ export class Runtime {
     }
   }
 
+  /** Whether an ACP session is currently running, resuming, closing, or holding an unconsumed turn in this process. */
+  isSessionBusy(id: string): boolean {
+    if (this.resuming.has(id) || this.closing.has(id)) return true;
+    const live = this.sessions.get(id);
+    return Boolean(live && (live.busy || live.toolsRunning || live.activeTurn));
+  }
+
   async newSession(cwd: string, owner?: SessionOwner): Promise<AcpSession> {
-    return (await this.openSession(cwd, owner))!;
+    return (await this.openSession(cwd, owner))!.session;
+  }
+
+  /**
+   * Fork a settled ACP session when the agent advertises `sessionCapabilities.fork`, otherwise open a
+   * fresh session on the same initialized process so fallbacks never spawn a second `agy` process.
+   */
+  async forkOrNewSession(cwd: string, owner?: SessionOwner, forkFrom?: string): Promise<{ session: AcpSession; forked: boolean }> {
+    return (await this.openSession(cwd, owner, { forkFrom }))!;
   }
 
   async resumeSession(id: string, cwd: string, owner?: SessionOwner): Promise<AcpSession | undefined> {
@@ -398,42 +413,69 @@ export class Runtime {
     const resume = (async () => {
       if (live || this.closing.has(id)) await this.closeSession(id);
       generation?.throwIfAborted();
-      return this.openSession(cwd, owner, id);
+      return (await this.openSession(cwd, owner, { resumeId: id }))?.session;
     })();
     this.resuming.set(id, resume);
     try { return await resume; } finally { this.resuming.delete(id); }
   }
 
-  private async openSession(cwd: string, owner?: SessionOwner, id?: string): Promise<AcpSession | undefined> {
+  private async openSession(
+    cwd: string,
+    owner?: SessionOwner,
+    opts?: { resumeId?: string; forkFrom?: string },
+  ): Promise<{ session: AcpSession; forked: boolean } | undefined> {
+    const resumeId = opts?.resumeId;
+    const forkFrom = opts?.forkFrom;
     const generation = owner?.generation;
     generation?.throwIfAborted();
     const proc = this.spawn(cwd);
     if (owner) this.opening.set(proc, owner);
     try {
       const init = await this.initialize(proc);
-      if (id && !await this.hasSessionId(proc, id)) {
-        await proc.kill(); // agy would silently resume an empty session
-        return undefined;
-      }
-      let res;
-      try {
-        res = await proc.request(id ? "session/resume" : "session/new", {
-          sessionId: id, cwd, mcpServers: await this.agents.mcpServers(owner?.sessionId()),
-        }, 60_000);
-      } catch (err) {
-        // Only a definitive rejection of this session warrants replay. Keep the binding on transport failures.
-        if (!id || !(err instanceof AcpError) || isAuthError(err) || err.code === -32001) throw err;
-        await proc.kill();
-        return undefined;
+      let res: any;
+      let forked = false;
+      if (resumeId) {
+        if (!await this.hasSessionId(proc, resumeId)) {
+          await proc.kill(); // agy would silently resume an empty session
+          return undefined;
+        }
+        try {
+          res = await proc.request("session/resume", {
+            sessionId: resumeId, cwd, mcpServers: await this.agents.mcpServers(owner?.sessionId()),
+          }, 60_000);
+        } catch (err) {
+          // Only a definitive rejection of this session warrants replay. Keep the binding on transport failures.
+          if (!(err instanceof AcpError) || isAuthError(err) || err.code === -32001) throw err;
+          await proc.kill();
+          return undefined;
+        }
+      } else {
+        const mcpServers = await this.agents.mcpServers(owner?.sessionId());
+        if (forkFrom && init?.agentCapabilities?.sessionCapabilities?.fork && !this.isSessionBusy(forkFrom)) {
+          try {
+            const forkedRes = await proc.request("session/fork", { sessionId: forkFrom, cwd, mcpServers }, 60_000);
+            if (typeof forkedRes?.sessionId === "string" && forkedRes.sessionId && forkedRes.sessionId !== forkFrom && !this.sessions.has(forkedRes.sessionId)) {
+              res = forkedRes;
+              forked = true;
+            }
+          } catch (err) {
+            // Auth, timeout and transport failures propagate; definitive fork rejections fall back to session/new.
+            if (!(err instanceof AcpError) || isAuthError(err) || err.code === -32001) throw err;
+          }
+        }
+        if (!res) {
+          generation?.throwIfAborted();
+          res = await proc.request("session/new", { cwd, mcpServers }, 60_000);
+        }
       }
       generation?.throwIfAborted();
       if (this.stopping || !proc.alive) throw new AcpExitError("agy stopped during session setup");
-      const s = new AcpSession(id ?? res.sessionId, cwd, res, proc, init);
+      const s = new AcpSession(resumeId ?? res.sessionId, cwd, res, proc, init);
       s.cleanupOwner = s.owner = owner;
       this.sessions.set(s.id, s);
       this.afterSetup(res, s);
       this.armIdle(s);
-      return s;
+      return { session: s, forked };
     } catch (err) {
       await proc.kill();
       if (isAuthError(err)) throw new AuthRequiredError();

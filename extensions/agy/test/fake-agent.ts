@@ -13,6 +13,7 @@ const SETTLE = Number(process.env.FAKE_SETTLE_MS ?? 2000);
 const STATE = process.env.FAKE_STATE;
 const AUTH_FLAG = STATE ? `${STATE}.authed` : undefined;
 const AUTHED = process.env.FAKE_AUTH !== "0" || (!!AUTH_FLAG && fs.existsSync(AUTH_FLAG));
+const FORK = process.env.FAKE_FORK !== "0";
 const args = process.argv.slice(2);
 if (LOG) fs.appendFileSync(LOG, JSON.stringify({ argv: args, cwd: process.cwd(), pid: process.pid }) + "\n");
 
@@ -565,8 +566,17 @@ function serve() {
     if (msg.method === process.env.FAKE_FAIL_RPC) return fail(-32602, "test RPC failure");
     switch (msg.method) {
       case "initialize":
-        return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, sessionCapabilities: { resume: {}, close: {}, list: {} } }, agentInfo: { name: "Antigravity ACP Server", version: "1.5.14-fake" }, authMethods: [{ id: "oauth-personal", name: "Log in with Google" }] });
+        return reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: false, embeddedContext: true }, sessionCapabilities: { resume: {}, close: {}, list: {}, ...(FORK ? { fork: {} } : {}) } }, agentInfo: { name: "Antigravity ACP Server", version: "1.5.14-fake" }, authMethods: [{ id: "oauth-personal", name: "Log in with Google" }] });
       case "session/new": {
+        const id = `fake-${process.pid}-${++counter}`;
+        known.add(id);
+        if (STATE) fs.appendFileSync(STATE, id + "\n");
+        mcpServers.set(id, p.mcpServers ?? []);
+        return reply(setup(id));
+      }
+      case "session/fork": {
+        if (!FORK) return fail(-32601, "Method not found: session/fork");
+        if (!known.has(p.sessionId)) return fail(-32002, `Session not found: ${p.sessionId}`);
         const id = `fake-${process.pid}-${++counter}`;
         known.add(id);
         if (STATE) fs.appendFileSync(STATE, id + "\n");
