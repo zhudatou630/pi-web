@@ -448,7 +448,10 @@ function serve() {
         if (LOG) fs.appendFileSync(LOG, JSON.stringify({ mcpTools: list.tools }) + "\n");
         const agent_id = "child-1";
         const resume = { prompt: "and now the tests", resume: agent_id };
-        const calls = scenario === "tools" ? [
+        const calls = scenario === "lazy" ? [
+          { id: "call_sub", name: "Agent", args: { prompt: "review a.ts", description: "review a.ts", subagent_type: "explore", model: "claude/opus" } },
+          { id: "call_result", name: "get_subagent_result", args: { agent_id } },
+        ] : scenario === "tools" ? [
           { id: "call_result", name: "get_subagent_result", args: { agent_id, timeout_ms: 100 } },
           { id: "call_wait_result", name: "get_subagent_result", args: { agent_id, wait: true } },
           { id: "call_short_result", name: "get_subagent_result", args: { agent_id, wait: true, timeout_ms: 500 } },
@@ -480,8 +483,12 @@ function serve() {
         const root = scenario === "foreignroot" ? other : scenario === "agychild" ? sessionId : caller;
         const meta = { "antigravity.google/conversation_id": caller, "antigravity.google/root_conversation_id": root };
         for (const { id, name, args } of calls) {
-          const toolName = `mcp_${server.name}_${name}`;
-          const call = { toolCallId: id, name: toolName, kind: "other", title: `Run ${toolName}`, rawInput: { ...args, toolSummary: "Ask a pi agent" } };
+          const call = scenario === "lazy"
+            ? { toolCallId: id, name: "call_mcp_tool", kind: "execute", title: `MCP Tool ${name}`, rawInput: { ServerName: server.name, ToolName: name, Arguments: args } }
+            : (() => {
+              const toolName = `mcp_${server.name}_${name}`;
+              return { toolCallId: id, name: toolName, kind: "other", title: `Run ${toolName}`, rawInput: { ...args, toolSummary: "Ask a pi agent" } };
+            })();
           u({ sessionUpdate: "tool_call", ...call, status: "in_progress" });
           u({ sessionUpdate: "tool_call_update", ...call, status: "pending" });
           await ask("session/request_permission", { sessionId, toolCall: { ...call, status: "pending" }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }] });

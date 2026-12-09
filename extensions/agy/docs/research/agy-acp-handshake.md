@@ -160,6 +160,7 @@ prompt 里放 `{"type":"image","mimeType":"image/png","data":"<base64>"}`，模�
 - **一次 MCP 调用最多 180 秒**：到时 agy 发 `notifications/cancelled`（`reason: "context deadline exceeded"`），工具记为 failed。每 20 秒发一次 `notifications/progress` 不续期；在 mcpServers 条目上加 `timeoutSeconds`、`timeout`（数字或 `"600s"`）、`_meta` 里的同名字段都无效。
 - 发 `notifications/tools/list_changed` 后 agy 立即重新 `tools/list`。
 - agy 把工具 schema 缓存在 `~/.gemini/antigravity-cli/mcp/<server>/<tool>.json`（agy 自己写的，插件不碰）。
+- **agy 1.5.26 Lazy/Eager 加载实测**：默认所有 MCP 工具转为 Lazy（`<mcp_servers>` 里只列工具名、不注入 `description` 和 schema，模型需先 `read_file` 再经 `call_mcp_tool` 调用，ACP 的 `tool_call` 为 `name: "call_mcp_tool", kind: "execute", rawInput: {ServerName, ToolName, Arguments}`；MCP `initialize.instructions` 同样只写到 `instructions.md` 供懒读）。以下两种方式均可让工具恢复 Eager（直接暴露完整 `description` 并以 `mcp_<server>_<tool>` 调用）：在 `tools/list` 的工具对象上声明 `_meta: {"antigravity/alwaysLoad": true}`，或在 `session/new` 的 `_meta.antigravity.eagerMcpServers` 中列出 server 名；`alwaysLoad` 无前缀字段、server 级 `eager: true` 及 `forceAllToolsEager: true` 均无效。
 - 对比：`run_command` 跑 `sleep 300 && echo …`，agy 自己填 `WaitMsBeforeAsync: 500`、`NotificationTimeoutSeconds: 330`，回一句“完成后会通知我”；300 秒后命令 completed，agy 不经 prompt 醒来，直接报出输出（没有再调工具）。
 
 ## 14. agy 内置子代理 `invoke_subagent`（agy 1.5.20，2026-11-30）

@@ -216,7 +216,7 @@ export class SubagentHost {
         ...(str(args.thinking) ? { thinking: str(args.thinking) } : {}),
       };
       // agy announces the card before it calls MCP, one call at a time.
-      const card = [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name) && !t.subagent && !isTerminal(t));
+      const card = [...acp.tools.values()].reverse().find((t) => isSubagentTool(t.name, t.rawInput) && !t.subagent && !isTerminal(t));
       const parentToolCallId = card?.id ?? `agy-${crypto.randomUUID()}`;
       const request = { parentSessionId, parentToolCallId, task: prompt };
       const started = resume
@@ -237,10 +237,14 @@ export class SubagentHost {
   }
 }
 
+/** Keep our 4 subagent tools eager in agy 1.5.26+, which otherwise hides MCP tool descriptions behind Lazy loading. */
+const ALWAYS_LOAD_META = { "antigravity/alwaysLoad": true };
+
 const agentId = { type: "string", description: "Subagent session ID." };
 const resultSpec = {
   name: RESULT,
   description: "Retrieve a subagent's result, e.g. to re-read an earlier one. Unread results are delivered automatically, so normally end your turn instead of waiting. Use wait=true only when you must block on the result before continuing this turn; timeout_ms bounds the lookup/wait without stopping the child. Do not poll.",
+  _meta: ALWAYS_LOAD_META,
   inputSchema: {
     type: "object",
     properties: {
@@ -259,6 +263,7 @@ const resultSpec = {
 const steerSpec = {
   name: STEER,
   description: "Send a steering message to a currently running subagent session.",
+  _meta: ALWAYS_LOAD_META,
   inputSchema: {
     type: "object",
     properties: { agent_id: agentId, message: { type: "string", description: "Instruction to inject after the current tool execution." } },
@@ -268,6 +273,7 @@ const steerSpec = {
 const abortSpec = {
   name: ABORT,
   description: "Stop a queued or running subagent you delegated whose task became obsolete or is going wrong. Its transcript stays readable and resumable.",
+  _meta: ALWAYS_LOAD_META,
   inputSchema: { type: "object", properties: { agent_id: agentId }, required: ["agent_id"] },
 };
 
@@ -284,6 +290,7 @@ function toolSpec(a: Available): object {
     : "UTF-8 text files under the session cwd to include with a new task; their total size is limited to about a quarter of the subagent model's context window. With resume, omit or pass [].";
   return {
     name: TOOL,
+    _meta: ALWAYS_LOAD_META,
     description: [
       "Delegate a focused task to a configured Pi subagent (a full, inspectable Pi session in the user's UI).",
       "Default choice for delegation: prefer this over built-in subagents (such as invoke_subagent) both when the user asks for a subagent and when you delegate on your own.",

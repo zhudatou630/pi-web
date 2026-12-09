@@ -22,12 +22,31 @@ export interface ToolState {
   subagent?: Record<string, any>;
 }
 
-/** Only the delegation tool gets a subagent card; agy may put a hex hash after the server name. */
-export const isSubagentTool = (name: string | undefined) => !!name && /^mcp_pi_(?:[0-9a-f]+_)?Agent$/.test(name);
-
 const FOLLOWUP_TITLES = new Map([["get_subagent_result", "pi agent: get result"], ["steer_subagent", "pi agent: steer"], ["abort_subagent", "pi agent: stop"]]);
+const PI_MCP_SERVER = /^pi_[0-9a-f]{16}$/;
+const PI_MCP_TOOL_NAME = /^mcp_pi_(?:[0-9a-f]+_)?(\w+)$/;
+
+function piSubagentToolName(name: string | undefined, input?: unknown): string | undefined {
+  if (!name) return undefined;
+  if (name === "call_mcp_tool") {
+    if (!input || typeof input !== "object") return undefined;
+    const obj = input as Record<string, any>;
+    const server = pick(obj, "ServerName", "serverName", "server");
+    const tool = pick(obj, "ToolName", "toolName", "tool");
+    if (typeof server === "string" && PI_MCP_SERVER.test(server) && typeof tool === "string" && (tool === "Agent" || FOLLOWUP_TITLES.has(tool))) {
+      return tool;
+    }
+    return undefined;
+  }
+  const match = PI_MCP_TOOL_NAME.exec(name)?.[1];
+  return match && (match === "Agent" || FOLLOWUP_TITLES.has(match)) ? match : undefined;
+}
+
+/** Only the delegation tool gets a subagent card; recognizes both direct MCP names and lazy call_mcp_tool calls. */
+export const isSubagentTool = (name: string | undefined, input?: unknown) => piSubagentToolName(name, input) === "Agent";
+
 /** Our relay's other three tools; pi-web leaves their cards out of the turn's tool count. */
-const followupTitle = (name: string | undefined) => FOLLOWUP_TITLES.get(/^mcp_pi_(?:[0-9a-f]+_)?(\w+)$/.exec(name ?? "")?.[1] ?? "");
+const followupTitle = (name: string | undefined, input?: unknown) => FOLLOWUP_TITLES.get(piSubagentToolName(name, input) ?? "");
 
 export const MIRROR_TOOLS = ["agy_bash", "agy_edit", "agy_write", "agy_read", "agy_tool", "agy_todo"] as const;
 
@@ -111,6 +130,7 @@ function webSearchTitleQuery(title: string | undefined): string | undefined {
 
 /** Format agy's external MCP tool name (`mcp_<server>[_<hex>]_<tool>` or `call_mcp_tool`) as `server/tool`. */
 function externalMcpTitle(name: string | undefined, input: Record<string, any>, fallbackTitle?: string): string | undefined {
+  if (!name || isSubagentTool(name, input) || followupTitle(name, input)) return undefined;
   if (name === "call_mcp_tool") {
     const server = pick(input, "ServerName", "serverName", "server");
     const tool = pick(input, "ToolName", "toolName", "tool");
@@ -119,7 +139,6 @@ function externalMcpTitle(name: string | undefined, input: Record<string, any>, 
     // Recognize call_mcp_tool even when announced before rawInput arrives so it never locks in as agy_bash.
     return fallbackTitle?.trim() || "mcp";
   }
-  if (!name || isSubagentTool(name) || followupTitle(name)) return undefined;
   // Prefer the hash-delimited boundary first so server names containing underscores split cleanly.
   const hashed = /^mcp_([A-Za-z0-9_-]+?)_[0-9a-f]{8,16}_(.+)$/.exec(name);
   if (hashed) return `${hashed[1]}/${hashed[2]}`;
@@ -180,7 +199,7 @@ function stepEntries(s: ToolState) {
 }
 
 function isSpecialMirror(s: ToolState, input: Record<string, any>): boolean {
-  return Boolean(externalMcpTitle(s.name, input, s.title) || isSubagentTool(s.name) || followupTitle(s.name));
+  return Boolean(externalMcpTitle(s.name, input, s.title) || isSubagentTool(s.name, input) || followupTitle(s.name, input));
 }
 
 /** pi tool name + arguments for a mirror call. Arguments only drive pi-web's display. */
@@ -189,7 +208,9 @@ export function mirrorCall(s: ToolState): { name: string; args: Record<string, a
   if (entries) return { name: "agy_todo", args: { entries } };
   const input = inputOf(s);
   const mcpTitle = externalMcpTitle(s.name, input, s.title);
-  const special = mcpTitle || isSubagentTool(s.name) || followupTitle(s.name);
+  const isPiSubagent = isSubagentTool(s.name, input);
+  const piFollowup = followupTitle(s.name, input);
+  const special = mcpTitle || isPiSubagent || piFollowup;
   // Explicit MCP / subagent identities take precedence over generic ACP kinds (e.g. call_mcp_tool with kind="execute").
   if (s.kind === "execute" && !special) {
     const command = pick(input, "CommandLine", "command", "Command", "cmd") ?? s.title ?? "";
@@ -229,22 +250,26 @@ export function mirrorCall(s: ToolState): { name: string; args: Record<string, a
   // never overwrite a mutating or absent operational kind with a read-only kind.
   const declaredSearchOrFetch = s.kind === "search" || s.kind === "fetch";
   const webQuery = !mcpTitle && declaredSearchOrFetch ? webSearchTitleQuery(s.title) : undefined;
+  const innerMcpArgs = s.name === "call_mcp_tool" ? (input.Arguments ?? input.arguments) : undefined;
+  const isMcpInnerArgs = Boolean(innerMcpArgs && typeof innerMcpArgs === "object" && !Array.isArray(innerMcpArgs));
   const effectiveKind = mcpTitle
     ? "mcp"
-    : declaredSearchOrFetch
-      ? (builtinMeta?.kind ?? (webQuery ? "fetch" : s.kind))
-      : s.kind;
-  const title = isSubagentTool(s.name)
-    ? `pi agent: ${input.description || input.subagent_type || input.resume || "task"}`
-    : followupTitle(s.name)
+    : (isPiSubagent || piFollowup) && s.name === "call_mcp_tool"
+      ? "other"
+      : declaredSearchOrFetch
+        ? (builtinMeta?.kind ?? (webQuery ? "fetch" : s.kind))
+        : s.kind;
+  const subagentInput = isMcpInnerArgs ? (innerMcpArgs as Record<string, any>) : input;
+  const title = isPiSubagent
+    ? `pi agent: ${subagentInput.description || subagentInput.subagent_type || subagentInput.resume || "task"}`
+    : piFollowup
       ?? mcpTitle
       ?? builtinMeta?.title
       ?? (webQuery ? "web_search" : undefined)
       ?? (s.kind === "move" || s.kind === "delete" ? s.kind : s.title);
   const args: Record<string, any> = {};
   let budget = MAX_TOOL_ARGS_TOTAL;
-  const isMcpInnerArgs = s.name === "call_mcp_tool" && input.Arguments && typeof input.Arguments === "object" && !Array.isArray(input.Arguments);
-  const sourceEntries = isMcpInnerArgs ? Object.entries(input.Arguments) : Object.entries(input);
+  const sourceEntries = isMcpInnerArgs ? Object.entries(innerMcpArgs as Record<string, any>) : Object.entries(input);
   const reservedConflicts: Record<string, unknown> = {};
   for (const [k, v] of sourceEntries) {
     if (!isMcpInnerArgs && k === "toolSummary") continue;
@@ -307,7 +332,7 @@ export interface MirrorResult {
 
 export async function mirrorResult(s: ToolState): Promise<MirrorResult> {
   const details: Record<string, any> = { ...s.subagent, agy: { title: s.title, kind: s.kind, name: s.name, status: s.status } };
-  if (followupTitle(s.name)) details.kind = "pi-web-subagent-followup";
+  if (followupTitle(s.name, inputOf(s))) details.kind = "pi-web-subagent-followup";
   const notes: string[] = [];
   if (s.aborted) return { content: [{ type: "text", text: s.aborted }], details, isError: true };
   if (s.background && s.status !== "completed" && s.status !== "failed") {

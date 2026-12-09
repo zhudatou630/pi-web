@@ -330,6 +330,12 @@ test("real agy 1.5.14 tool shapes map to pi-web friendly mirrors", async () => {
   assert.match(extMcpRes.content[0].text, /^Created At: now/);
   const callMcp = mergeToolUpdate(undefined, { toolCallId: "m2", name: "call_mcp_tool", kind: "execute", title: "Run call_mcp_tool", rawInput: { ServerName: "docs", ToolName: "lookup", Arguments: { topic: "hooks", title: "Fix login", kind: "bug", ToolName: "inner" } } });
   assert.deepEqual(mirrorCall(callMcp), { name: "agy_tool", args: { topic: "hooks", ToolName: "inner", arguments: '{"title":"Fix login","kind":"bug"}', title: "docs/lookup", kind: "mcp" } });
+  // Lazy call_mcp_tool calls to Pi's own subagent relay still mirror as pi agent cards, not generic MCP or agy_bash.
+  const lazyPiAgent = mergeToolUpdate(undefined, { toolCallId: "m2a", name: "call_mcp_tool", kind: "execute", title: "MCP Tool Agent", rawInput: { ServerName: "pi_59ef3f69674f84d7", ToolName: "Agent", Arguments: { description: "Audit parser", prompt: "Inspect parser" } } });
+  assert.deepEqual(mirrorCall(lazyPiAgent), { name: "agy_tool", args: { description: "Audit parser", prompt: "Inspect parser", title: "pi agent: Audit parser", kind: "other" } });
+  const lazyPiFollowup = mergeToolUpdate(undefined, { toolCallId: "m2b", name: "call_mcp_tool", kind: "execute", title: "MCP Tool get_subagent_result", status: "completed", rawInput: { ServerName: "pi_59ef3f69674f84d7", ToolName: "get_subagent_result", Arguments: { agent_id: "child-1", wait: false } } });
+  assert.deepEqual(mirrorCall(lazyPiFollowup), { name: "agy_tool", args: { agent_id: "child-1", wait: false, title: "pi agent: get result", kind: "other" } });
+  assert.equal((await mirrorResult(lazyPiFollowup)).details.kind, "pi-web-subagent-followup");
   // call_mcp_tool announced before arguments arrive still mirrors as MCP, never agy_bash.
   const earlyMcp = mergeToolUpdate(undefined, { toolCallId: "m3", name: "call_mcp_tool", kind: "execute", title: "Run call_mcp_tool" });
   assert.deepEqual(mirrorCall(earlyMcp), { name: "agy_tool", args: { title: "Run call_mcp_tool", kind: "mcp" } });

@@ -82,6 +82,7 @@ test("agy starts a pi-web subagent through its MCP tool", async () => {
   assert.deepEqual(news(from).map((f) => f.params.mcpServers[0]?.name).filter(Boolean).map((n) => /^pi_[0-9a-f]{16}$/.test(n)), [true], "only the chat's session gets it, not the catalog probe");
   const tools = env.frames().findLast((f) => f.mcpTools).mcpTools;
   assert.deepEqual(tools.map((t: any) => t.name), ["Agent", "get_subagent_result", "steer_subagent", "abort_subagent"]);
+  assert.deepEqual(tools.map((t: any) => t._meta?.["antigravity/alwaysLoad"]), [true, true, true, true], "keep subagent tools eager in agy 1.5.26+");
   assert.match(tools[0].description, /prefer this over built-in subagents \(such as invoke_subagent\)/i);
   assert.match(tools[0].description, /delegate on your own/i);
   assert.doesNotMatch(tools[0].description, /Only call this when the user explicitly asks|Never delegate on your own/);
@@ -103,6 +104,26 @@ test("agy starts a pi-web subagent through its MCP tool", async () => {
   const call = session.messages.flatMap((m: any) => (m.role === "assistant" ? m.content : [])).find((c: any) => c.id === "call_sub");
   assert.equal(call.arguments.title, "pi agent: review a.ts");
   assertStarted(session, startText);
+});
+
+test("lazy call_mcp_tool invocations still link subagent cards and mark follow-up tools", async () => {
+  const { session } = await createSession(env);
+  const sid = session.sessionManager.getSessionId();
+  allowed.add(sid);
+  await session.prompt("SCRIPT:subagent lazy");
+
+  const toolCalls = session.messages.flatMap((m: any) => (m.role === "assistant" ? m.content : []));
+  const startCall = toolCalls.find((c: any) => c.id === "call_sub");
+  assert.equal(startCall.name, "agy_tool");
+  assert.equal(startCall.arguments.title, "pi agent: review a.ts");
+  assert.equal(startCall.arguments.kind, "other");
+  assertStarted(session, startText);
+
+  const resultCall = toolCalls.find((c: any) => c.id === "call_result");
+  assert.equal(resultCall.name, "agy_tool");
+  assert.equal(resultCall.arguments.title, "pi agent: get result");
+  assert.equal(resultCall.arguments.kind, "other");
+  assert.equal(card(session, "call_result").details.kind, "pi-web-subagent-followup");
 });
 
 test("Agent schema hides input_files when all profiles can read files and names only tool-free profiles otherwise", async () => {
