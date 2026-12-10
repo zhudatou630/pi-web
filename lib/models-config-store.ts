@@ -139,11 +139,20 @@ export function writeModelsConfig(
  * A scalar (either side) is replaced outright: `undefined` means "the definition
  * already states this, and the override loses".
  */
-function pruneOverrideLeaves(overrideValue: unknown, definitionValue: unknown): unknown {
+function pruneOverrideLeaves(overrideValue: unknown, definitionValue: unknown, depth = 1): unknown {
   if (!isRecord(overrideValue) || !isRecord(definitionValue)) return undefined;
-  const kept = Object.fromEntries(
-    Object.entries(overrideValue).filter(([key]) => definitionValue[key] === undefined),
-  );
+  const kept: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(overrideValue)) {
+    const defChild = definitionValue[key];
+    if (defChild === undefined) {
+      kept[key] = value;
+      continue;
+    }
+    if (depth > 1) {
+      const nested = pruneOverrideLeaves(value, defChild, depth - 1);
+      if (nested !== undefined) kept[key] = nested;
+    }
+  }
   return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
@@ -184,7 +193,8 @@ export function reconcileModelOverrides(
           kept[key] = value;
           continue;
         }
-        const pruned = pruneOverrideLeaves(value, definitionValue);
+        // `samplingParamsByThinkingLevel` merges one level deeper in the SDK (each level's params merge independently).
+        const pruned = pruneOverrideLeaves(value, definitionValue, key === "samplingParamsByThinkingLevel" ? 2 : 1);
         if (pruned !== undefined) kept[key] = pruned;
       }
 

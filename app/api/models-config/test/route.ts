@@ -1,5 +1,5 @@
 import { errorMessage } from "@/lib/errors";
-import { isRecord } from "@/lib/model-config-validation";
+import { findInvalidSamplingParams, isRecord } from "@/lib/model-config-validation";
 import { NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
@@ -42,6 +42,14 @@ export async function POST(req: Request) {
 
     const modelId = typeof body.model.id === "string" ? body.model.id.trim() : "";
     if (!modelId) return NextResponse.json({ ok: false, error: "Model ID is required" }, { status: 400 });
+
+    const invalidSampling = findInvalidSamplingParams({ [providerName]: { models: [{ ...body.model, id: modelId }] } });
+    if (invalidSampling) {
+      return NextResponse.json(
+        { ok: false, error: `Invalid ${invalidSampling.field} for ${invalidSampling.model}` },
+        { status: 400 },
+      );
+    }
 
     const resolvedCwd = await resolveOptionalCwd(
       typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : null,

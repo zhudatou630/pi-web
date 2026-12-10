@@ -19,7 +19,7 @@ type OAuthLoginState =
   // `message`/`placeholder`: the provider's paste prompt (`manual_code`) reusing the link's token.
   | { phase: "auth"; url: string; instructions: string | null; token: string; message: string | null; placeholder: string | null }
   | { phase: "device_code"; userCode: string; verificationUri: string; intervalSeconds: number | null; expiresInSeconds: number | null }
-  | { phase: "prompt"; message: string; placeholder: string | null; token: string }
+  | { phase: "prompt"; message: string; placeholder: string | null; token: string; allowEmpty: boolean }
   | { phase: "select"; message: string; options: { id: string; label: string }[]; token: string }
   | { phase: "progress"; message: string }
   | { phase: "success" }
@@ -91,7 +91,7 @@ export function OAuthDetail({ provider, onRefresh, cwd }: {
     es.onmessage = (e) => {
       const data = JSON.parse(e.data) as {
         type: string; url?: string; instructions?: string | null;
-        token?: string; message?: string; placeholder?: string | null;
+        token?: string; message?: string; placeholder?: string | null; allowEmpty?: boolean;
         userCode?: string; verificationUri?: string; intervalSeconds?: number | null; expiresInSeconds?: number | null;
         options?: { id: string; label: string }[];
         links?: { url: string; label: string | null }[];
@@ -109,7 +109,12 @@ export function OAuthDetail({ provider, onRefresh, cwd }: {
         });
         window.open(data.verificationUri!, "_blank", "noopener,noreferrer");
       } else if (data.type === "prompt_request") {
-        const prompt = { message: data.message!, placeholder: data.placeholder ?? null, token: data.token! };
+        const prompt = {
+          message: data.message!,
+          placeholder: data.placeholder ?? null,
+          token: data.token!,
+          allowEmpty: data.allowEmpty === true,
+        };
         // The paste box for the sign-in link: keep the link (popups opened from SSE are often blocked).
         setLoginState((prev) => prev.phase === "auth" && prev.token === prompt.token
           ? { ...prev, message: prompt.message, placeholder: prompt.placeholder }
@@ -178,9 +183,11 @@ export function OAuthDetail({ provider, onRefresh, cwd }: {
     }
   }, [provider.id]);
 
+  const allowEmptySubmit = loginState.phase === "prompt" && loginState.allowEmpty;
   const submitCode = (token: string, code: string) => {
-    if (!code.trim()) return;
-    void postLoginInput(token, code.trim(), t("models.loginVerifying"));
+    const trimmed = code.trim();
+    if (!allowEmptySubmit && !trimmed) return;
+    void postLoginInput(token, trimmed, t("models.loginVerifying"));
   };
 
   // pi's sign-ins speak English; lines Pi Web knows render in the user's locale.
@@ -280,7 +287,7 @@ export function OAuthDetail({ provider, onRefresh, cwd }: {
               onKeyDown={(e) => { if (e.key === "Enter" && !isImeComposing(e)) submitCode(loginState.token, inputValue); }}
               placeholder={loginState.placeholder ?? t("models.enterValue")}
             />
-            <ConfigButton variant="primary" size="small" onClick={() => submitCode(loginState.token, inputValue)} disabled={!inputValue.trim()}>
+            <ConfigButton variant="primary" size="small" onClick={() => submitCode(loginState.token, inputValue)} disabled={!allowEmptySubmit && !inputValue.trim()}>
               {t("i18n.submit")}
             </ConfigButton>
           </div>

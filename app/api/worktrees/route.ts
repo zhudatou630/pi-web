@@ -9,10 +9,12 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { seedWorktreeOverrides } from "@/lib/project-override-sync";
 
 // A subdirectory workspace must not create (and auto-allow) or delete worktrees of its enclosing repository.
+// Require an affirmative root check so a transient git failure cannot skip verification.
 async function requireWorktreeRoot(cwd: string) {
-  return await isWorktreeRoot(cwd) === false
-    ? jsonError("Worktrees can only be managed from a repository or worktree root", 403)
-    : null;
+  const root = await isWorktreeRoot(cwd);
+  if (root === true) return null;
+  if (root === false) return jsonError("Worktrees can only be managed from a repository or worktree root", 403);
+  return jsonError("Not a git repository or repository root could not be verified", 400);
 }
 
 async function isRemovedFrom(repoRoot: string, cwd: string): Promise<boolean> {
@@ -49,7 +51,13 @@ export async function GET(req: Request) {
     } else {
       removedWorktree = project.isWorktree && await isRemovedFrom(project.projectRoot, cwd);
     }
-    if (project.isTopLevel && currentWorktreePath !== null) {
+    // Share the affirmative root check with POST/DELETE so standalone bare clones and
+    // `.bare` project roots list and allow their worktrees while subdirectories stay isolated.
+    const canListWorktrees = worktreeOutcome.ok && (
+      (project.isTopLevel && currentWorktreePath !== null)
+      || await isWorktreeRoot(cwd, worktrees) === true
+    );
+    if (canListWorktrees) {
       // Every listed path is a git-verified worktree of this project; allow the
       // file explorer to browse them even before they have any session (the
       // in-memory allowlist from addWorktree does not survive server restarts).

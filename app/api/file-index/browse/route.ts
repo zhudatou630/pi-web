@@ -28,6 +28,7 @@ export async function GET(req: NextRequest) {
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
     if (UNLISTABLE_CODES.has(code)) return NextResponse.json({ entries: [], truncated: false });
-    return jsonError(String(error), 500);
+    console.warn("[file-index/browse] failed to list directory:", error);
+    return jsonError("Failed to list directory", 500);
   }
 }

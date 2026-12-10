@@ -210,6 +210,34 @@ test("the probe executes a command key exactly once", { skip: process.platform =
   assert.equal(await readFile(counter, "utf8"), "x");
 });
 
+test("the probe refuses invalid samplingParams and samplingParamsByThinkingLevel with 400", async () => {
+  const badLevel = await POST(jsonReq("/api/models-config/test", "POST", {
+    providerName: "opencode-go",
+    provider: { baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "test-key" },
+    model: {
+      id: "test-model", api: "openai-completions", input: ["text"], contextWindow: 8192, maxTokens: 1024,
+      samplingParamsByThinkingLevel: { hihg: { temperature: 0.5 } },
+    },
+  }));
+  assert.equal(badLevel.status, 400);
+  const badLevelBody = await badLevel.json();
+  assert.equal(badLevelBody.ok, false);
+  assert.match(badLevelBody.error, /samplingParamsByThinkingLevel/);
+
+  const badParams = await POST(jsonReq("/api/models-config/test", "POST", {
+    providerName: "opencode-go",
+    provider: { baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "test-key" },
+    model: {
+      id: "test-model", api: "openai-completions", input: ["text"], contextWindow: 8192, maxTokens: 1024,
+      samplingParams: "not-an-object",
+    },
+  }));
+  assert.equal(badParams.status, 400);
+  const badParamsBody = await badParams.json();
+  assert.equal(badParamsBody.ok, false);
+  assert.match(badParamsBody.error, /samplingParams/);
+});
+
 const get = (cwd) => GET(new Request("http://localhost/api/models?" + new URLSearchParams({ cwd })));
 
 async function fixture(t) {

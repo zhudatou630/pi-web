@@ -134,4 +134,48 @@ test("a repository subdirectory neither lists, allows nor mutates the enclosing 
   assert.equal(rootBody.currentWorktreePath, repo);
   assert.equal(rootBody.worktrees.length, 2);
   assert.equal(isExistingFilePathAllowed(linked, await getAllowedFileRoots()), true);
+
+  // Non-git directories are refused affirmatively by POST/DELETE rather than bypassing the root check.
+  const plain = join(allowed, "plain-dir");
+  await mkdir(plain);
+  globalThis.__piAllowedRootsCache = { roots: new Set([plain]), expiresAt: Infinity };
+  assert.equal(await mutate(POST, "POST", { cwd: plain, branch: "feature" }), 400);
+  assert.equal(await mutate(DELETE, "DELETE", { cwd: plain, path: linked, force: true }), 400);
+});
+
+test("standalone bare clones and .bare project roots list and allow their linked worktrees", async (t) => {
+  const { allowed } = await fixture(t);
+  const { getAllowedFileRoots, isExistingFilePathAllowed } = await jiti.import("../../../lib/file-access.ts");
+
+  // 1. Standalone bare clone root
+  const seed = join(allowed, "seed");
+  git(allowed, "init", "-q", seed);
+  git(seed, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init");
+  const bare = join(allowed, "bare.git");
+  git(allowed, "clone", "--bare", "-q", seed, bare);
+  const bareWt = join(allowed, "bare-wt");
+  git(bare, "worktree", "add", "-q", bareWt, "HEAD");
+
+  globalThis.__piAllowedRootsCache = { roots: new Set([bare]), expiresAt: Infinity };
+  const [bareStatus, bareBody] = await readJson(await get(bare));
+  assert.equal(bareStatus, 200);
+  assert.equal(bareBody.isGit, true);
+  assert.ok(bareBody.worktrees.some((w) => w.path === bareWt));
+  assert.equal(isExistingFilePathAllowed(bareWt, await getAllowedFileRoots()), true);
+
+  // 2. `.bare` project layout (`project/.git` pointing to `.bare`)
+  const project = join(allowed, "dotbare-project");
+  await mkdir(project);
+  git(project, "clone", "--bare", "-q", seed, join(project, ".bare"));
+  await writeFile(join(project, ".git"), "gitdir: ./.bare\n");
+  const dotBareWt = join(allowed, "dotbare-wt");
+  git(project, "worktree", "add", "-q", dotBareWt, "HEAD");
+
+  invalidateProjectCache();
+  globalThis.__piAllowedRootsCache = { roots: new Set([project]), expiresAt: Infinity };
+  const [dotStatus, dotBody] = await readJson(await get(project));
+  assert.equal(dotStatus, 200);
+  assert.equal(dotBody.isGit, true);
+  assert.ok(dotBody.worktrees.some((w) => w.path === dotBareWt));
+  assert.equal(isExistingFilePathAllowed(dotBareWt, await getAllowedFileRoots()), true);
 });

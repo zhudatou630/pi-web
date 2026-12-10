@@ -854,18 +854,22 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       });
       if (update.archived) setPinnedSessionIds((current) => current.filter((id) => !ids.includes(id)));
     }
+    const committedIds: string[] = [];
     let failure: string | null = null;
     try {
       // The bulk route takes at most 500 ids per request.
       for (let start = 0; start < ids.length; start += 500) {
+        const batch = ids.slice(start, start + 500);
         if (typeof target === "string") await patchSidebar(update, `/api/sessions/${encodeURIComponent(target)}`);
-        else await patchSidebar({ ids: ids.slice(start, start + 500), ...update });
+        else await patchSidebar({ ids: batch, ...update });
+        committedIds.push(...batch);
       }
     } catch (e) {
       failure = e instanceof Error ? e.message : String(e);
     }
     await loadSessions();
     if (failure) setError(failure);
+    return committedIds;
   }, [loadSessions]);
 
   // Optimistic toggle; the server list (and every other browser's poll) is authoritative.
@@ -2411,9 +2415,11 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                 {!failed && <button type="button" className={archiving ? "is-primary" : "is-danger"} disabled={archiving && count === 0} onClick={() => {
                   if (archiving) {
                     setDeleteConfirm(null);
+                    setArchiveUndo(null);
                     const ids = olderFamilies.map((family) => family.root.id);
-                    setArchiveUndo({ ids, nonce: Date.now() });
-                    void updateSessionSidebarState(ids, { archived: true });
+                    void updateSessionSidebarState(ids, { archived: true }).then((committedIds) => {
+                      if (committedIds.length > 0) setArchiveUndo({ ids: committedIds, nonce: Date.now() });
+                    });
                   } else if (selecting) void deleteSelection(selectionSummary.ids, { x: deleteConfirm.x, y: deleteConfirm.y });
                   else if (session) void deleteSession({ id: session.id, x: deleteConfirm.x, y: deleteConfirm.y });
                 }}>{t(archiving ? "sidebar.archive" : "sidebar.delete")}</button>}

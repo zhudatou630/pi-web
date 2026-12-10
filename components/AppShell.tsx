@@ -78,7 +78,7 @@ const TerminalPanel = dynamic(() => import("./TerminalPanel").then((module) => m
   ssr: false,
   loading: () => <div className="terminal-panel" />,
 });
-import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, terminalTabLabel, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
+import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, sameTerminalCwd, terminalTabLabel, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
 import { dropFileDrafts, endFileDraft, getFileDraft, isFileDraftDirty, moveFileDrafts } from "@/lib/file-drafts";
@@ -2442,7 +2442,7 @@ export function AppShell() {
   }, [openRightPanelAfterRender]);
 
   const handleOpenTerminal = useCallback((cwd: string) => {
-    const existing = terminalTabs.find((tab) => tab.cwd === cwd);
+    const existing = terminalTabs.find((tab) => sameTerminalCwd(tab.cwd, cwd));
     const tab = existing ?? newTerminalTab(cwd);
     if (!existing) setTerminalTabs((tabs) => [...tabs, tab]);
     setActiveFileTabId(tab.id);

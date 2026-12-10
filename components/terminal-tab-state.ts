@@ -14,10 +14,21 @@ export function newTerminalTab(cwd: string, n = 1): TerminalTab {
   return { id, cwd, n };
 }
 
+/** Normalize directory strings across POSIX and Windows spellings for tab matching. */
+export function sameTerminalCwd(a: string, b: string): boolean {
+  if (a === b) return true;
+  const normalize = (value: string) => {
+    const slashes = value.replaceAll("\\", "/").replace(/\/+$/, "");
+    const root = slashes === "" ? "/" : /^[a-zA-Z]:$/.test(slashes) ? `${slashes}/` : slashes;
+    return /^[a-zA-Z]:\//.test(root) || root.startsWith("//") ? root.toLowerCase() : root;
+  };
+  return normalize(a) === normalize(b);
+}
+
 /** The lowest number no open terminal of `cwd` has. */
 export function nextTerminalNumber(tabs: readonly TerminalTab[], cwd: string): number {
   let n = 1;
-  while (tabs.some((tab) => tab.cwd === cwd && tab.n === n)) n += 1;
+  while (tabs.some((tab) => sameTerminalCwd(tab.cwd, cwd) && tab.n === n)) n += 1;
   return n;
 }
 

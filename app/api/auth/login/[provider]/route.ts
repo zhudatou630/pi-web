@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 // In-memory registry: loginToken -> resolve/reject for the manualCodeInput promise
 declare global {
-  var __piLoginCallbacks: Map<string, { resolve: (v: string) => void; reject: (e: Error) => void }> | undefined;
+  var __piLoginCallbacks: Map<string, { resolve: (v: string) => void; reject: (e: Error) => void; allowEmpty?: boolean }> | undefined;
 }
 
 function getCallbackRegistry() {
@@ -24,15 +24,16 @@ export async function POST(
   { params }: { params: Promise<{ provider: string }> }
 ) {
   const { provider } = await params;
-  const { token, code } = (await req.json()) as { token?: string; code?: string };
+  const { token, code } = (await req.json()) as { token?: string; code?: unknown };
 
-  if (!token || !code) return jsonError("token and code required", 400);
+  if (!token || typeof code !== "string") return jsonError("token and code required", 400);
 
   const registry = getCallbackRegistry();
   const callbacks = registry.get(token);
   if (!callbacks) return jsonError("No pending login for token", 404);
   // Verify token belongs to this provider (token format: "<provider>-<ts>-<random>")
   if (!token.startsWith(`${provider}-`)) return jsonError("Token does not match provider", 400);
+  if (!callbacks.allowEmpty && !code.trim()) return jsonError("token and code required", 400);
 
   callbacks.resolve(code);
   registry.delete(token);
@@ -51,7 +52,7 @@ export async function GET(
     const activeTokens = new Set<string>();
     let pendingManualRequest: { token: string; promise: Promise<string> } | undefined;
 
-    const createClientInputRequest = () => {
+    const createClientInputRequest = (allowEmpty = false) => {
       if (isClosed() || signal.aborted) throw new Error("Login cancelled");
       // Unpredictable: this token authorizes a pending login, so a guessable one
       // would let an attacker who knows the provider and timing window complete it.
@@ -60,6 +61,7 @@ export async function GET(
 
       const promise = new Promise<string>((resolve, reject) => {
         registry.set(token, {
+          allowEmpty,
           resolve: (value) => {
             activeTokens.delete(token);
             registry.delete(token);
@@ -115,9 +117,10 @@ export async function GET(
       if (signal.aborted) throw new Error("Login cancelled");
       await modelRuntime.login(provider, "oauth", {
         prompt: async (prompt: AuthPrompt) => {
+          const allowEmpty = prompt.type === "text";
           const request = prompt.type === "manual_code"
             ? getManualInputRequest()
-            : createClientInputRequest();
+            : createClientInputRequest(allowEmpty);
           if (prompt.type === "select") {
             send({
               type: "select_request",
@@ -130,6 +133,7 @@ export async function GET(
               type: "prompt_request",
               message: prompt.message,
               placeholder: prompt.placeholder ?? null,
+              allowEmpty,
               token: request.token,
             });
           }

@@ -15,7 +15,7 @@ const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = root;
 const source = (await readFile(new URL("./route.ts", import.meta.url), "utf8"))
   .replace('"@/lib/model-config-services"', JSON.stringify(stub));
-const { GET } = makeJiti(import.meta.url).evalModule(source, { filename: new URL("./route.ts", import.meta.url).pathname });
+const { GET, POST } = makeJiti(import.meta.url).evalModule(source, { filename: new URL("./route.ts", import.meta.url).pathname });
 after(() => {
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
@@ -123,4 +123,64 @@ test("a provider notice streams as info with its links, not as progress", async 
     { type: "info", message: "No links.", links: [] },
   ]);
   assert.equal(events.some((event) => event.type === "progress"), false);
+});
+
+test("text prompts allow an empty submission (e.g. GitHub Copilot default domain) while manual_code rejects empty", async () => {
+  let textAnswer = null;
+  services(SettingsManager.inMemory(), async (_id, _type, interaction) => {
+    textAnswer = await interaction.prompt({ type: "text", message: "GitHub Enterprise URL/domain (blank for github.com)" });
+    interaction.notify({ type: "device_code", userCode: "ABCD-1234", verificationUri: "https://github.com/login/device" });
+  });
+  const response = await GET(request(), context);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  let promptEvent;
+  while (!promptEvent) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    for (const line of buf.split("\n")) {
+      if (line.startsWith("data: ")) {
+        const evt = JSON.parse(line.slice(6));
+        if (evt.type === "prompt_request") promptEvent = evt;
+      }
+    }
+  }
+  assert.equal(promptEvent.allowEmpty, true);
+  const submit = await POST(new Request("http://localhost/api/auth/login/fixture", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: promptEvent.token, code: "" }),
+  }), context);
+  assert.equal(submit.status, 200);
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+  }
+  assert.equal(textAnswer, "");
+  assert.match(buf, /"type":"device_code"/);
+  assert.match(buf, /"type":"success"/);
+
+  // manual_code still rejects empty strings.
+  let started;
+  const ready = new Promise((resolve) => { started = resolve; });
+  services(SettingsManager.inMemory(), async (_id, _type, interaction) => {
+    const p = interaction.prompt({ type: "manual_code", message: "Paste code" });
+    started();
+    await p;
+  });
+  const abort = new AbortController();
+  const manualRes = await GET(request(abort.signal), context);
+  await ready;
+  const [manualToken] = [...globalThis.__piLoginCallbacks.keys()];
+  const rejected = await POST(new Request("http://localhost/api/auth/login/fixture", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: manualToken, code: "   " }),
+  }), context);
+  assert.equal(rejected.status, 400);
+  abort.abort();
+  await manualRes.text();
 });

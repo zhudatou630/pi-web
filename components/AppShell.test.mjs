@@ -9,7 +9,7 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import * as hooks from "../hooks/__fixtures__/react-hook-shim.mjs";
 import { watchCloseRequest } from "../lib/close-watcher.ts";
-import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, terminalTabLabel } from "./terminal-tab-state.ts";
+import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, sameTerminalCwd, terminalTabLabel } from "./terminal-tab-state.ts";
 
 const session = (id, cwd = "/repo", extra = {}) => ({ id, name: id, cwd, projectKey: cwd, modified: "2026-01-01", ...extra });
 const noop = () => {};
@@ -309,8 +309,11 @@ test("a cwd's several terminals restore with their own shell and number; legacy 
 test("a new terminal takes its cwd's lowest free number, shown from the second on", () => {
   const tabs = [newTerminalTab("/repo"), newTerminalTab("/repo", 3), newTerminalTab("/other", 2)];
   assert.equal(nextTerminalNumber(tabs, "/repo"), 2);
+  assert.equal(nextTerminalNumber(tabs, "/repo/"), 2);
   assert.equal(nextTerminalNumber(tabs, "/other"), 1);
   assert.equal(nextTerminalNumber([], "/repo"), 1);
+  assert.equal(sameTerminalCwd("C:\\Repo\\App\\", "c:/repo/app"), true);
+  assert.equal(sameTerminalCwd("/Repo", "/repo"), false);
   assert.equal(terminalTabLabel(tabs[0], "repo"), "repo");
   assert.equal(terminalTabLabel(tabs[1], "repo"), "repo (3)");
 });

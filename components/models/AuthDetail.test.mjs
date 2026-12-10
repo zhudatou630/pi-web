@@ -148,6 +148,7 @@ function oauthForm(t) {
     send: (data) => { sources.at(-1).onmessage({ data: JSON.stringify(data) }); render(); },
     links: () => all(node => node.type === "a").map(node => [node.props.href, text(node)]),
     input: () => all(node => node.type === "input")[0]?.props,
+    submitButton: () => all(node => node.props.children === "i18n.submit")[0]?.props,
     text: () => text(),
   };
 }
@@ -176,11 +177,15 @@ test("a sign-in notice stays above the paste prompt that reuses the sign-in link
   assert.doesNotMatch(form.text(), /googleUnpaidTerms/);
 });
 
-test("a prompt with its own token is a plain paste step", (t) => {
+test("a prompt with its own token is a plain paste step and honors allowEmpty", (t) => {
   const form = oauthForm(t);
   form.login();
-  form.send({ type: "prompt_request", message: "GitHub Enterprise URL/domain (blank for github.com)", placeholder: null, token: "p" });
+  form.send({ type: "prompt_request", message: "GitHub Enterprise URL/domain (blank for github.com)", placeholder: null, allowEmpty: true, token: "p" });
   assert.equal(form.input().placeholder, "models.enterValue");
   assert.deepEqual(form.links(), []);
   assert.match(form.text(), /models\.oauthText\.githubEnterprise/);
+  assert.equal(form.submitButton()?.disabled, false, "empty submission is enabled for text prompts");
+
+  form.send({ type: "prompt_request", message: "Paste code", placeholder: null, allowEmpty: false, token: "p2" });
+  assert.equal(form.submitButton()?.disabled, true, "empty submission stays disabled for manual_code");
 });
