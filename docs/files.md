@@ -6,6 +6,8 @@
 
 `allowedRoots` (`lib/file-access.ts`, cached for 5 s) includes session working directories, their project roots, and directories registered through `allowFileRoot()`. Root-based access checks both the requested path and the resolved path; `..` segments are refused. A valid `sessionId` can authorize a specific out-of-root file through an exact path reference in eligible session entries (`lib/session-file-references-core.ts`). This is read-only: it grants neither `list`/`kind` nor editing or other mutations.
 
+The composer's `@` menu lists an explicit path (`./`, `../`, `~/`, absolute, Windows drive or UNC; `lib/at-path.ts`) one directory at a time through `GET /api/file-index/browse?cwd=&path=` (`lib/path-listing.ts`) instead of the project index. The cwd must pass `requireAllowedDirectory()`; the listed directory is whatever the user typed (like `/api/cwd/browse`), names only, `.git`/`.DS_Store` out, at most 200 matches with `truncated`, paths over 500 characters refused. It does not widen `/api/files`: reading a listed file still needs an allowed root.
+
 ## In-place text editing
 
 The viewer offers Edit for regular files inside allowed roots, excluding symlink entries and `.git` paths, when the first 256 KiB chunk contains the whole file. Content must be strict UTF-8 without NUL and use uniform LF or CRLF line endings; UTF-16 is view-only.

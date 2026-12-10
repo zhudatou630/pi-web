@@ -131,6 +131,14 @@ export function summarizeSubagents(
   };
 }
 
+/** The Agents switcher's Delete: a side chat, or a subagent whose run has settled (never one running or queued). */
+export function canDeleteFamilyMember(session: SessionInfo, runningIds: ReadonlySet<string>): boolean {
+  const relation = session.relation;
+  if (relation?.kind === "side") return true;
+  return relation?.kind === "subagent" && !runningIds.has(session.id)
+    && relation.status !== "running" && relation.status !== "starting" && relation.status !== "queued";
+}
+
 export function familyHasMemberIn(family: SessionFamily, ids: ReadonlySet<string>): boolean {
   return ids.has(family.root.id) || family.subagents.some((session) => ids.has(session.id));
 }
@@ -144,8 +152,14 @@ export function isFamilyArchived(
     && Date.parse(family.root.modified) <= Date.parse(archived[family.root.id]);
 }
 
+/**
+ * The project menu's bulk archive: live families that are not pinned, running, unread or
+ * errored (`unreadIds`), open or transient. `olderThanMs` is the inactivity window (7 days by
+ * default); `"all"` drops only that window ("Archive all sessions").
+ */
 export function familiesToArchive({
   families, projectKey, archived, pinnedIds, runningIds, unreadIds, selectedSessionId, visibleSessionIds, now = Date.now(),
+  olderThanMs = 7 * 24 * 60 * 60 * 1000,
 }: {
   families: readonly SessionFamily[];
   projectKey: string;
@@ -156,6 +170,7 @@ export function familiesToArchive({
   selectedSessionId: string | null;
   visibleSessionIds: ReadonlySet<string>;
   now?: number;
+  olderThanMs?: number | "all";
 }): SessionFamily[] {
   const protectedIds = new Set(visibleSessionIds);
   if (selectedSessionId) protectedIds.add(selectedSessionId);
@@ -166,7 +181,7 @@ export function familiesToArchive({
     && !familyHasMemberIn(family, runningIds)
     && !familyHasMemberIn(family, unreadIds)
     && !familyHasMemberIn(family, protectedIds)
-    && Date.parse(family.latestModified) < now - 7 * 24 * 60 * 60 * 1000);
+    && (olderThanMs === "all" || Date.parse(family.latestModified) < now - olderThanMs));
 }
 
 /**

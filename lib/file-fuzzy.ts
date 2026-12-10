@@ -3,6 +3,8 @@
 // exact / stem / prefix / extension / word-boundary / substring / bounded
 // word-start abbreviation, and completions insert "@relative/path ".
 
+import { splitAtPath } from "./at-path";
+
 export interface AtQueryMatch {
   /** Index of the "@" character in the text */
   start: number;
@@ -13,7 +15,11 @@ export interface AtQueryMatch {
 }
 
 export interface FileIndexEntry {
-  /** Path relative to the session cwd, "/"-separated, no trailing slash */
+  /**
+   * Text inserted after the `@`. Index entries are relative to the session cwd,
+   * "/"-separated, no trailing slash; a listed directory's entries keep the
+   * typed prefix (`../`, `~/`, `/abs/`, `C:\Users\`).
+   */
   path: string;
   isDir: boolean;
   /** True when hidden from git's standard listing (.gitignore) but visible in Files */
@@ -295,6 +301,52 @@ function scoreEntry(
   }
   if (entry.isDir && score > 0) score += 10;
   return score;
+}
+
+/** What `/api/file-index/browse` answers: one directory's entries under the typed prefix. */
+export interface PathListingResponse {
+  entries?: FileIndexEntry[];
+  /** True when more entries matched than the server lists. */
+  truncated?: boolean;
+}
+
+/**
+ * One directory's listing for the @ menu: entries whose name (the part after
+ * `displayBase`) matches the segment begun, by the same name ladder as the
+ * index, folders first, then the better match, then by name. An empty segment
+ * keeps every entry. Names only: a listing never matches across the prefix.
+ */
+export function filterPathEntries(
+  entries: readonly FileIndexEntry[],
+  displayBase: string,
+  segment: string,
+): FileIndexEntry[] {
+  const token = prepareToken(segment.toLowerCase());
+  const hits: Array<{ entry: FileIndexEntry; score: number }> = [];
+  for (const entry of entries) {
+    const name = entry.path.slice(displayBase.length);
+    const score = token.text ? scoreSingleToken({ path: name, isDir: false }, name.toLowerCase(), token) : 1;
+    if (score > 0) hits.push({ entry, score });
+  }
+  hits.sort((a, b) => Number(b.entry.isDir) - Number(a.entry.isDir)
+    || b.score - a.score
+    || PATH_COLLATOR.compare(a.entry.path, b.entry.path));
+  return hits.map((hit) => hit.entry);
+}
+
+/**
+ * While a path query's own listing is in flight: the previous listing of the
+ * same directory narrowed by the segment begun, so typing on never blanks the
+ * menu. Another directory or no earlier listing gives nothing.
+ */
+export function narrowPathListing(
+  query: string,
+  last: { query: string; data: PathListingResponse } | null,
+): FileIndexEntry[] {
+  const begun = splitAtPath(query);
+  const listed = last && splitAtPath(last.query);
+  if (!begun || !listed || !last || listed.displayBase !== begun.displayBase) return [];
+  return filterPathEntries(last.data.entries ?? [], begun.displayBase, begun.namePrefix);
 }
 
 export const AT_RESULT_LIMIT = 20;

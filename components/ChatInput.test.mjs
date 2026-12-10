@@ -936,22 +936,47 @@ test("completion arrows wrap for suggestions and clamp for history", () => {
 });
 
 test("send-key intent preserves newline, mobile modifiers and IME handling", () => {
-  for (const [event, mobile, swap, composing, elapsed, expected] of [
-    [{}, false, false, false, 200, [true, false, false]],
-    [{ shiftKey: true }, false, false, false, 200, [false, false, false]],
-    [{ shiftKey: true }, false, true, false, 200, [true, false, false]],
-    [{}, true, false, false, 200, [false, false, false]],
-    [{ ctrlKey: true }, true, true, false, 200, [true, false, false]],
-    [{ metaKey: true, shiftKey: true }, true, true, false, 200, [false, false, false]],
-    [{ nativeEvent: { keyCode: 229 } }, false, false, false, 200, [true, true, false]],
-    [{ nativeEvent: { isComposing: true } }, false, false, false, 200, [true, true, false]],
-    [{}, false, false, true, 200, [true, true, false]],
-    [{}, false, false, false, 5, [true, false, true]],
-    [{ key: "Tab" }, false, false, false, 200, [false, false, false]],
+  for (const [event, sendKey, composing, elapsed, expected] of [
+    [{}, "enter", false, 200, [true, false, false]],
+    [{ shiftKey: true }, "enter", false, 200, [false, false, false]],
+    [{ shiftKey: true }, "shiftEnter", false, 200, [true, false, false]],
+    [{}, "shiftEnter", false, 200, [false, false, false]],
+    [{}, "ctrlEnter", false, 200, [false, false, false]],
+    [{ ctrlKey: true }, "ctrlEnter", false, 200, [true, false, false]],
+    [{ metaKey: true, shiftKey: true }, "ctrlEnter", false, 200, [false, false, false]],
+    [{ nativeEvent: { keyCode: 229 } }, "enter", false, 200, [true, true, false]],
+    [{ nativeEvent: { isComposing: true } }, "enter", false, 200, [true, true, false]],
+    [{}, "enter", true, 200, [true, true, false]],
+    [{}, "enter", false, 5, [true, false, true]],
+    [{ key: "Tab" }, "enter", false, 200, [false, false, false]],
   ]) {
-    const intent = composerKeyIntent({ key: "Enter", shiftKey: false, nativeEvent: { isComposing: false }, ...event }, mobile, swap, composing, elapsed);
+    const intent = composerKeyIntent({ key: "Enter", shiftKey: false, nativeEvent: { isComposing: false }, ...event }, sendKey, composing, elapsed);
     assert.deepEqual(Object.values(intent), expected);
   }
+});
+
+test("a phone sends on Enter only once Enter is chosen there; Settings shows the mode in effect (#2016)", async (t) => {
+  const { effectiveSendKey, getStoredSendKey, setSendKey } = await jitiJsx.import("@/lib/send-key-preference.ts");
+  assert.equal(effectiveSendKey(null, false), "enter");
+  assert.equal(effectiveSendKey(null, true), "ctrlEnter");
+  assert.equal(effectiveSendKey("enter", true), "enter");
+  assert.equal(effectiveSendKey("shiftEnter", false), "shiftEnter");
+
+  const stored = new Map();
+  const previous = globalThis.window;
+  globalThis.window = { localStorage: { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) } };
+  t.after(() => { if (previous === undefined) delete globalThis.window; else globalThis.window = previous; });
+  assert.equal(getStoredSendKey(), null);
+  // The old switch: only its `true` was a choice; `false` was also its default.
+  stored.set("pi-shift-enter-to-send", "false");
+  assert.equal(getStoredSendKey(), null);
+  stored.set("pi-shift-enter-to-send", "true");
+  assert.equal(getStoredSendKey(), "shiftEnter");
+  setSendKey("enter");
+  assert.equal(stored.get("pi-send-key"), "enter");
+  assert.equal(getStoredSendKey(), "enter");
+  const enterOnPhone = composerKeyIntent({ key: "Enter", shiftKey: false, nativeEvent: { isComposing: false } }, effectiveSendKey(getStoredSendKey(), true), false, 200);
+  assert.equal(enterOnPhone.send, true);
 });
 
 test("native paste recovery leaves edits, a detached textarea and prevented paste alone", () => {

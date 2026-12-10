@@ -32,10 +32,7 @@ import {
   isAutoSessionTitleEnabled,
   setAutoSessionTitleEnabled,
 } from "@/lib/auto-session-title-preference";
-import {
-  isShiftEnterToSend,
-  setShiftEnterToSend,
-} from "@/lib/shift-enter-to-send-preference";
+import { effectiveSendKey, getStoredSendKey, setSendKey, type SendKey } from "@/lib/send-key-preference";
 import {
   isThinkingExpandedByDefault,
   setThinkingExpandedByDefault,
@@ -107,6 +104,12 @@ function ThemeIcon({ preference }: { preference: ThemePreference }) {
   return <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="settings-theme-icon"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg>;
 }
 
+const SEND_KEY_OPTIONS: { value: SendKey; label: string }[] = [
+  { value: "enter", label: "Enter" },
+  { value: "shiftEnter", label: "Shift+Enter" },
+  { value: "ctrlEnter", label: "Ctrl/Cmd+Enter" },
+];
+
 function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange, soundEnabled, onSoundToggle }: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "soundEnabled" | "onSoundToggle">) {
   const { locale, setLocale, supportedLocales, t } = useI18n();
   const { preference, setThemePreference } = useTheme();
@@ -124,7 +127,9 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
   const [exportImageFooter, setExportImageFooter] = useState(false);
   const [autoSessionTitle, setAutoSessionTitle] = useState(true);
   const [singleProject, setSingleProject] = useState(false);
-  const [shiftEnterToSend, setShiftEnterToSendState] = useState(false);
+  const isMobile = useIsMobile();
+  // Shows the mode in effect, never a default the keys ignore (a phone without a choice uses Ctrl/Cmd+Enter).
+  const [storedSendKey, setStoredSendKey] = useState<SendKey | null>(null);
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | null>(null);
   const [pushSupported, setPushSupported] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
@@ -140,7 +145,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
     setExportImageFooter(isExportImageFooterEnabled());
     setAutoSessionTitle(isAutoSessionTitleEnabled());
     setSingleProject(isSidebarSingleProject());
-    setShiftEnterToSendState(isShiftEnterToSend());
+    setStoredSendKey(getStoredSendKey());
   }, []);
   useEffect(() => subscribeNotificationPermission(setNotificationPermission), []);
   useEffect(() => {
@@ -288,10 +293,12 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
       </SettingsGroup>
 
       <SettingsGroup title={t("settings.chat")}>
-        <SwitchRow label={t("settings.shiftEnterToSend")} checked={shiftEnterToSend} onChange={(enabled) => {
-          setShiftEnterToSend(enabled);
-          setShiftEnterToSendState(enabled);
-        }} />
+        <SettingsRow label={t("settings.sendKey")} stacked>
+          <SettingsSegmented label={t("settings.sendKey")} value={effectiveSendKey(storedSendKey, isMobile)} onChange={(key) => {
+            setSendKey(key);
+            setStoredSendKey(key);
+          }} options={SEND_KEY_OPTIONS} />
+        </SettingsRow>
         <SwitchRow label={t("settings.autoSessionTitle")} checked={autoSessionTitle} onChange={(enabled) => {
           setAutoSessionTitleEnabled(enabled);
           setAutoSessionTitle(enabled);

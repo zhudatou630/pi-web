@@ -1300,6 +1300,9 @@ export function formatLocateError(error: unknown, t: Translate, otherBranch = fa
   return t("chat.locateNotFound");
 }
 
+/** Whether this page has already put the caret in a composer on load (#1978). */
+let composerFocusedOnPageLoad = false;
+
 export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onDraftChange, onKeepTabOpen, onNewSessionCwdChange, onWorktreesChanged, projectPaths = EMPTY_STRINGS, projectNameByRoot, worktreeInfo = null, draftPersistenceWarning = false, onAgentEnd, onToolEnd, onFilesChanged, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, isFocusedPane = false, isVisiblePane = isFocusedPane, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onOutlineViewChange, onSessionStatsChange, onSessionStatsPanelOpen, sessionStatsOpen, onContextUsageChange, onOpenFile, onOpenSession, onOpenMcpSettings, onAskInSideChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = NOOP, unlockAudio, holdAudio, onReviewTurnChanges, onOpenDiff, onTurnFilesChange }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
@@ -1320,6 +1323,20 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     if (element) chatInputRef.current = element;
     else if (chatInputRef.current === previous) chatInputRef.current = null;
   }, [chatInputRef]);
+  // A page load puts the caret in the focused pane's composer once, as pi's TUI editor has the
+  // keys from the start (#1978). Sessions opened later keep focus where it is (a new session
+  // focuses its own composer in AppShell). Not on a phone or coarse pointer, whose keyboard would
+  // cover the page, nor over focus that already moved.
+  useEffect(() => {
+    if (composerFocusedOnPageLoad || !isFocusedPane || !ownChatInputRef.current) return;
+    composerFocusedOnPageLoad = true;
+    if (isMobile || window.matchMedia?.("(pointer: coarse)").matches) return;
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if ((active && active !== document.body) || isModalDialogOpen()) return;
+      ownChatInputRef.current?.focus();
+    });
+  });
   const soundedExtensionDialogIdRef = useRef<string | null>(null);
   const wrappedOnAgentEnd = useCallback((end: AgentEndInfo) => {
     if (completionNotificationsEnabled && soundEnabledRef.current && !end.aborted && !end.subagentsActive) {

@@ -26,9 +26,11 @@ import {
   type Base64ImageAttachment,
 } from "@/lib/image-attachments";
 import {
-  buildEntriesFromFiles, buildAtInsertText, buildAtMentionText, extractAtQuery, filterFileEntries,
-  type AtQueryMatch, type FileIndexEntry,
+  AT_RESULT_LIMIT, buildEntriesFromFiles, buildAtInsertText, buildAtMentionText, extractAtQuery, filterFileEntries, narrowPathListing,
+  type AtQueryMatch, type FileIndexEntry, type PathListingResponse,
 } from "@/lib/file-fuzzy";
+import { isOutsideCwdPathQuery, lastPathSeparator, splitAtPath } from "@/lib/at-path";
+import { useDebouncedQuery } from "@/hooks/useDebouncedQuery";
 import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
 import { buildQuotedPrompt, joinQuotedDraft, splitQuotedPrompt, trimQuoteText, type Quote } from "@/lib/quoted-selection";
 import { buildSkillPrompt, joinSkillDraft, splitSkillPrefix } from "@/lib/slash-display";
@@ -46,7 +48,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
 import { CONFIGURED_TOOL_PRESET, type ToolPreset } from "@/lib/tool-presets";
 import { formatTokensK } from "@/lib/token-display";
-import { isShiftEnterToSend } from "@/lib/shift-enter-to-send-preference";
+import { effectiveSendKey, getStoredSendKey, type SendKey } from "@/lib/send-key-preference";
 import { computeFlyoutStyle, FLYOUT_CLOSE_DELAY_MS, hasFinePointer, isMousePointer, rectOf, type MenuRect } from "@/lib/menu-flyout";
 import { ModelSelector, type ModelSelectorOption, type ModelSelectorThinking } from "./ModelSelector";
 import { formatModelTiming, type ModelTiming } from "@/lib/model-timing";
@@ -436,8 +438,9 @@ export function selectPromptImageFiles(files: File[], occupied: number): File[] 
 }
 
 export function composerKeyIntent(event: Pick<KeyboardEvent<HTMLTextAreaElement>, "key" | "shiftKey" | "ctrlKey" | "metaKey" | "nativeEvent">,
-  mobile: boolean, shiftEnterToSend: boolean, composing: boolean, sinceCompositionMs: number) {
-  const send = event.key === "Enter" && event.shiftKey === (!mobile && shiftEnterToSend) && (!mobile || Boolean(event.ctrlKey || event.metaKey));
+  sendKey: SendKey, composing: boolean, sinceCompositionMs: number) {
+  const send = event.key === "Enter" && event.shiftKey === (sendKey === "shiftEnter")
+    && (sendKey !== "ctrlEnter" || Boolean(event.ctrlKey || event.metaKey));
   return {
     send,
     composing: composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229,
@@ -929,7 +932,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const { fontSize } = useChatAppearance();
   const isMobile = useIsMobile();
   // Re-read on every render (the setting has no change event); false on the server.
-  const shiftEnterToSend = useSyncExternalStore(subscribeNever, isShiftEnterToSend, () => false);
+  const sendKey = effectiveSendKey(useSyncExternalStore(subscribeNever, getStoredSendKey, () => null), isMobile);
   // Explains a no-op Enter during a queue-less busy run; cleared by typing or the run ending.
   const [sendHeld, setSendHeld] = useState(false);
   const menuId = useId();
@@ -1578,18 +1581,21 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, [cwd]);
 
   const atQueryText = atQuery?.query ?? null;
+  // A token naming a directory as the filesystem has it (`../`, `./`, `~/`, absolute,
+  // Windows, UNC) lists that directory on demand instead of filtering the project index.
+  const atPathQuery = atQueryText !== null && isOutsideCwdPathQuery(atQueryText) ? atQueryText : null;
   const atLocalMatches: FileIndexEntry[] = React.useMemo(() => (
-    atQueryText !== null && fileIndex && fileIndex.cwd === cwd
+    atQueryText !== null && atPathQuery === null && fileIndex && fileIndex.cwd === cwd
       ? filterFileEntries(fileIndex.entries, atQueryText)
       : []
-  ), [atQueryText, fileIndex, cwd]);
+  ), [atQueryText, atPathQuery, fileIndex, cwd]);
 
   // When the client index is truncated (repo larger than the index cap),
   // local filtering cannot see deep files, so queries are also ranked
   // server-side against the full listing. Local matches render immediately
   // and are replaced when the (debounced) server result for the current
   // query arrives; stale responses are ignored via the query/cwd tag.
-  const needsServerSearch = Boolean(atQueryText && fileIndex?.clientTruncated && fileIndex.cwd === cwd);
+  const needsServerSearch = Boolean(atPathQuery === null && atQueryText && fileIndex?.clientTruncated && fileIndex.cwd === cwd);
   useEffect(() => {
     if (!needsServerSearch || !cwd || !atQueryText) return;
     const fetchCwd = cwd;
@@ -1612,7 +1618,29 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     && atServerResult !== null
     && atServerResult.cwd === cwd
     && atServerResult.query === atQueryText;
-  const atMatches: FileIndexEntry[] = serverResultInUse ? atServerResult.matches : atLocalMatches;
+  // One debounced request per paused prefix. While the next is in flight, the last listing
+  // of the same directory (and cwd: another session's `../` is another folder) narrows
+  // locally, so typing on inside a directory never blanks the menu.
+  const pathListing = useDebouncedQuery<PathListingResponse>(
+    atPathQuery !== null && cwd
+      ? `/api/file-index/browse?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(atPathQuery)}`
+      : null,
+  );
+  const pathListingData = pathListing.data;
+  const lastPathListingRef = useRef<{ cwd: string; query: string; data: PathListingResponse } | null>(null);
+  useEffect(() => {
+    if (pathListingData && atPathQuery !== null && cwd) lastPathListingRef.current = { cwd, query: atPathQuery, data: pathListingData };
+  }, [pathListingData, atPathQuery, cwd]);
+  const atMatches: FileIndexEntry[] = React.useMemo(() => {
+    if (atPathQuery !== null) {
+      const last = lastPathListingRef.current?.cwd === cwd ? lastPathListingRef.current : null;
+      return (pathListingData?.entries ?? narrowPathListing(atPathQuery, last)).slice(0, AT_RESULT_LIMIT);
+    }
+    return serverResultInUse && atServerResult ? atServerResult.matches : atLocalMatches;
+  }, [atPathQuery, pathListingData, cwd, serverResultInUse, atServerResult, atLocalMatches]);
+  // A listing's label counts its whole answer, a lower bound when the server capped it.
+  const atMatchCount = atPathQuery !== null && pathListingData ? pathListingData.entries?.length ?? 0 : atMatches.length;
+  const atMatchCountCapped = atPathQuery !== null && Boolean(pathListingData?.truncated);
   const { index: atActiveIndex, setIndex: setAtActiveIndex, items: atItemRefs, navigate: navigateAt } = useListboxNavigation(atMatches.length, showAtMenu && atQuery !== null);
 
   // Open/reset the menu whenever the @token appears or changes (mirrors the
@@ -1625,7 +1653,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   // Fetch the file index when the menu opens. The server caches per cwd for
   // ~10s, so re-opening refreshes cheaply; while typing nothing refetches.
-  const atTokenActive = atQuery !== null;
+  // A path query never reads it: the index holds only the cwd's files.
+  const atTokenActive = atQuery !== null && atPathQuery === null;
   useEffect(() => {
     if (!atTokenActive || !cwd) return;
     const meta = fileIndexMetaRef.current;
@@ -1768,7 +1797,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
       const { send: sendShortcut, composing: isComposing, recentlyComposed } = composerKeyIntent(
-        e, isMobile, isShiftEnterToSend(), isComposingRef.current, Date.now() - lastCompositionEndAtRef.current,
+        e, effectiveSendKey(getStoredSendKey(), isMobile), isComposingRef.current, Date.now() - lastCompositionEndAtRef.current,
       );
 
       if (sendShortcut && (isComposing || recentlyComposed)) {
@@ -2198,9 +2227,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       <rect x="4.5" y="4.5" width="15" height="15" rx="3" fill="currentColor" />
     </svg>
   );
-  // Same key rules as handleKeyDown: phones need Ctrl/Cmd, desktop may prefer Shift+Enter.
-  const enterPrefix = isMobile ? "Ctrl/Cmd+" : shiftEnterToSend ? "Shift+" : "";
-  const enterAriaPrefixes = isMobile ? ["Control+", "Meta+"] : [shiftEnterToSend ? "Shift+" : ""];
+  // Same key rules as handleKeyDown (the Send key in effect on this device).
+  const enterPrefix = sendKey === "ctrlEnter" ? "Ctrl/Cmd+" : sendKey === "shiftEnter" ? "Shift+" : "";
+  const enterAriaPrefixes = sendKey === "ctrlEnter" ? ["Control+", "Meta+"] : [enterPrefix];
   const steerShortcut = enterAriaPrefixes.map((prefix) => `${prefix}Enter`).join(" ");
   const followUpShortcut = enterAriaPrefixes.map((prefix) => `${prefix}Alt+Enter`).join(" ");
   // One filled slot: Send, Stop, or (with a draft during a run) Send again. Steer and
@@ -2581,11 +2610,17 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             </ComposerPopupShell>
           )}
           {showAtMenu && atQuery !== null && (() => {
-            const indexLoading = fileIndexLoading && (!fileIndex || fileIndex.cwd !== cwd);
-             const matchCountLabel = atMatches.length === 1 ? t("chat.match") : t("chat.matches", { count: atMatches.length });
+            // Narrowed rows stand in while a listing loads; only a new directory, or nothing to narrow, waits.
+            const indexLoading = atPathQuery !== null
+              ? pathListing.loading && atMatches.length === 0
+              : fileIndexLoading && (!fileIndex || fileIndex.cwd !== cwd);
+            const matchCountLabel = atMatchCountCapped
+              ? t("chat.manyMatches", { count: atMatchCount })
+              : atMatchCount === 1 ? t("chat.match") : t("chat.matches", { count: atMatchCount });
+            const highlightQuery = atPathQuery !== null ? splitAtPath(atPathQuery)?.namePrefix ?? null : atQuery.query;
             // With a truncated index, local results are provisional — the
             // debounced server search over the full listing replaces them.
-            const truncatedHint = fileIndex?.serverHardTruncated
+            const truncatedHint = atPathQuery !== null ? "" : fileIndex?.serverHardTruncated
                ? t("chat.serverIndexTruncated")
                : fileIndex?.clientTruncated && !serverResultInUse
                  ? (atQuery.query ? t("chat.searchingAll") : t("chat.indexTruncated"))
@@ -2600,7 +2635,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   ) : (
                     atMatches.map((entry, index) => {
                       const active = index === atActiveIndex;
-                      const name = entry.path.split("/").pop() ?? entry.path;
+                      const name = entry.path.slice(lastPathSeparator(entry.path) + 1) || entry.path;
                       const dirPrefix = entry.path.slice(0, entry.path.length - name.length);
                       return (
                         <ComposerOption key={`${entry.isDir ? "d" : "f"}:${entry.path}`} listboxId={fileListboxId} index={index} active={active}
@@ -2609,7 +2644,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                             {entry.isDir ? <FolderIcon size={13} /> : getFileIcon(name, 13)}
                           </span>
                           <span style={{ flexShrink: 0, color: "var(--text)", whiteSpace: "nowrap" }}>
-                            {highlightText(name, atQuery?.query ?? null)}
+                            {highlightText(name, highlightQuery)}
                             {entry.isDir && <span style={{ color: "var(--text-dim)" }}>/</span>}
                           </span>
                           {dirPrefix && (

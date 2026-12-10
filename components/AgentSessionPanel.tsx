@@ -2,7 +2,7 @@
 
 import type { MessageKey } from "@/lib/i18n/types";
 import { useMemo } from "react";
-import { unnamedSideChatNumbers } from "@/lib/session-family";
+import { canDeleteFamilyMember, unnamedSideChatNumbers } from "@/lib/session-family";
 import { useI18n } from "@/hooks/useI18n";
 import { formatCompactRelativeTime } from "@/lib/i18n/format";
 import type { SessionInfo, SubagentSessionStatus } from "@/lib/types";
@@ -28,8 +28,8 @@ interface Props {
   runningSessionIds: ReadonlySet<string>;
   onSelectSession: (session: SessionInfo) => void;
   onOpenInNewTab?: (session: SessionInfo) => void;
-  /** Deletes one side chat (the main session and its other members stay). */
-  onDeleteSideChat?: (session: SessionInfo) => void;
+  /** Deletes one side chat or settled subagent (the main session and its other members stay). */
+  onDeleteSession?: (session: SessionInfo) => void;
 }
 
 function sessionTitle(session: SessionInfo): string {
@@ -176,7 +176,7 @@ function AgentRow({
             <span>{t(STATUS_KEYS[status])}</span>
           </span>
         )}
-        {/* With side chats the check moves to the row's trailing slot, shared with Delete. */}
+        {/* With deletable rows the check moves to the row's trailing slot, shared with Delete. */}
         {!actionSlot && <MenuCheck checked={selected} />}
       </span>
     </button>
@@ -192,8 +192,8 @@ function AgentRow({
             type="button"
             className="menu-surface-row-action is-danger"
             onClick={onDelete}
-            title={t("agentSwitcher.deleteSideChat")}
-            aria-label={`${t("agentSwitcher.deleteSideChat")}: ${primary}`}
+            title={t(side ? "agentSwitcher.deleteSideChat" : "agentSwitcher.deleteSubagent")}
+            aria-label={`${t(side ? "agentSwitcher.deleteSideChat" : "agentSwitcher.deleteSubagent")}: ${primary}`}
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(13)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <polyline points="3 6 5 6 21 6" />
@@ -215,7 +215,7 @@ export function AgentSessionPanel({
   runningSessionIds,
   onSelectSession,
   onOpenInNewTab,
-  onDeleteSideChat,
+  onDeleteSession,
 }: Props) {
   const { t } = useI18n();
   const sideNumbers = useMemo(() => unnamedSideChatNumbers(subagents), [subagents]);
@@ -225,7 +225,7 @@ export function AgentSessionPanel({
     if (rank !== 0) return rank;
     return b.modified.localeCompare(a.modified);
   }), [runningSessionIds, subagents]);
-  const actionSlot = Boolean(onDeleteSideChat) && subagents.some((session) => session.relation?.kind === "side");
+  const actionSlot = Boolean(onDeleteSession) && subagents.some((session) => canDeleteFamilyMember(session, runningSessionIds));
 
   return (
     <div
@@ -255,7 +255,8 @@ export function AgentSessionPanel({
               onSelect={() => onSelectSession(session)}
               onOpenInNewTab={onOpenInNewTab ? () => onOpenInNewTab(session) : undefined}
               actionSlot={actionSlot}
-              onDelete={onDeleteSideChat && session.relation?.kind === "side" ? () => onDeleteSideChat(session) : undefined}
+              // A subagent whose run starts again (a resume) loses Delete.
+              onDelete={onDeleteSession && canDeleteFamilyMember(session, runningSessionIds) ? () => onDeleteSession(session) : undefined}
             />
           ))}
         </div>

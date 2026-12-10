@@ -165,6 +165,17 @@ function MentionIcon({ size = 12 }: { size?: number }) {
   );
 }
 
+/** The tree row's quick Mention: the @ and two text lines, wider than a square icon so it is an easier target. */
+function MentionPathIcon() {
+  return (
+    <svg width={22} height={13} viewBox="0 0 40 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(13)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
+      <path d="M28 9h10M28 15h7" />
+    </svg>
+  );
+}
+
 // How long the new-file dots and an all-success upload summary stay visible.
 const UPLOAD_FEEDBACK_MS = 10_000;
 
@@ -427,7 +438,7 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
             {onAtMention && (
               <button
                 type="button"
-                className="file-row-action"
+                className="file-row-action is-wide"
                 onClick={(e) => {
                   e.stopPropagation();
                   onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir, cwd);
@@ -435,7 +446,7 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
                 title={t("files.insertPath")}
                 aria-label={t("files.insertPath")}
               >
-                <MentionIcon size={13} />
+                <MentionPathIcon />
               </button>
             )}
             {!node.isDir && (
@@ -1160,7 +1171,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         {pendingConflict && (
           <div role="alert" style={{ margin: "4px 4px 4px 0", padding: 7, border: "1px solid color-mix(in srgb, var(--warning) 55%, var(--border))", borderRadius: 4, background: "color-mix(in srgb, var(--warning) 9%, var(--bg-panel))" }}>
             <div style={{ fontSize: 11, color: "var(--text)", lineHeight: 1.35, overflowWrap: "anywhere" }}>
-              {t("files.conflictSummary", { count: pendingConflict.conflicts.length, countSuffix: pendingConflict.conflicts.length === 1 ? "" : "s", files: pendingConflict.conflicts.join(", ") })}
+              {pendingConflict.conflicts.length === 1
+                ? t("files.conflictSummaryOne", { files: pendingConflict.conflicts[0] })
+                : t("files.conflictSummary", { count: pendingConflict.conflicts.length, files: pendingConflict.conflicts.join(", ") })}
             </div>
             {pendingConflict.nonReplaceable.length > 0 && (
               <div style={{ marginTop: 3, fontSize: 11, color: "var(--warning)", lineHeight: 1.35, overflowWrap: "anywhere" }}>

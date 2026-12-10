@@ -598,7 +598,7 @@ for (const archived of [false, true]) for (const height of [900, 640]) {
     h.openMenu("/p", height - 5);
     const menu = h.find((node) => node.props.role === "menu" && node.props.className.includes("project-context-menu"));
     const items = [...elements(menu.children)].filter((node) => node.props.role === "menuitem");
-    assert.equal(items.length, archived ? 3 : 8);
+    assert.equal(items.length, archived ? 3 : 9);
     const remove = items.find((node) => node.props.children === "sidebar.removeEmptyProject");
     if (archived) assert.equal(remove, undefined);
     else { remove.props.onClick(); assert.deepEqual(paths, ["/keep"]); }

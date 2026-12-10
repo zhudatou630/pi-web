@@ -679,13 +679,20 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   const [selection, setSelection] = useState<{ projectKey: string; archiveView: boolean; ids: Set<string>; anchor: string | null } | null>(null);
   const [selectionBusy, setSelectionBusy] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<
-    | { kind: "archiveProject"; key: string; x: number; y: number }
+    | { kind: "archiveProject"; key: string; all?: boolean; x: number; y: number }
     | { kind: "session"; id: string; x: number; y: number }
     | { kind: "selection"; x: number; y: number }
     | { kind: "deleteFailed"; title: string; detail: string; x: number; y: number }
     | null
   >(null);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
+  // The last bulk archive, offered back for a few seconds (Undo restores exactly these roots).
+  const [archiveUndo, setArchiveUndo] = useState<{ ids: string[]; nonce: number } | null>(null);
+  useEffect(() => {
+    if (!archiveUndo) return;
+    const timer = setTimeout(() => setArchiveUndo((current) => current === archiveUndo ? null : current), 8000);
+    return () => clearTimeout(timer);
+  }, [archiveUndo]);
   const listScrollRafRef = useRef<number | null>(null);
   const handleListScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     setSessionMenu(null);
@@ -1546,10 +1553,10 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   useEffect(() => {
     if (archiveView && archivedCount === 0) setArchiveView(false);
   }, [archiveView, archivedCount]);
-  const archiveOlderFamilies = (projectKey: string) => familiesToArchive({
+  const archiveOlderFamilies = (projectKey: string, all = false) => familiesToArchive({
     families: allFamilies, projectKey, archived: archivedSessionIds,
     pinnedIds: new Set(pinnedSessionIds), runningIds: activeSessionIds, unreadIds: new Set([...unreadSessionIds, ...erroredSessionIds]),
-    selectedSessionId, visibleSessionIds: new Set(visibleSessionIds),
+    selectedSessionId, visibleSessionIds: new Set(visibleSessionIds), olderThanMs: all ? "all" : undefined,
   });
 
   // Per-project activity counts count families, excluding the archive.
@@ -1998,6 +2005,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
 
       {projectMenu && (() => {
         const olderCount = archiveOlderFamilies(projectMenu.key).length;
+        const allCount = archiveOlderFamilies(projectMenu.key, true).length;
         const scope = folderKeyByProject.get(projectMenu.key);
         const siblings = singleProject ? workspaceProjects : menuProjects.filter((project) => folderKeyByProject.get(project.key) === scope);
         const projectIndex = siblings.findIndex((project) => project.key === projectMenu.key);
@@ -2067,6 +2075,14 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                 setProjectMenu(null);
               }}>
                 {t("sidebar.archiveOlderThanWeek")}
+              </button>
+            )}
+            {!archiveView && (
+              <button type="button" role="menuitem" disabled={allCount === 0 || selectionBusy} onClick={() => {
+                setDeleteConfirm({ kind: "archiveProject", key: projectMenu.key, all: true, x: projectMenu.x, y: projectMenu.y });
+                setProjectMenu(null);
+              }}>
+                {t("sidebar.archiveAllSessions")}
               </button>
             )}
           </div>
@@ -2361,14 +2377,17 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           : null;
         const selecting = deleteConfirm.kind === "selection";
         if (!failed && !project && !session && !selecting) return null;
-        const olderFamilies = project && archiving ? archiveOlderFamilies(project.key) : [];
+        const archiveAll = deleteConfirm.kind === "archiveProject" && deleteConfirm.all === true;
+        const olderFamilies = project && archiving ? archiveOlderFamilies(project.key, archiveAll) : [];
         const count = olderFamilies.length;
-        const title = failed ? deleteConfirm.title : archiving
-          ? t("sidebar.archiveProjectConfirm", { count })
+        const title = failed ? deleteConfirm.title : archiveAll
+          ? t("sidebar.archiveAllConfirm")
+          : archiving ? (count === 1 ? t("sidebar.archiveProjectConfirmOne") : t("sidebar.archiveProjectConfirm", { count }))
           : selecting ? t("sidebar.deleteProjectSessionsConfirm", { count: selectionSummary.ids.length })
           : t("sidebar.deleteSession");
-        const detail = failed ? deleteConfirm.detail : archiving
-          ? t("sidebar.archiveProjectDetail")
+        const detail = failed ? deleteConfirm.detail : archiveAll
+          ? t("sidebar.archiveAllDetail", { count })
+          : archiving ? t("sidebar.archiveProjectDetail")
           : selecting ? t("sidebar.deleteSelectedDetail")
           : session ? getSessionDisplayTitle(session) : null;
         return (
@@ -2392,7 +2411,9 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
                 {!failed && <button type="button" className={archiving ? "is-primary" : "is-danger"} disabled={archiving && count === 0} onClick={() => {
                   if (archiving) {
                     setDeleteConfirm(null);
-                    void updateSessionSidebarState(olderFamilies.map((family) => family.root.id), { archived: true });
+                    const ids = olderFamilies.map((family) => family.root.id);
+                    setArchiveUndo({ ids, nonce: Date.now() });
+                    void updateSessionSidebarState(ids, { archived: true });
                   } else if (selecting) void deleteSelection(selectionSummary.ids, { x: deleteConfirm.x, y: deleteConfirm.y });
                   else if (session) void deleteSession({ id: session.id, x: deleteConfirm.x, y: deleteConfirm.y });
                 }}>{t(archiving ? "sidebar.archive" : "sidebar.delete")}</button>}
@@ -2626,6 +2647,15 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
         />
       )}
 
+      {archiveUndo && (
+        <div role="status" className="sidebar-undo-toast menu-surface">
+          <span>{t("sidebar.archivedToast", { count: archiveUndo.ids.length })}</span>
+          <button type="button" onClick={() => {
+            setArchiveUndo(null);
+            void updateSessionSidebarState(archiveUndo.ids, { archived: false });
+          }}>{t("sidebar.undo")}</button>
+        </div>
+      )}
     </div>
   );
 }

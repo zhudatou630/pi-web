@@ -442,6 +442,8 @@ export function AppShell() {
   const sessionFamilies = useMemo(() => indexSessionFamilies(sessionsWithSelection), [sessionsWithSelection]);
   const activeSessionFamily = selectedSession ? sessionFamilies.get(selectedSession.id) ?? null : null;
   const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(() => new Set());
+  const runningSessionIdsRef = useRef(runningSessionIds);
+  runningSessionIdsRef.current = runningSessionIds;
   const handleRunningSessionIdsChange = useCallback((ids: Set<string>) => {
     setRunningSessionIds((previous) => {
       if (previous.size === ids.size && [...ids].every((id) => previous.has(id))) return previous;
@@ -1929,11 +1931,15 @@ export function AppShell() {
     }
   }, [activeCwd, resetChatDetails, router, translate]);
 
-  // A side chat shown in place of its main session goes back to it, as the Main agent row does;
-  // one beside it (split or own tab) just closes.
-  const handleDeleteSideChat = useCallback(async (session: SessionInfo, root: SessionInfo) => {
-    const title = session.name || session.firstMessage || session.id.slice(0, 12);
-    if (!await confirm(translate("agentSwitcher.deleteSideChatConfirm", { title }), { danger: true, confirmLabel: translate("sidebar.delete") })) return;
+  // The Agents switcher's Delete on a side chat or a settled subagent. One shown in place of its
+  // main session goes back to it, as the Main agent row does; one beside it (split or own tab) just closes.
+  const handleDeleteFamilyMember = useCallback(async (session: SessionInfo, root: SessionInfo) => {
+    const title = session.relation?.kind === "subagent" && session.relation.description
+      || session.name || session.firstMessage || session.id.slice(0, 12);
+    const side = session.relation?.kind === "side";
+    if (!await confirm(translate(side ? "agentSwitcher.deleteSideChatConfirm" : "agentSwitcher.deleteSubagentConfirm", { title }), { danger: true, confirmLabel: translate("sidebar.delete") })) return;
+    // A subagent resumed while the question was open: the answer no longer applies.
+    if (!side && runningSessionIdsRef.current.has(session.id)) return;
     try {
       const response = await fetch(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
       const data = await response.json().catch(() => ({})) as { deletedSessionIds?: string[]; error?: string; code?: string };
@@ -3748,7 +3754,7 @@ export function AppShell() {
                   runningSessionIds={runningSessionIds}
                   onSelectSession={handleSelectFamilySession}
                   onOpenInNewTab={handlePinSession}
-                  onDeleteSideChat={(session) => void handleDeleteSideChat(session, agentsFamily.root)}
+                  onDeleteSession={(session) => void handleDeleteFamilyMember(session, agentsFamily.root)}
                 />
               )}
               {(activeTopPanel === "session" || activeTopPanel === "outline" || activeTopPanel === "branches") && (

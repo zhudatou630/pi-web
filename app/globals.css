@@ -615,6 +615,8 @@ body { display: flex; flex-direction: column; }
 }
 pre, code { font-family: var(--font-mono); }
 .chat-scroll-fade { mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); }
+/* The transcript keeps no scrollbar gutter, so its column and the composer share one box (#2019); engines without scrollbar-width (Safari < 18.2) need this too. */
+.chat-scroll-fade::-webkit-scrollbar { display: none; }
 @property --scroll-fade-start {
   syntax: "<length>";
   inherits: false;
@@ -1393,7 +1395,11 @@ span.token.table { display: inline; }
   cursor: pointer;
 }
 .file-row-action:hover { color: var(--text); background: var(--bg-selected); }
+.file-row-action.is-wide { width: auto; padding: 0 4px; }
 .project-context-menu { position: fixed; z-index: 1000; min-width: 148px; max-width: calc(100vw - 16px); }
+.sidebar-undo-toast { position: absolute; left: var(--sidebar-inset, 8px); right: var(--sidebar-inset, 8px); bottom: 8px; z-index: 50; display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 10px; color: var(--text); font-size: 12px; }
+.sidebar-undo-toast button { margin-left: auto; height: var(--ui-row-height); padding: 0 10px; border: none; border-radius: var(--ui-radius-md); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.sidebar-undo-toast button:hover { background: var(--bg-hover); }
 .project-confirm { display: flex; flex-direction: column; gap: 6px; width: max-content; max-width: 240px; padding: 8px 8px 4px; }
 .project-confirm-actions { display: flex; justify-content: flex-end; gap: 6px; }
 #delete-project-title, #delete-file-title, #delete-note-title { color: var(--text); font-size: 12px; font-weight: 600; line-height: 1.4; }
