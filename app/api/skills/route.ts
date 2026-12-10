@@ -9,8 +9,12 @@ import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
 import { setGlobalResourceEnabled } from "@/lib/project-resource-overrides";
 import { setDisableModelInvocation } from "@/lib/skill-frontmatter";
 import { requireAllowedCwd } from "@/lib/file-access";
+import { errorCode } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
+
+// EPERM: Windows refuses a write to a file with the read-only attribute this way.
+const READ_ONLY_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
 
 /** Skill instructions are small; a larger file is not something to render in settings. */
 const SKILL_CONTENT_MAX_BYTES = 1024 * 1024;
@@ -127,7 +131,15 @@ export async function PATCH(req: Request) {
     if (skill.sourceInfo?.origin === "package") return jsonError("This skill is managed by a package", 409);
     const content = readFileSync(filePath, "utf8");
     const updated = setDisableModelInvocation(content, disableModelInvocation as boolean);
-    writeFileSync(filePath, updated, "utf8");
+    try {
+      writeFileSync(filePath, updated, "utf8");
+    } catch (e) {
+      // A structured code, so the panel can say why instead of showing a raw EACCES.
+      if (READ_ONLY_CODES.has(errorCode(e) ?? "")) {
+        return NextResponse.json({ error: "Skill file is read-only", code: "read_only" }, { status: 409 });
+      }
+      throw e;
+    }
     return NextResponse.json({ success: true });
   } catch (e) {
     return jsonError(String(e), 500);

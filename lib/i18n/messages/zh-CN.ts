@@ -70,6 +70,7 @@ export const zhCNLocale: LocalePlugin = {
     "plugins.message.enabled": "已启用插件。",
     "plugins.message.removed": "已移除插件。",
     "skills.tag.manual": "仅手动",
+    "skills.readOnly": "该技能文件为只读，更改未保存：{path}",
     "skills.group.mine": "我的技能",
     "skills.group.projectFiles": "项目文件",
     "skills.group.package": "来自 {name}",

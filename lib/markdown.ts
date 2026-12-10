@@ -14,7 +14,6 @@ import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkCjkFriendly from "remark-cjk-friendly";
-import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { isProseMathText } from "./markdown-prose-math";
@@ -437,22 +436,26 @@ function normalizeInlineLineOutsideCode(line: string): string {
   return normalizeInlineLine(masked).replace(/\uE000(\d+)\uE000/g, (_match, index: string) => spans[Number(index)]);
 }
 
+const INLINE_LATEX_MATH = /(?<!\\)\\\(((?:\\\$|[^`\r\n$])+?)(?<!\\)\\\)/g;
+
 function normalizeInlineLatexMath(line: string): string {
   if (
     /^\s{0,3}\[[^\]]+\]:/.test(line) ||
     /]\s*\(/.test(line) ||
     /<(?:!--|\/?[A-Za-z][^>]*>)/.test(line) ||
-    /\b(?:https?|file|mailto):/i.test(line) ||
-    /\b[A-Za-z]:\\/.test(line)
+    /\b(?:https?|file|mailto):/i.test(line)
   ) {
     return line;
   }
+  // A map such as \(F:\Sigma\to S^3\) is not a drive path: look for one only
+  // outside paired math, keeping the delimiters so C:\(draft\) stays a path.
+  if (/\b[A-Za-z]:\\/.test(line.replace(INLINE_LATEX_MATH, "\\( \\)"))) return line;
 
   // `\$` (a literal dollar inside TeX) would close single-dollar math early, so
   // such formulas use `$$`, which remark-math also renders inline mid-line.
   // The same for `$...\$...$`; a TeX command or a tight `$\$25,000$` tells it from prose prices like `$5 or \$6 $`.
   return line.replace(
-    /(?<!\\)\\\(((?:\\\$|[^`\r\n$])+?)(?<!\\)\\\)/g,
+    INLINE_LATEX_MATH,
     (match, math: string) => (!math.trim() ? match : math.includes("$") ? `$$${math}$$` : `$${math}$`),
   ).replace(
     /(?<![\\$])\$(?!\$)((?:\\\$|[^$\r\n])*?\\\$(?:\\\$|[^$\r\n])*?)(?<!\\)\$(?!\$)/g,
@@ -496,9 +499,6 @@ function isLikelyMathExpression(value: string): boolean {
   return /\\[A-Za-z]+/.test(value) && !/\b(?:https?|file|mailto):|\b[A-Za-z]:\\|^\\\\/i.test(value);
 }
 
-// Parse YAML frontmatter into a `yaml` node before the math/GFM plugins run, so
-// the raw metadata never leaks into the rendered output (without it, the opening
-// `---` becomes an <hr> and the closing `---` turns the YAML into a setext heading).
 // singleTilde:false requires ~~double~~ tildes for strikethrough. A single `~`
 // is the standard CJK numeric-range separator (e.g. "5~7U", "100~200倍"), and
 // GFM's default single-tilde strikethrough silently mangled such ranges (#385).
@@ -601,8 +601,10 @@ const remarkCurrencySafeMath: Plugin = function () {
 // run written as `**第一，节奏坏了。**Q2 证明…` rendered as literal asterisks: the
 // closing `**` sits after a CJK punctuation mark. This plugin (CommonMark issue #650)
 // accepts CJK punctuation as an emphasis boundary. Strikethrough is untouched.
+// No front matter: a chat message is not a file, and a reply opening with a `---`
+// line shows a rule over the rest, as pi's TUI does (#2011). File previews split
+// real metadata off first with `splitMarkdownMetadata()` (lib/frontmatter.ts).
 export const markdownRemarkPlugins: ReactMarkdownOptions["remarkPlugins"] = [
-  [remarkFrontmatter, ["yaml"]],
   [remarkGfm, remarkGfmOptions],
   remarkLocalFileLinks,
   remarkSplitAutolinkLiterals,

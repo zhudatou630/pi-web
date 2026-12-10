@@ -27,7 +27,7 @@ import {
 } from "@/lib/file-types";
 import { encodeFilePathForApi, getFileDirectory, getFileName, getRelativeFilePath } from "@/lib/file-paths";
 import { lineRangeFromHref, pdfPageFromHref, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
-import { parseFrontmatter } from "@/lib/frontmatter";
+import { splitMarkdownMetadata } from "@/lib/frontmatter";
 import { injectSandboxedHtmlPolyfill } from "@/lib/html-sandbox-polyfill";
 import { extractMarkdownOutline, findHeadingBySlug } from "@/lib/markdown-outline";
 import { markdownAppUrlTransform, markdownPreviewRehypePlugins, markdownPreviewRemarkPlugins, markdownUrlTransform, normalizeDisplayMath, normalizeLocalFileLinks } from "@/lib/markdown";
@@ -790,7 +790,7 @@ const MarkdownFilePreview = memo(function MarkdownFilePreview({
   sourceSessionId,
 }: {
   markdownPreview: string;
-  frontmatterData: ReturnType<typeof parseFrontmatter>["data"];
+  frontmatterData: ReturnType<typeof splitMarkdownMetadata>["data"];
   markdownDirectory: string;
   onOpenFile?: Props["onOpenFile"];
   sourceSessionId?: string | null;
@@ -1409,17 +1409,17 @@ function TextFileViewer({
     }
   }, [requestedInitialDisplayMode, hasGitDiff, reveal, updateDisplayMode]);
 
-  const markdownPreview = useMemo(
-    () => (data?.language === "markdown" ? normalizeLocalFileLinks(normalizeDisplayMath(data.content)) : ""),
+  const frontmatter = useMemo(
+    () => (data?.language === "markdown" ? splitMarkdownMetadata(data.content) : null),
     [data],
   );
 
-  const frontmatter = useMemo(
-    () => (data?.language === "markdown" ? parseFrontmatter(data.content) : null),
-    [data],
+  const markdownPreview = useMemo(
+    () => (frontmatter ? normalizeLocalFileLinks(normalizeDisplayMath(frontmatter.body)) : ""),
+    [frontmatter],
   );
   const outlineItems = useMemo(
-    () => extractMarkdownOutline(frontmatter?.rest ?? ""),
+    () => extractMarkdownOutline(frontmatter?.body ?? ""),
     [frontmatter],
   );
 

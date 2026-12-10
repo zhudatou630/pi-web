@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { makeJiti, makeTempDir, withEnv, readJson } from "../../../lib/__fixtures__/test-helpers.mjs";
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -95,4 +96,42 @@ test("a missing descendant through an outward symlink is refused with 403", { sk
   await symlink(outside, join(allowed, "escape"));
 
   assert.deepEqual(await readJson(await get(join(allowed, "escape", "missing-child"))), [403, { error: "Access denied" }]);
+});
+
+test("a repository subdirectory neither lists, allows nor mutates the enclosing repo's worktrees", async (t) => {
+  const { allowed } = await fixture(t);
+  const { repo, linked } = await checkout(allowed);
+  const { DELETE, POST } = await jiti.import("./route.ts");
+  const { getAllowedFileRoots, isExistingFilePathAllowed } = await jiti.import("../../../lib/file-access.ts");
+  const mutate = async (handler, method, body) => (await handler(new Request("http://localhost/api/worktrees", {
+    method, headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  }))).status;
+  const subdir = join(repo, "packages", "public");
+  await mkdir(subdir, { recursive: true });
+  // Only the subdirectory was opened as a workspace.
+  globalThis.__piAllowedRootsCache = { roots: new Set([subdir]), expiresAt: Infinity };
+
+  const [status, body] = await readJson(await get(subdir));
+  assert.equal(status, 200);
+  assert.equal(body.isGit, true);
+  assert.equal(body.isTopLevel, false);
+  assert.equal(body.currentWorktreePath, null);
+  assert.deepEqual(body.worktrees, []);
+  let roots = await getAllowedFileRoots();
+  assert.equal(isExistingFilePathAllowed(repo, roots), false);
+  assert.equal(isExistingFilePathAllowed(linked, roots), false);
+
+  assert.equal(await mutate(POST, "POST", { cwd: subdir, branch: "escape" }), 403);
+  assert.equal(await mutate(DELETE, "DELETE", { cwd: subdir, path: linked, force: true }), 403);
+  roots = await getAllowedFileRoots();
+  assert.equal(isExistingFilePathAllowed(repo, roots), false);
+  assert.equal(existsSync(linked), true);
+  assert.equal(existsSync(join(allowed, "repo-worktrees", "escape")), false);
+
+  // The repository root itself still lists and allows its worktrees.
+  globalThis.__piAllowedRootsCache = { roots: new Set([repo]), expiresAt: Infinity };
+  const [, rootBody] = await readJson(await get(repo));
+  assert.equal(rootBody.currentWorktreePath, repo);
+  assert.equal(rootBody.worktrees.length, 2);
+  assert.equal(isExistingFilePathAllowed(linked, await getAllowedFileRoots()), true);
 });

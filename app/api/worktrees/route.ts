@@ -2,11 +2,18 @@ import { errorMessage } from "@/lib/errors";
 import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { existsSync } from "fs";
-import { addWorktree, findCurrentWorktreePath, listWorktrees, removeWorktree, resolveProject } from "@/lib/worktree";
+import { addWorktree, findCurrentWorktreePath, isWorktreeRoot, listWorktrees, removeWorktree, resolveProject } from "@/lib/worktree";
 import { allowFileRoot, getAllowedFileRoots, isMissingFilePathAllowed, requireAllowedCwd } from "@/lib/file-access";
 import { projectIdentityKey } from "@/lib/project-identity";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { seedWorktreeOverrides } from "@/lib/project-override-sync";
+
+// A subdirectory workspace must not create (and auto-allow) or delete worktrees of its enclosing repository.
+async function requireWorktreeRoot(cwd: string) {
+  return await isWorktreeRoot(cwd) === false
+    ? jsonError("Worktrees can only be managed from a repository or worktree root", 403)
+    : null;
+}
 
 async function isRemovedFrom(repoRoot: string, cwd: string): Promise<boolean> {
   try {
@@ -42,10 +49,17 @@ export async function GET(req: Request) {
     } else {
       removedWorktree = project.isWorktree && await isRemovedFrom(project.projectRoot, cwd);
     }
-    // Every listed path is a git-verified worktree of this project; allow the
-    // file explorer to browse them even before they have any session (the
-    // in-memory allowlist from addWorktree does not survive server restarts).
-    for (const w of worktrees) allowFileRoot(w.path);
+    if (project.isTopLevel && currentWorktreePath !== null) {
+      // Every listed path is a git-verified worktree of this project; allow the
+      // file explorer to browse them even before they have any session (the
+      // in-memory allowlist from addWorktree does not survive server restarts).
+      for (const w of worktrees) allowFileRoot(w.path);
+    } else {
+      // A subdirectory keeps its own boundary: keep `isGit` for the disabled
+      // guide, but neither expose nor allow the enclosing repo's worktrees.
+      worktrees = [];
+      currentWorktreePath = null;
+    }
     return NextResponse.json({
       projectRoot: project.projectRoot,
       projectKey: projectIdentityKey(project.projectRoot),
@@ -69,6 +83,8 @@ export async function POST(req: Request) {
     const denied = await requireAllowedCwd(body.cwd, true);
     if (denied) return denied;
     if (!existsSync(body.cwd)) return jsonError(`Directory does not exist: ${body.cwd}`, 400);
+    const notRoot = await requireWorktreeRoot(body.cwd);
+    if (notRoot) return notRoot;
 
     const result = await addWorktree(body.cwd, body.branch);
     // Worktrees are one project to the user: carry this checkout's project overrides over.
@@ -90,6 +106,8 @@ export async function DELETE(req: Request) {
     if (!body.path || typeof body.path !== "string") return jsonError("path is required", 400);
     const denied = await requireAllowedCwd(body.cwd, true);
     if (denied) return denied;
+    const notRoot = await requireWorktreeRoot(body.cwd);
+    if (notRoot) return notRoot;
 
     await removeWorktree(body.cwd, body.path, body.force === true);
     return NextResponse.json({ success: true });

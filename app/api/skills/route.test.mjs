@@ -152,3 +152,24 @@ test("a package skill re-enabled by a project delta stays in its package's group
   // A skill that exists only in this project keeps its project scope.
   assert.equal(byName["own-skill"].sourceInfo.scope, "project");
 });
+
+test("PATCH /api/skills refuses a read-only skill file with a code the panel can show (#2015)", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (t) => {
+  const { chmod } = await import("node:fs/promises");
+  const cwd = makeTempDir(t, "pi-web-skills-route-readonly-cwd-");
+  allowFileRoot(cwd);
+  const skillDir = join(testAgentDir, "skills", "read-only-skill");
+  await mkdir(skillDir, { recursive: true });
+  const file = join(skillDir, "SKILL.md");
+  const content = "---\nname: read-only-skill\ndescription: Read-only demo\n---\nBody.\n";
+  await writeFile(file, content);
+  await chmod(file, 0o444);
+  t.after(() => chmod(file, 0o644));
+
+  const skill = (await (await get(cwd)).json()).skills.find((item) => item.name === "read-only-skill");
+  assert.ok(skill);
+  assert.deepEqual(
+    await readJson(await patch({ cwd, filePath: skill.filePath, disableModelInvocation: true })),
+    [409, { error: "Skill file is read-only", code: "read_only" }],
+  );
+  assert.equal(await readFile(file, "utf8"), content);
+});

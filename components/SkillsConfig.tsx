@@ -488,9 +488,9 @@ export function SkillsConfig({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cwd, filePath: skill.filePath, ...change }),
       });
-      const d = (await res.json()) as { success?: boolean; error?: string };
+      const d = (await res.json()) as { success?: boolean; error?: string; code?: string };
       if (!res.ok || d.error) {
-        setSaveError(d.error ?? `HTTP ${res.status}`);
+        setSaveError(d.code === "read_only" ? t("skills.readOnly", { path: skill.filePath }) : d.error ?? `HTTP ${res.status}`);
         return;
       }
       // Switching a skill on or off also moves its effective and project state: reload the list.

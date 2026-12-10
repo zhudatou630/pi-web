@@ -226,7 +226,8 @@ interface Props {
   /** Set on the session's last message when its turn stopped unfinished; sent by the Continue action. */
   continuePrompt?: string;
   onContinue?: (prompt: string) => void;
-  onCompact?: () => void;
+  // Typed like the real handler so passing it straight to onClick (the click event as options) fails typecheck.
+  onCompact?: (options?: { customInstructions?: string }) => void;
   isCompacting?: boolean;
   compactError?: string | null;
 }
@@ -969,7 +970,7 @@ function AssistantMessageView({
             <button
               type="button"
               className="meta-link"
-              onClick={onCompact}
+              onClick={() => onCompact()}
               disabled={isCompacting}
               style={{ display: "block", marginTop: 8 }}
             >

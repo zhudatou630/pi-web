@@ -29,5 +29,5 @@
 ## 实现要点
 
 - `lib/worktree.ts` 通过 Git 公共目录定位 `projectRoot`。通常是主检出；`project/.bare` 布局归到 `project`，独立裸仓库 `repo.git` 自己就是项目根，工作树放在 `repo.git-worktrees/`。缺失的工作树可按 `-worktrees` 布局归回原项目，不另造侧栏项目。
-- `/api/worktrees` 与文件 API 共用目录授权规则；Git 确认并列出的工作树可加入文件授权根。列表过滤可清理（`prunable`）、已不存在和目录名以 `pi-web-agent-` 开头的临时工作树。创建时 `seedWorktreeOverrides()` 向新目录同步项目覆盖项；同步失败会记录日志，不撤销已创建的工作树。
+- `/api/worktrees` 与文件 API 共用目录授权规则；Git 确认并列出的工作树可加入文件授权根，但仅当 cwd 本身是检出顶层（`isTopLevel` 且 `currentWorktreePath` 非空）；仓库子目录只保留 `isGit`，返回空 `worktrees` 与 `currentWorktreePath: null`，不扩大授权根，`POST`/`DELETE` 经 `isWorktreeRoot()` 拒绝子目录（403）。列表过滤可清理（`prunable`）、已不存在和目录名以 `pi-web-agent-` 开头的临时工作树。创建时 `seedWorktreeOverrides()` 向新目录同步项目覆盖项；同步失败会记录日志，不撤销已创建的工作树。
 - Git 在 Windows 上也可能输出 POSIX 风格路径。服务端用 `toNativePath()` 转换、用 `samePath()` 比较，并把 `currentWorktreePath` 交给前端；分支名不是路径，保留其中的 `/`。

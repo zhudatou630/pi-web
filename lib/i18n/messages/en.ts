@@ -66,6 +66,7 @@ export const enMessages = {
     "plugins.message.enabled": "Plugin turned on.",
     "plugins.message.removed": "Plugin removed.",
     "skills.tag.manual": "manual only",
+    "skills.readOnly": "This skill file is read-only, so the change was not saved: {path}",
     "skills.group.mine": "My skills",
     "skills.group.projectFiles": "Project files",
     "skills.group.package": "From {name}",

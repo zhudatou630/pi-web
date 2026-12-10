@@ -3497,7 +3497,13 @@ export function ExtensionCustomPanel({
               <path d="m6 9 6 6 6-6" />
             </svg>
             </button>
-            <ConfigButton variant="ghost" size="small" onClick={() => onInput(request, "\x03")}>
+            <ConfigButton
+              variant="ghost"
+              size="small"
+              // Esc is pi's cancel key, the one extensions listen for (Ctrl+C missed those matching only
+              // `escape`, #1974). One that ignores it stays open, so its keys go back to it.
+              onClick={() => { onInput(request, "\x1b"); inputRef.current?.focus(); }}
+            >
               {t("chat.close")}
             </ConfigButton>
           </div>

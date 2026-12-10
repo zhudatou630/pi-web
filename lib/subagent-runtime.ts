@@ -375,6 +375,20 @@ export function buildParentContextText(
     selected.push(section);
     bytes += addedBytes;
   }
+  if (selected.length === 0 && sections.length > 0) {
+    // The newest message alone is over the budget: keep its end, where a delegated
+    // request usually sits, cut on a code point so no emoji is split in half.
+    const latest = sections[sections.length - 1];
+    const header = latest.slice(0, latest.indexOf("\n") + 1);
+    const chars = Array.from(latest.slice(header.length));
+    let start = chars.length;
+    let tailBytes = Buffer.byteLength(`${header}…`, "utf8");
+    while (start > 0 && tailBytes + Buffer.byteLength(chars[start - 1], "utf8") <= availableBytes) {
+      start -= 1;
+      tailBytes += Buffer.byteLength(chars[start], "utf8");
+    }
+    if (start < chars.length) selected.push(`${header}…${chars.slice(start).join("")}`);
+  }
   selected.reverse();
   return [omission, ...selected].join("\n\n");
 }
