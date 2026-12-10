@@ -80,9 +80,11 @@ interface Props {
   modifiers: TerminalModifiers;
   onKey: (key: TerminalExtraKey) => void;
   onToggleModifier: (modifier: TerminalModifier) => void;
+  /** Adds a two-row PASTE key. Runs on click: reading the clipboard needs that user activation (iOS). */
+  onPaste?: () => void;
 }
 
-export function TerminalExtraKeys({ modifiers, onKey, onToggleModifier }: Props) {
+export function TerminalExtraKeys({ modifiers, onKey, onToggleModifier, onPaste }: Props) {
   const { t } = useI18n();
   const repeatTimer = useRef<number | null>(null);
 
@@ -112,7 +114,7 @@ export function TerminalExtraKeys({ modifiers, onKey, onToggleModifier }: Props)
   };
 
   return (
-    <div className="terminal-extra-keys" role="toolbar" aria-label={t("terminal.extraKeys")}>
+    <div className={onPaste ? "terminal-extra-keys has-paste" : "terminal-extra-keys"} role="toolbar" aria-label={t("terminal.extraKeys")}>
       {TERMINAL_EXTRA_KEY_ROWS.flat().map((key) => {
         const modifier = key === "ctrl" || key === "alt";
         return (
@@ -137,6 +139,20 @@ export function TerminalExtraKeys({ modifiers, onKey, onToggleModifier }: Props)
           </button>
         );
       })}
+      {onPaste && (
+        <button
+          type="button"
+          tabIndex={-1}
+          className="terminal-extra-keys-paste"
+          aria-label={t("terminal.paste")}
+          onPointerDown={(event) => event.preventDefault()}
+          onMouseDown={(event) => event.preventDefault()}
+          onContextMenu={(event) => event.preventDefault()}
+          onClick={onPaste}
+        >
+          PASTE
+        </button>
+      )}
     </div>
   );
 }

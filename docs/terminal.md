@@ -1,8 +1,13 @@
 # Workspace Terminals
 
 Open **Terminal** from the right panel’s `+` menu (panel cwd) or the chat
-top bar’s `⋯` menu (chat cwd). The right panel reuses one terminal tab per
-`cwd`. Terminals stay mounted until closed, even across project switches; the
+top bar’s `⋯` menu (chat cwd). These open or show the `cwd`'s first terminal
+tab. The terminal header's `+` (New terminal in this folder) opens another
+shell in the same `cwd`, in a tab labelled "name (2)", "name (3)" and so on:
+the lowest number free in that `cwd`, fixed for the tab's life (Restart keeps
+it) and saved with the tabs, so a refresh reconnects each tab to its own PTY.
+Every open terminal holds an SSE stream; over HTTP/1.1 many of them compete
+for the browser's six connections per host. Terminals stay mounted until closed, even across project switches; the
 active and a few recent file viewers stay mounted via `mountedFileTabIds`.
 
 ## Lifecycle
@@ -12,7 +17,7 @@ active and a few recent file viewers stay mounted via `mountedFileTabIds`.
   effects. An existing ID cannot be reused for another cwd.
   `POST /api/terminal` requires an existing directory within the resolved
   allowed roots and returns `400` with `reason: "cwd-missing"` if it is gone.
-- `sessionStorage` retains terminal IDs, cwds, and the active terminal layout
+- `sessionStorage` retains terminal IDs, cwds, numbers, and the active terminal layout
   across refresh. Restored tabs first check the existing server instance and
   never silently start replacement processes after expiry or server restart.
 - The shell is `$SHELL -l`; on Windows it is PowerShell as pi's powershell tool
@@ -24,6 +29,18 @@ active and a few recent file viewers stay mounted via `mountedFileTabIds`.
 - A new PTY gets a 120-second connection lease. Subscribing cancels expiry;
   the last subscriber leaving starts a new 120-second grace period. This also
   collects creations that never establish their initial connection.
+- When the grace period ends, a shell still running a program in the
+  foreground (dev server, build) is kept and checked again every 120 seconds;
+  it expires at the first check that finds it back at its prompt. The check
+  compares the terminal's foreground process group with the shell's pid:
+  Linux reads `tpgid` (field 8, parsed after the last `)` of comm) from
+  `/proc/<pid>/stat`, macOS and other Unixes run `ps -o tpgid= -p <pid>`.
+  Windows has no check and expires after the grace period as before.
+- Only a foreground program counts. Background (`cmd &`) and stopped (Ctrl+Z)
+  jobs, and helpers a prompt theme leaves beside an idle prompt
+  (powerlevel10k's `gitstatusd`), do not keep the terminal, or such a shell
+  would never expire. A closed browser tab's terminal IDs leave with its
+  `sessionStorage`, so a kept program runs until it ends or Pi Web stops.
 - Hiding a panel, switching tabs, and unmounting a component only disconnect
   clients. Explicitly terminating a tab waits for creation and in-flight input
   before deleting the PTY. Restart waits for termination before creating a new
@@ -76,10 +93,14 @@ The terminal autofocuses only with a fine pointer; on touch, tapping the termina
 
 A portrait touch screen (orientation from `screen.orientation`, never the viewport, which the soft keyboard reshapes) gets Termux's two key rows as the panel's last grid row, so xterm refits above them (`components/TerminalExtraKeys.tsx`, `lib/terminal-extra-keys.ts`). Keys go through `terminal.input(seq, true)` and follow xterm's application cursor mode; CTRL/ALT are one-shot and also modify the next soft-keyboard character. Buttons `preventDefault()` on pointer/mouse down so the keyboard stays up. Resizes clamp to at least 2 rows: the keyboard can fit the panel to one, and a rejected resize disables input.
 
+On a secure page (`canReadClipboard()`: `isSecureContext` and `navigator.clipboard.readText`) the rows end in a two-row PASTE key. Its click (iOS grants clipboard reads on click, not pointerdown) reads the clipboard and pastes through `terminal.paste()` after `stripPasteMarkers()`; a dismissed iOS Paste prompt does nothing. Extension custom panels get no PASTE key.
+
+Press-and-hold paste (`lib/terminal-touch-paste.ts`): iOS shows its Paste menu only over selectable text or an editable box, and xterm's hidden textarea is one cell at the cursor with `opacity: 0`. Where any pointer is coarse, each one-finger `touchstart` moves that textarea, 44px square, under the finger (editable, transparent text/caret/background instead of `opacity: 0`); typing, composition, a paste (after its event) or blur puts it back. A touch keeps its start target, so drags still reach the output. Every text paste is cancelled as a DOM insertion (xterm sends it from the event), so pasted text such as a password never stays in the textarea.
+
 ## Terminal appearance
 
 The terminal has no toolbar of its own. The selected terminal tab portals its
-actions (light/dark, Reconnect on error, Restart) into the file panel's
+actions (light/dark, Reconnect on error, New terminal in this folder, Restart) into the file panel's
 workspace header, next to the tab bar, as the header's 30px borderless icon
 buttons in app colors. A status dot (`--warning-dot` connecting, `--danger`
 error/exited) appears there only while the terminal is not ready; the full cwd

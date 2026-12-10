@@ -9,6 +9,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { createSilenceWatchdog } from "@/lib/sse-watchdog";
 import { createTerminalWriter, terminalRequest } from "@/lib/terminal-client";
 import { stripPasteMarkers } from "@/lib/terminal-input";
+import { attachTouchPaste, canReadClipboard, terminalPasteListener } from "@/lib/terminal-touch-paste";
 import {
   applyTerminalModifiers,
   terminalExtraKeySequence,
@@ -33,6 +34,7 @@ interface Props {
   active: boolean;
   /** Workspace header slot for this tab's actions; set only while the tab is selected. */
   actionsSlot: HTMLElement | null;
+  onNew: () => void;
   onRestart: () => void;
   onClosed: () => void;
   onCloseError: () => void;
@@ -73,7 +75,7 @@ function createTerminalOutput(terminal: Terminal, attachToExistingShell: boolean
   };
 }
 
-export function TerminalPanel({ tab, active, actionsSlot, onRestart, onClosed, onCloseError }: Props) {
+export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onClosed, onCloseError }: Props) {
   const { t } = useI18n();
   const { id, cwd, restored } = tab;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -97,6 +99,13 @@ export function TerminalPanel({ tab, active, actionsSlot, onRestart, onClosed, o
     const terminal = terminalRef.current;
     if (!terminal) return;
     terminal.input(terminalExtraKeySequence(key, consumeModifiers(), terminal.modes.applicationCursorKeysMode), true);
+  };
+
+  // The touch keys' PASTE: iOS shows its own Paste confirmation first; dismissing it rejects.
+  const pasteFromClipboard = () => {
+    void navigator.clipboard.readText().then((text) => {
+      if (text) terminalRef.current?.paste(stripPasteMarkers(text));
+    }, () => {});
   };
 
   useEffect(() => {
@@ -131,6 +140,10 @@ export function TerminalPanel({ tab, active, actionsSlot, onRestart, onClosed, o
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(container);
+    const screen = terminal.element?.querySelector<HTMLElement>(".xterm-screen");
+    const detachTouchPaste = terminal.element && screen && terminal.textarea && window.matchMedia("(any-pointer: coarse)").matches
+      ? attachTouchPaste(terminal.element, screen, terminal.textarea)
+      : () => {};
     terminal.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       const key = event.key.toLowerCase();
@@ -152,16 +165,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onRestart, onClosed, o
       if (output.isReplayReply(data)) return;
       if (connected && !exited && !inputFailed) writer.write(applyTerminalModifiers(data, consumeModifiers()));
     });
-    // xterm brackets a paste as is: an ESC[201~ inside would end it and type the rest.
-    const onPaste = (event: ClipboardEvent) => {
-      const text = event.clipboardData?.getData("text/plain");
-      if (!text) return;
-      const clean = stripPasteMarkers(text);
-      if (clean === text) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      terminal.paste(clean);
-    };
+    const onPaste = terminalPasteListener((text) => terminal.paste(text));
     container.addEventListener("paste", onPaste, true);
     const fitAndResize = () => {
       if (!container.offsetWidth || !container.offsetHeight) return;
@@ -263,6 +267,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onRestart, onClosed, o
       window.removeEventListener("pageshow", pageShow);
       window.removeEventListener("offline", pageHide);
       window.removeEventListener("online", connect);
+      detachTouchPaste();
       terminal.dispose();
       terminalRef.current = null;
     };
@@ -320,6 +325,11 @@ export function TerminalPanel({ tab, active, actionsSlot, onRestart, onClosed, o
               </svg>
             </button>
           )}
+          <button type="button" className="workspace-header-action" onClick={onNew} title={t("terminal.new")} aria-label={t("terminal.new")}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
           <button type="button" className="workspace-header-action" onClick={onRestart} disabled={Boolean(tab.closing)} title={t("terminal.restart")} aria-label={t("terminal.restart")}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-3-6.7L21 8" /><path d="M21 3v5h-5" />
@@ -333,7 +343,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onRestart, onClosed, o
         {status === "exited" && <div className="terminal-panel-exit" role="status">{exitCode === null ? t("terminal.exited") : t("terminal.exitCode", { code: exitCode })}</div>}
       </div>
       <div className="terminal-xterm"><div ref={containerRef} className="terminal-xterm-host" /></div>
-      {showExtraKeys && <TerminalExtraKeys modifiers={modifiers} onKey={sendExtraKey} onToggleModifier={toggleModifier} />}
+      {showExtraKeys && <TerminalExtraKeys modifiers={modifiers} onKey={sendExtraKey} onToggleModifier={toggleModifier} onPaste={canReadClipboard() ? pasteFromClipboard : undefined} />}
     </section>
   );
 }

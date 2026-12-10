@@ -581,6 +581,14 @@ body { display: flex; flex-direction: column; }
 .terminal-extra-keys button:active { background: var(--terminal-hover); color: var(--terminal-strong); }
 .terminal-extra-keys button.is-active { color: var(--terminal-accent); }
 .terminal-extra-keys .is-rotated { display: inline-block; transform: rotate(90deg); }
+/* PASTE: two rows tall after the seven key columns. */
+.terminal-extra-keys.has-paste { grid-template-columns: repeat(7, minmax(0, 1fr)) minmax(0, 1.3fr); }
+.terminal-extra-keys .terminal-extra-keys-paste { grid-column: 8; grid-row: 1 / span 2; border-left: 1px solid var(--terminal-border); }
+/* Touch paste (lib/terminal-touch-paste.ts): WebKit shows no edit menu for an unselectable or
+   `opacity: 0` text box, so xterm's textarea is drawn editable with nothing visible instead. */
+.terminal-xterm .xterm.touch-paste .xterm-helper-textarea { opacity: 1; background: transparent; color: transparent; -webkit-text-fill-color: transparent; caret-color: transparent; outline: none; -webkit-appearance: none; appearance: none; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
+/* Under the finger while held: `!important` beats the inline position xterm sets at the cursor. */
+.terminal-xterm .xterm.touch-paste.touch-paste-held .xterm-helper-textarea { left: var(--touch-paste-x) !important; top: var(--touch-paste-y) !important; width: 44px !important; height: 44px !important; z-index: 20 !important; }
 .terminal-xterm .xterm-viewport { background-color: var(--terminal-bg); }
 @media (pointer: coarse) {
   * { scrollbar-width: none; }

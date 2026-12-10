@@ -9,7 +9,7 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import * as hooks from "../hooks/__fixtures__/react-hook-shim.mjs";
 import { watchCloseRequest } from "../lib/close-watcher.ts";
-import { newTerminalTab, restoreTerminalTabs } from "./terminal-tab-state.ts";
+import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, terminalTabLabel } from "./terminal-tab-state.ts";
 
 const session = (id, cwd = "/repo", extra = {}) => ({ id, name: id, cwd, projectKey: cwd, modified: "2026-01-01", ...extra });
 const noop = () => {};
@@ -293,6 +293,26 @@ test("storage corruption cannot create invalid or duplicate terminal tabs", () =
     activeId: "missing",
   }));
   assert.deepEqual(saved, { tabs: [{ ...tab, restored: true }], activeId: null, open: false });
+});
+
+test("a cwd's several terminals restore with their own shell and number; legacy or broken numbers are 1", () => {
+  const first = newTerminalTab("/repo");
+  const second = newTerminalTab("/repo", 2);
+  const other = newTerminalTab("/elsewhere");
+  const saved = restoreTerminalTabs(JSON.stringify({ tabs: [first, other, second], activeId: second.id, open: true }));
+  assert.deepEqual(saved.tabs, [first, other, second].map((tab) => ({ ...tab, restored: true })));
+  assert.equal(saved.activeId, second.id);
+  const legacy = restoreTerminalTabs(JSON.stringify({ tabs: [{ id: first.id, cwd: first.cwd }, { ...other, n: "2" }, { ...second, n: 0 }] }));
+  assert.deepEqual(legacy.tabs.map((tab) => tab.n), [1, 1, 1]);
+});
+
+test("a new terminal takes its cwd's lowest free number, shown from the second on", () => {
+  const tabs = [newTerminalTab("/repo"), newTerminalTab("/repo", 3), newTerminalTab("/other", 2)];
+  assert.equal(nextTerminalNumber(tabs, "/repo"), 2);
+  assert.equal(nextTerminalNumber(tabs, "/other"), 1);
+  assert.equal(nextTerminalNumber([], "/repo"), 1);
+  assert.equal(terminalTabLabel(tabs[0], "repo"), "repo");
+  assert.equal(terminalTabLabel(tabs[1], "repo"), "repo (3)");
 });
 
 test("chat file changes and focus share one coalesced explorer refresh", (t) => {

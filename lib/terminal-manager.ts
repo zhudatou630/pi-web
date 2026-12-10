@@ -1,5 +1,7 @@
 import { assertAppNotUpdating } from "./app-update";
 import { randomUUID } from "crypto";
+import { execFile } from "child_process";
+import { readFile } from "fs/promises";
 import { homedir } from "os";
 import type { IPty } from "node-pty";
 import { getPowerShellConfig } from "@earendil-works/pi-coding-agent";
@@ -31,6 +33,38 @@ declare global {
 // ponytail: bounded replay; use terminal serialization if full-screen snapshots become necessary.
 const MAX_BACKLOG = 128 * 1024;
 export const TERMINAL_RECONNECT_MS = 120_000;
+
+/** tpgid (field 8) of `/proc/<pid>/stat`; comm (field 2) may hold spaces and parentheses. */
+export function parseProcStatTpgid(stat: string): number {
+  const end = stat.lastIndexOf(")");
+  if (end < 0) return NaN;
+  // After "comm) ": state ppid pgrp session tty_nr tpgid …
+  return Number(stat.slice(end + 2).split(" ")[5]);
+}
+
+/**
+ * Whether the shell runs a program in the foreground: the pty's foreground process group is the
+ * shell's own at a prompt. Child processes are no measure (powerlevel10k's gitstatusd idles beside
+ * the prompt), so background and stopped jobs do not count either. Windows has no check.
+ */
+async function runsForegroundProgram(shellPid: number, platform = process.platform): Promise<boolean> {
+  if (platform === "win32" || !(shellPid > 0)) return false;
+  // A pty's shell leads its session, so its process group id is its pid.
+  const foreign = (tpgid: number) => Number.isInteger(tpgid) && tpgid > 0 && tpgid !== shellPid;
+  if (platform === "linux") {
+    try {
+      return foreign(parseProcStatTpgid(await readFile(`/proc/${shellPid}/stat`, "utf8")));
+    } catch {
+      return false;
+    }
+  }
+  return new Promise((resolve) => {
+    execFile("ps", ["-o", "tpgid=", "-p", String(shellPid)], { timeout: 5000 }, (error, stdout) => resolve(!error && foreign(Number(stdout.trim()))));
+  });
+}
+
+/** Replaceable in tests. */
+export const terminalChecks = { runsForegroundProgram };
 
 function registry(): Map<string, TerminalRecord> {
   if (!globalThis.__piWebTerminals) {
@@ -80,8 +114,18 @@ function emit(record: TerminalRecord, event: TerminalEvent): void {
 
 function scheduleCleanup(id: string, record: TerminalRecord): void {
   if (record.cleanupTimer || record.listeners.size || registry().get(id) !== record) return;
-  record.cleanupTimer = setTimeout(() => killTerminal(id), TERMINAL_RECONNECT_MS);
+  record.cleanupTimer = setTimeout(() => void expire(id, record), TERMINAL_RECONNECT_MS);
   record.cleanupTimer.unref?.();
+}
+
+/** No stream for TERMINAL_RECONNECT_MS: close a shell at its prompt, recheck one still running a foreground program. */
+async function expire(id: string, record: TerminalRecord): Promise<void> {
+  record.cleanupTimer = null;
+  const busy = !record.exited && await terminalChecks.runsForegroundProgram(record.pty.pid).catch(() => false);
+  // A stream may have come back, the shell exited, or the terminal been closed during the check.
+  if (record.listeners.size || record.cleanupTimer || registry().get(id) !== record) return;
+  if (busy) scheduleCleanup(id, record);
+  else killTerminal(id);
 }
 
 function dimension(value: number, fallback: number): number {

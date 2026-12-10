@@ -78,7 +78,7 @@ const TerminalPanel = dynamic(() => import("./TerminalPanel").then((module) => m
   ssr: false,
   loading: () => <div className="terminal-panel" />,
 });
-import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
+import { newTerminalTab, nextTerminalNumber, restoreTerminalTabs, terminalTabLabel, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
 import { dropFileDrafts, endFileDraft, getFileDraft, isFileDraftDirty, moveFileDrafts } from "@/lib/file-drafts";
@@ -1221,7 +1221,7 @@ export function AppShell() {
     ...fileTabs,
     ...terminalTabs.map((tab) => ({
       id: tab.id,
-      label: getFileName(tab.cwd) || tab.cwd,
+      label: terminalTabLabel(tab, getFileName(tab.cwd) || tab.cwd),
       filePath: tab.cwd,
       kind: "terminal" as const,
       closing: Boolean(tab.closing),
@@ -1270,7 +1270,7 @@ export function AppShell() {
 
   useEffect(() => {
     persistSessionLayout(TERMINAL_TABS_KEY, () => JSON.stringify({
-      tabs: terminalTabs.map(({ id, cwd }) => ({ id, cwd })), activeId: activeFileTabId, open: rightPanelOpen,
+      tabs: terminalTabs.map(({ id, cwd, n }) => ({ id, cwd, n })), activeId: activeFileTabId, open: rightPanelOpen,
     }), panelTabsRestored);
   }, [terminalTabs, activeFileTabId, rightPanelOpen, panelTabsRestored]);
 
@@ -2443,6 +2443,14 @@ export function AppShell() {
     openRightPanelAfterRender();
   }, [terminalTabs, openRightPanelAfterRender]);
 
+  // The terminal header's +: another shell in the same cwd, in a tab of its own.
+  const handleNewTerminal = useCallback((cwd: string) => {
+    const tab = newTerminalTab(cwd);
+    // Numbered inside the update, so two quick clicks get different numbers.
+    setTerminalTabs((tabs) => [...tabs, { ...tab, n: nextTerminalNumber(tabs, cwd) }]);
+    setActiveFileTabId(tab.id);
+  }, []);
+
   // No `url`: show the tab as it is. A `url` (even the current one) loads it again.
   const handleOpenBrowser = useCallback((url?: string) => {
     setBrowserPage((page) => url === undefined ? page ?? { url: "", id: 0 } : { url, id: (page?.id ?? 0) + 1 });
@@ -2476,7 +2484,7 @@ export function AppShell() {
   }, [panelCoversPage]);
 
   const handleTerminalClosed = (tab: TerminalTab) => {
-    const replacement = tab.closing === "restart" ? newTerminalTab(tab.cwd) : null;
+    const replacement = tab.closing === "restart" ? newTerminalTab(tab.cwd, tab.n) : null;
     const adjacentTabId = getAdjacentTabId(panelTabs, tab.id);
     if (replacement) setPanelTabOrder((order) => replacePanelTabId(order, tab.id, replacement.id));
     setTerminalTabs((tabs) => tabs.flatMap((item) => item.id !== tab.id ? [item] : replacement ? [replacement] : []));
@@ -4508,6 +4516,7 @@ export function AppShell() {
                 tab={tab}
                 active={rightPanelOpen && tab.id === activeFileTabId}
                 actionsSlot={tab.id === activeFileTabId ? terminalActionsSlot : null}
+                onNew={() => handleNewTerminal(tab.cwd)}
                 onRestart={() => setTerminalTabs((tabs) => tabs.map((item) => item.id === tab.id ? { ...item, closing: "restart" } : item))}
                 onClosed={() => handleTerminalClosed(tab)}
                 onCloseError={() => setTerminalTabs((tabs) => tabs.map((item) => item.id === tab.id ? { ...item, closing: undefined } : item))}
