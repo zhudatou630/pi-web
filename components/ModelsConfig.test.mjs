@@ -12,6 +12,7 @@ const {
   selectModelEntry,
   diffModelOverride,
   findInvalidSamplingParams,
+  validSamplingParams,
   hasModelCostDraftValue,
   mergeRuntimeModel,
   modelCostToDraft,
@@ -54,6 +55,13 @@ test("thinking controls follow the effective API and expose labelled choices", (
   assert.doesNotMatch(render("openai-responses", true), /DeepSeek thinking format|Claude adaptive thinking/);
   const map = markup(ThinkingLevelMapEditor, { value: { high: null }, onChange() {} });
   for (const label of ["Disabled", "Enabled", "Custom"]) assert.ok(map.includes(`>${label}<`));
+});
+
+test("the advanced summary counts sampling levels and flags an invalid per-level draft", () => {
+  const render = (samplingParamsByThinkingLevel) => markup(ModelDetail, { providerName: "p", provider: { api: "openai-completions" }, model: { id: "m", reasoning: true, samplingParamsByThinkingLevel }, onChange() {} });
+  assert.match(render({ off: { temperature: 0.7 }, high: { top_k: 20 } }), /Parameters by level: 2/);
+  assert.match(render({ hihg: {} }), /Use a JSON object with one JSON object per thinking level/);
+  assert.doesNotMatch(render(undefined), /Parameters by level/);
 });
 
 test("JSON requests encode writes and keep API, parse and shape errors distinct", async t => {
@@ -420,12 +428,39 @@ test("samplingParams drafts: objects pass, blank deletes, anything else blocks s
   assert.equal(parseSamplingParamsDraft("  "), undefined);
   for (const bad of ["[1]", "null", "3", '"s"', "{bad"]) assert.equal(parseSamplingParamsDraft(bad), bad);
   assert.equal(findInvalidSamplingParams({ p: { models: [{ id: "m", samplingParams: { a: 1 } }] } }), undefined);
-  assert.equal(findInvalidSamplingParams({ p: { models: [{ id: "m", samplingParams: "{bad" }] } }), "p/m");
-  assert.equal(findInvalidSamplingParams({ p: { modelOverrides: { m: { samplingParams: "[1]" } } } }), "p/m");
+  const bad = (field) => ({ model: "p/m", field });
+  assert.deepEqual(findInvalidSamplingParams({ p: { models: [{ id: "m", samplingParams: "{bad" }] } }), bad("samplingParams"));
+  assert.deepEqual(findInvalidSamplingParams({ p: { modelOverrides: { m: { samplingParams: "[1]" } } } }), bad("samplingParams"));
   for (const malformed of [undefined, null, [], { p: null }, { p: { models: [null], modelOverrides: [] } }]) {
     assert.equal(findInvalidSamplingParams(malformed), undefined);
   }
-  assert.equal(findInvalidSamplingParams({ p: { models: null, modelOverrides: { m: { samplingParams: null } } } }), "p/m");
+  assert.deepEqual(findInvalidSamplingParams({ p: { models: null, modelOverrides: { m: { samplingParams: null } } } }), bad("samplingParams"));
+});
+
+test("samplingParamsByThinkingLevel: an object of pi thinking levels, each a JSON object", () => {
+  const field = "samplingParamsByThinkingLevel";
+  assert.equal(validSamplingParams(field, undefined), true);
+  assert.equal(validSamplingParams(field, {}), true);
+  assert.equal(validSamplingParams(field, { off: { temperature: 0.7 }, max: { top_k: 20, extra: { a: [1] } } }), true);
+  for (const value of ["{bad", "[]", null, [], 3, { off: 0.7 }, { high: [] }, { high: null }, { hihg: { top_k: 1 } }, { auto: {} }]) {
+    assert.equal(validSamplingParams(field, value), false, JSON.stringify(value));
+  }
+  assert.deepEqual(parseSamplingParamsDraft('{"low":{"top_p":0.9}}'), { low: { top_p: 0.9 } });
+  assert.deepEqual(findInvalidSamplingParams({ p: { models: [{ id: "m", samplingParamsByThinkingLevel: { off: 1 } }] } }), { model: "p/m", field });
+  assert.deepEqual(findInvalidSamplingParams({ p: { modelOverrides: { m: { samplingParamsByThinkingLevel: "{" } } } }), { model: "p/m", field });
+  assert.equal(findInvalidSamplingParams({ p: { models: [{ id: "m", samplingParams: {}, samplingParamsByThinkingLevel: { high: {} } }] } }), undefined);
+});
+
+test("override samplingParamsByThinkingLevel strips saved keys per level, edits and clears", () => {
+  const saved = { samplingParamsByThinkingLevel: { high: { top_k: 20 } } };
+  // Catalog merged per level over a base that also set high.temperature and low.
+  const runtime = withoutSavedSamplingParams({ id: "g", samplingParamsByThinkingLevel: { high: { top_k: 20, temperature: 1 }, low: { top_p: 0.5 } } }, saved);
+  assert.deepEqual(runtime.samplingParamsByThinkingLevel, { high: { temperature: 1 }, low: { top_p: 0.5 } });
+  assert.equal(withoutSavedSamplingParams({ id: "g", samplingParamsByThinkingLevel: { high: { top_k: 20 } } }, saved).samplingParamsByThinkingLevel, undefined);
+  const shown = mergeRuntimeModel(runtime, saved);
+  const edited = { high: { top_k: 40 } };
+  assert.deepEqual(diffModelOverride(runtime, { ...shown, samplingParamsByThinkingLevel: edited }, saved), { samplingParamsByThinkingLevel: edited });
+  assert.equal(diffModelOverride(runtime, { ...shown, samplingParamsByThinkingLevel: undefined }, saved), undefined);
 });
 
 test("override samplingParams survive later edits, clear cleanly, and keep unmanaged keys", () => {

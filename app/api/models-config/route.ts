@@ -1,6 +1,6 @@
 import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
-import { InvalidProviderEntryError } from "@/lib/model-config-validation";
+import { InvalidProviderEntryError, InvalidSamplingParamsError } from "@/lib/model-config-validation";
 import { ModelsConfigReadError, readModelsConfigResult, writeModelsConfig } from "@/lib/models-config-store";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +16,7 @@ export async function PUT(req: Request) {
     writeModelsConfig(body);
     return NextResponse.json({ success: true });
   } catch (error) {
-    if (error instanceof InvalidProviderEntryError) return jsonError(error.message, 400);
+    if (error instanceof InvalidProviderEntryError || error instanceof InvalidSamplingParamsError) return jsonError(error.message, 400);
     if (error instanceof ModelsConfigReadError) return jsonError("Failed to read ~/.pi/agent/models.json", 409);
     return jsonError(String(error), 500);
   }

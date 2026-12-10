@@ -110,3 +110,17 @@ test("reader cancellation still aborts login", async () => {
   assert.equal(interaction.signal.aborted, true);
   assert.doesNotThrow(() => interaction.notify({ type: "progress", message: "late" }));
 });
+
+test("a provider notice streams as info with its links, not as progress", async () => {
+  services(SettingsManager.inMemory(), async (_id, _type, interaction) => {
+    interaction.notify({ type: "info", message: "Terms apply.", links: [{ url: "https://example.test/terms", label: "Terms" }, { url: "https://example.test/raw" }] });
+    interaction.notify({ type: "info", message: "No links." });
+  });
+  const events = (await (await GET(request(), context)).text())
+    .split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
+  assert.deepEqual(events.filter((event) => event.type === "info"), [
+    { type: "info", message: "Terms apply.", links: [{ url: "https://example.test/terms", label: "Terms" }, { url: "https://example.test/raw", label: null }] },
+    { type: "info", message: "No links.", links: [] },
+  ]);
+  assert.equal(events.some((event) => event.type === "progress"), false);
+});

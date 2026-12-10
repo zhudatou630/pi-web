@@ -578,7 +578,7 @@ export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
     setSavedOk(false);
     const invalidSampling = findInvalidSamplingParams(config.providers);
     if (invalidSampling) {
-      setSaveError(t("models.samplingParamsInvalidSave", { model: invalidSampling }));
+      setSaveError(t(invalidSampling.field === "samplingParams" ? "models.samplingParamsInvalidSave" : "models.samplingByLevelInvalidSave", { model: invalidSampling.model }));
       return;
     }
     setSaving(true);

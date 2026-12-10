@@ -37,6 +37,18 @@ test("save names an invalid provider with 400 and keeps the original file until 
   assert.equal((await put({ providers: { unfinished: { baseUrl: "https://example.test" } } })).status, 200);
 });
 
+test("save refuses sampling params pi would refuse with 400, naming the model and field", async () => {
+  const modelsPath = join(dir, "models.json");
+  const original = JSON.stringify({ providers: { relay: { baseUrl: "https://example.test/v1", models: [{ id: "qwen" }] } } });
+  await writeFile(modelsPath, original);
+  for (const [field, value] of [["samplingParams", "{ bad"], ["samplingParamsByThinkingLevel", { off: 0.7 }], ["samplingParamsByThinkingLevel", { turbo: {} }]]) {
+    const response = await put({ providers: { relay: { baseUrl: "https://example.test/v1", models: [{ id: "qwen", [field]: value }] } } });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, new RegExp(`${field} of relay/qwen`));
+    assert.equal(await readFile(modelsPath, "utf8"), original);
+  }
+});
+
 // All settings, credentials and trust records belong to this fixture.
 test("clearing project rules keeps an unrestricted override; clearing global rules removes the key", async (t) => {
   const root = makeTempDir(t, "pi-model-scope-layers-");

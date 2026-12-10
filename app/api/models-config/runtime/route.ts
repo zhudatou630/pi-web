@@ -28,6 +28,7 @@ function serializeRuntimeModel(model: Model<Api>): RuntimeCatalogModel {
     ...(model.headers ? { headers: model.headers } : {}),
     ...(model.compat ? { compat: model.compat as Record<string, unknown> } : {}),
     ...(model.samplingParams ? { samplingParams: model.samplingParams } : {}),
+    ...(model.samplingParamsByThinkingLevel ? { samplingParamsByThinkingLevel: model.samplingParamsByThinkingLevel as Record<string, Record<string, unknown>> } : {}),
   };
 }
 

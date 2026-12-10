@@ -1,3 +1,5 @@
+import { THINKING_LEVELS } from "./thinking-levels";
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -29,8 +31,31 @@ export function validateProviderEntries(providers: unknown): void {
   }
 }
 
-/** First `provider/model` whose `samplingParams` is not a JSON object. */
-export function findInvalidSamplingParams(providers: unknown): string | undefined {
+export type SamplingParamsField = "samplingParams" | "samplingParamsByThinkingLevel";
+
+/**
+ * pi's schema: `samplingParams` is an object; `samplingParamsByThinkingLevel`
+ * maps thinking levels to objects. pi drops the whole models.json otherwise.
+ * Unknown level keys are refused too: pi would ignore them, so they are typos.
+ */
+export function validSamplingParams(field: SamplingParamsField, value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!isRecord(value)) return false;
+  return field === "samplingParams"
+    || Object.entries(value).every(([level, params]) => (THINKING_LEVELS as readonly string[]).includes(level) && isRecord(params));
+}
+
+export class InvalidSamplingParamsError extends Error {
+  constructor(readonly model: string, readonly field: SamplingParamsField) {
+    super(field === "samplingParams"
+      ? `samplingParams of ${model} must be a JSON object`
+      : `samplingParamsByThinkingLevel of ${model} must be a JSON object mapping thinking levels (${THINKING_LEVELS.join(", ")}) to JSON objects`);
+    this.name = "InvalidSamplingParamsError";
+  }
+}
+
+/** First `provider/model` and field whose sampling params pi would refuse. */
+export function findInvalidSamplingParams(providers: unknown): { model: string; field: SamplingParamsField } | undefined {
   if (!isRecord(providers)) return;
   for (const [providerId, provider] of Object.entries(providers)) {
     if (!isRecord(provider)) continue;
@@ -39,8 +64,9 @@ export function findInvalidSamplingParams(providers: unknown): string | undefine
       ...(isRecord(provider.modelOverrides) ? Object.entries(provider.modelOverrides) : []),
     ];
     for (const [id, entry] of entries) {
-      if (isRecord(entry) && entry.samplingParams !== undefined && !isRecord(entry.samplingParams)) {
-        return `${providerId}/${id}`;
+      if (!isRecord(entry)) continue;
+      for (const field of ["samplingParams", "samplingParamsByThinkingLevel"] as const) {
+        if (!validSamplingParams(field, entry[field])) return { model: `${providerId}/${id}`, field };
       }
     }
   }

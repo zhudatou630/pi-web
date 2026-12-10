@@ -153,6 +153,13 @@ export async function GET(
               intervalSeconds: event.intervalSeconds ?? null,
               expiresInSeconds: event.expiresInSeconds ?? null,
             });
+          } else if (event.type === "info") {
+            // A provider notice that must stay readable through later steps (Google AI Ultra's terms).
+            send({
+              type: "info",
+              message: event.message,
+              links: (event.links ?? []).map((link) => ({ url: link.url, label: link.label ?? null })),
+            });
           } else {
             send({ type: "progress", message: event.message });
           }

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { invalidateModelsCache } from "./models-cache";
-import { findInvalidSamplingParams, isRecord, validateProviderEntries } from "./model-config-validation";
+import { findInvalidSamplingParams, InvalidSamplingParamsError, isRecord, validateProviderEntries } from "./model-config-validation";
 
 const MODEL_COST_KEYS = ["input", "output", "cacheRead", "cacheWrite"] as const;
 
@@ -118,7 +118,7 @@ export function writeModelsConfig(
     throw new ModelsConfigReadError();
   }
   const invalidSampling = findInvalidSamplingParams(data.providers);
-  if (invalidSampling) throw new Error(`samplingParams of ${invalidSampling} must be a JSON object`);
+  if (invalidSampling) throw new InvalidSamplingParamsError(invalidSampling.model, invalidSampling.field);
   const dir = dirname(modelsPath);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   const normalized = normalizeModelsConfigCosts(sanitizeModelsConfig(reconcileModelOverrides(data)));

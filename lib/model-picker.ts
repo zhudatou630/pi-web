@@ -14,6 +14,7 @@ export interface RuntimeCatalogModel {
   headers?: Record<string, string>;
   compat?: Record<string, unknown>;
   samplingParams?: Record<string, unknown>;
+  samplingParamsByThinkingLevel?: Record<string, Record<string, unknown>>;
 }
 
 export type EnabledModelsSource = "none" | "global" | "project";

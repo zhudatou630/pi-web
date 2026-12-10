@@ -43,6 +43,7 @@ export interface ModelEntry {
   compat?: Record<string, unknown>;
   /** A string is an unparsed editor draft; save refuses it. */
   samplingParams?: Record<string, unknown> | string;
+  samplingParamsByThinkingLevel?: Record<string, unknown> | string;
 }
 
 export interface ProviderEntry {
@@ -78,5 +79,6 @@ export function runtimeToEntry(model: RuntimeCatalogModel): ModelEntry {
     headers: model.headers,
     compat: model.compat,
     samplingParams: model.samplingParams,
+    samplingParamsByThinkingLevel: model.samplingParamsByThinkingLevel,
   };
 }

@@ -17,6 +17,7 @@ import {
   parseCompleteModelCost,
   parseSamplingParamsDraft,
   SAMPLING_PARAMS_APIS,
+  validSamplingParams,
   setCompatBool,
   setCompatBoolChoice,
   setDeepseekThinkingChoice,
@@ -35,6 +36,42 @@ import {
 } from "../SettingsUi";
 import { CompatChoiceRow, HeaderListEditor, Notice, NumInput, SectionHeading, Select, TextInput, ThinkingLevelMapEditor } from "./fields";
 import { API_OPTIONS, type ModelEntry, type ProviderEntry } from "./types";
+
+/**
+ * JSON editor for a sampling params field. Local text keeps the user's
+ * formatting; it resyncs only when the value changes from elsewhere
+ * (discard, catalog undo). Blank deletes the key; non-object text stays a
+ * string draft that Save refuses.
+ */
+function SamplingJsonField({ label, value, invalidHint, placeholder, onChange, children }: {
+  label: string;
+  value: Record<string, unknown> | string | undefined;
+  invalidHint: string | null;
+  placeholder: string;
+  onChange: (value: Record<string, unknown> | string | undefined) => void;
+  children?: React.ReactNode;
+}) {
+  const [text, setText] = useState(() => formatSamplingParams(value));
+  const shown = JSON.stringify(parseSamplingParamsDraft(text)) === JSON.stringify(value) ? text : formatSamplingParams(value);
+  return (
+    <ConfigField label={label}>
+      <textarea
+        className="models-input models-json-input"
+        aria-label={label}
+        aria-invalid={invalidHint ? true : undefined}
+        spellCheck={false}
+        value={shown}
+        onChange={(event) => {
+          setText(event.target.value);
+          onChange(parseSamplingParamsDraft(event.target.value));
+        }}
+        placeholder={placeholder}
+      />
+      {invalidHint && <span aria-live="polite" className="models-hint is-warning">{invalidHint}</span>}
+      {children}
+    </ConfigField>
+  );
+}
 
 type ModelTestState =
   | { phase: "idle" }
@@ -110,13 +147,8 @@ export function ModelDetail({
   const [costDraft, setCostDraft] = useState<ModelCostDraft>(() => modelCostToDraft(model.cost));
   const costDraftRef = useRef(costDraft);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  // Local text keeps the user's formatting; it resyncs only when the model's
-  // value changes from elsewhere (discard, catalog undo).
-  const [samplingText, setSamplingText] = useState(() => formatSamplingParams(model.samplingParams));
-  const samplingShown = JSON.stringify(parseSamplingParamsDraft(samplingText)) === JSON.stringify(model.samplingParams)
-    ? samplingText
-    : formatSamplingParams(model.samplingParams);
-  const samplingInvalid = typeof model.samplingParams === "string";
+  const samplingInvalid = !validSamplingParams("samplingParams", model.samplingParams);
+  const samplingByLevelInvalid = !validSamplingParams("samplingParamsByThinkingLevel", model.samplingParamsByThinkingLevel);
   const effectiveApi = model.api || provider.api;
   const samplingApiSupported = effectiveApi ? (SAMPLING_PARAMS_APIS as readonly string[]).includes(effectiveApi) : undefined;
   const testRequestIdRef = useRef(0);
@@ -185,13 +217,13 @@ export function ModelDetail({
 
   const handleTest = useCallback(async () => {
     if (!model.id.trim() || testState.phase === "testing") return;
-    if (typeof model.samplingParams === "string") {
-      setTestState({ phase: "error", message: t("models.samplingParamsInvalid") });
+    if (samplingInvalid || samplingByLevelInvalid) {
+      setTestState({ phase: "error", message: t(samplingInvalid ? "models.samplingParamsInvalid" : "models.samplingByLevelInvalid") });
       return;
     }
     setTestState({ phase: "testing" });
     await runModelConnectionTest({ providerName, provider, model, cwd }, testRequestIdRef, setTestState);
-  }, [model, provider, providerName, testState.phase, cwd, t]);
+  }, [model, provider, providerName, testState.phase, cwd, t, samplingInvalid, samplingByLevelInvalid]);
 
   const handleCatalogFill = useCallback(async () => {
     const query = model.id.trim();
@@ -293,6 +325,11 @@ export function ModelDetail({
       ? t("models.samplingParamsInvalid")
       : Object.keys(model.samplingParams ?? {}).length
         ? t("models.samplingParamsSummary", { count: Object.keys(model.samplingParams ?? {}).length })
+        : null,
+    samplingByLevelInvalid
+      ? t("models.samplingByLevelInvalid")
+      : Object.keys(model.samplingParamsByThinkingLevel ?? {}).length
+        ? t("models.samplingByLevelSummary", { count: Object.keys(model.samplingParamsByThinkingLevel ?? {}).length })
         : null,
   ].filter((part): part is string => Boolean(part));
   const advancedSummary = advancedSummaryParts.length
@@ -470,26 +507,30 @@ export function ModelDetail({
               />
             </ConfigField>
 
-            <ConfigField label={t("models.samplingParams")}>
-              <textarea
-                className="models-input models-json-input"
-                aria-label={t("models.samplingParams")}
-                aria-invalid={samplingInvalid || undefined}
-                spellCheck={false}
-                value={samplingShown}
-                onChange={(event) => {
-                  setSamplingText(event.target.value);
-                  set("samplingParams", parseSamplingParamsDraft(event.target.value));
-                }}
-                placeholder={'{"temperature": 0.6}'}
-              />
-              {samplingInvalid && (
-                <span aria-live="polite" className="models-hint is-warning">{t("models.samplingParamsInvalid")}</span>
-              )}
+            <SamplingJsonField
+              label={t("models.samplingParams")}
+              value={model.samplingParams}
+              invalidHint={samplingInvalid ? t("models.samplingParamsInvalid") : null}
+              placeholder={'{"temperature": 0.6}'}
+              onChange={(v) => set("samplingParams", v)}
+            >
               {samplingApiSupported === false && (
                 <span className="models-hint is-warning">{t("models.samplingParamsUnsupported", { api: effectiveApi ?? "" })}</span>
               )}
-            </ConfigField>
+            </SamplingJsonField>
+
+            {/* Levels only matter to a reasoning model; a value already set stays editable. */}
+            {(model.reasoning || model.samplingParamsByThinkingLevel !== undefined) && (
+              <SamplingJsonField
+                label={t("models.samplingByLevel")}
+                value={model.samplingParamsByThinkingLevel}
+                invalidHint={samplingByLevelInvalid ? t("models.samplingByLevelInvalid") : null}
+                placeholder={'{"off": {"temperature": 0.7}, "high": {"top_k": 20}}'}
+                onChange={(v) => set("samplingParamsByThinkingLevel", v)}
+              >
+                <span className="models-hint">{t("models.samplingByLevelHint", { levels: THINKING_LEVELS.join(", ") })}</span>
+              </SamplingJsonField>
+            )}
 
             {/* pi sends the developer role only to reasoning models. */}
             {model.reasoning && effectiveApi && DEVELOPER_ROLE_APIS.has(effectiveApi) && (

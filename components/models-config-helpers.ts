@@ -2,7 +2,7 @@ import { isRecord } from "../lib/model-config-validation";
 import type { ModelCatalogPreset, ModelCatalogRecommendation } from "../lib/model-catalog";
 import { modelPickerRef, type RuntimeCatalogModel } from "../lib/model-picker";
 import type { ModelsJson } from "./models/types";
-export { findInvalidSamplingParams } from "../lib/model-config-validation";
+export { findInvalidSamplingParams, validSamplingParams } from "../lib/model-config-validation";
 
 const MODEL_NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
@@ -249,14 +249,14 @@ const MODEL_OVERRIDE_KEYS = [
   // `api` and `baseUrl` are definition-only: an override carrying them would be
   // written to models.json and then silently ignored at runtime.
   "name", "reasoning", "thinkingLevelMap", "input",
-  "contextWindow", "maxTokens", "cost", "headers", "compat", "samplingParams",
+  "contextWindow", "maxTokens", "cost", "headers", "compat", "samplingParams", "samplingParamsByThinkingLevel",
 ] as const;
 
 /** APIs whose SDK request builders apply `samplingParams` today. */
 export const SAMPLING_PARAMS_APIS = ["openai-completions", "openai-responses", "azure-openai-responses"] as const;
 
 /**
- * Editor text for `samplingParams`: blank deletes the key, a JSON object is
+ * Editor text for `samplingParams` / `samplingParamsByThinkingLevel`: blank deletes the key, a JSON object is
  * stored as is, anything else stays the raw text. A string in the draft marks
  * it invalid; save refuses it (client and `writeModelsConfig`), so it is never
  * silently dropped, and the dirty draft keeps the text across navigation.
@@ -290,6 +290,7 @@ export type ModelOverrideFields = {
   compat?: Record<string, unknown>;
   /** A string is an unparsed editor draft; see `parseSamplingParamsDraft`. */
   samplingParams?: Record<string, unknown> | string;
+  samplingParamsByThinkingLevel?: Record<string, unknown> | string;
 };
 
 function overrideValueEqual(a: unknown, b: unknown): boolean {
@@ -309,19 +310,36 @@ export function mergeRuntimeModel<T extends ModelOverrideFields>(
   };
 }
 
+function withoutKeys(value: unknown, saved: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(value)) return undefined;
+  if (!isRecord(saved)) return value;
+  const rest = { ...value };
+  for (const key of Object.keys(saved)) delete rest[key];
+  return Object.keys(rest).length ? rest : undefined;
+}
+
 /**
- * The catalog entry already merged the *saved* override's `samplingParams`
- * (SDK: `{ ...base, ...override }`). Strip those keys so a cleared draft shows
- * what remains without the override instead of the old saved object.
+ * The catalog entry already merged the *saved* override's sampling params
+ * (SDK: `{ ...base, ...override }`, per level for `samplingParamsByThinkingLevel`).
+ * Strip those keys so a cleared draft shows what remains without the override
+ * instead of the old saved object.
  * ponytail: a base key the saved override also sets is hidden too; no shipped
- * model has samplingParams today, expose the pre-override model if one does.
+ * model has sampling params today, expose the pre-override model if one does.
  */
 export function withoutSavedSamplingParams<T extends ModelOverrideFields>(runtime: T, saved?: ModelOverrideFields): T {
-  const savedParams = saved?.samplingParams;
-  if (!runtime.samplingParams || typeof runtime.samplingParams === "string" || !savedParams || typeof savedParams === "string") return runtime;
-  const rest = { ...runtime.samplingParams };
-  for (const key of Object.keys(savedParams)) delete rest[key];
-  return { ...runtime, samplingParams: Object.keys(rest).length ? rest : undefined };
+  const params = runtime.samplingParams;
+  const levels = runtime.samplingParamsByThinkingLevel;
+  const savedLevels = saved?.samplingParamsByThinkingLevel;
+  const next = { ...runtime };
+  if (isRecord(params) && isRecord(saved?.samplingParams)) next.samplingParams = withoutKeys(params, saved.samplingParams);
+  if (isRecord(levels) && isRecord(savedLevels)) {
+    const rest = Object.fromEntries(Object.entries(levels).flatMap(([level, value]) => {
+      const kept = withoutKeys(value, savedLevels[level]);
+      return kept ? [[level, kept]] : [];
+    }));
+    next.samplingParamsByThinkingLevel = Object.keys(rest).length ? rest : undefined;
+  }
+  return next;
 }
 
 export function assignRuntimeOverride(
@@ -340,7 +358,7 @@ export function assignRuntimeOverride(
  * override. A key from `previous` that this edit left untouched is kept even
  * when it equals `runtime`; otherwise the next unrelated edit after a save
  * would drop every saved override field. Keys this editor does not manage
- * (`samplingParamsByThinkingLevel`, hand-written extras) are carried over.
+ * (hand-written extras) are carried over.
  */
 export function diffModelOverride(
   runtime: ModelOverrideFields,
