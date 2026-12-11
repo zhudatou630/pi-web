@@ -13,6 +13,7 @@ interface ServiceWorkerRegistrationLike {
 export interface BrowserNotificationEnvironment {
   createWindowNotification: (title: string, options?: NotificationOptions) => WindowNotificationLike;
   getServiceWorkerRegistration: (() => Promise<ServiceWorkerRegistrationLike | undefined>) | null;
+  getIconUrl?: () => string;
 }
 
 export interface BrowserNotificationOptions {
@@ -26,6 +27,29 @@ export interface BrowserNotificationOptions {
 export type NotificationDelivery = "service-worker" | "window" | null;
 
 const NOTIFICATION_ICON = "/icons/icon-192.png";
+
+/**
+ * Matches the server's custom app icon when set (from <link rel="apple-touch-icon">, which stays
+ * a real icon URL rather than a badged favicon canvas), promoting 180 -> 192 so page notifications
+ * share the same URL as Web Push and the manifest.
+ */
+export function resolveBrowserNotificationIcon(
+  doc: Pick<Document, "querySelector"> | undefined = typeof document === "undefined" ? undefined : document,
+  origin: string = typeof location === "undefined" ? "https://pi.local" : location.origin,
+): string {
+  const link = doc?.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+  const href = link?.getAttribute?.("href") ?? link?.href;
+  if (!href) return NOTIFICATION_ICON;
+  try {
+    const parsed = new URL(href, origin);
+    if (parsed.origin === origin && /^\/app-icons\/\d+\.png$/.test(parsed.pathname)) {
+      return `/app-icons/192.png${parsed.search}`;
+    }
+  } catch {
+    // Fall back to the stock icon if the link href is malformed.
+  }
+  return NOTIFICATION_ICON;
+}
 
 type DocumentAttentionState = Pick<Document, "visibilityState" | "hasFocus">;
 
@@ -89,6 +113,7 @@ function getBrowserEnvironment(): BrowserNotificationEnvironment {
     getServiceWorkerRegistration: "serviceWorker" in navigator
       ? () => navigator.serviceWorker.getRegistration()
       : null,
+    getIconUrl: () => resolveBrowserNotificationIcon(),
   };
 }
 
@@ -96,10 +121,11 @@ export async function showBrowserNotification(
   options: BrowserNotificationOptions,
   environment: BrowserNotificationEnvironment = getBrowserEnvironment(),
 ): Promise<NotificationDelivery> {
+  const icon = environment.getIconUrl?.() || NOTIFICATION_ICON;
   const notificationOptions: NotificationOptions = {
     body: options.body,
-    icon: NOTIFICATION_ICON,
-    badge: NOTIFICATION_ICON,
+    icon,
+    badge: icon,
     ...(options.tag ? { tag: options.tag, renotify: true } : {}),
   };
 

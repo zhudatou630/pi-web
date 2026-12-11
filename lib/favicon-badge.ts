@@ -30,23 +30,36 @@ export function countFaviconUnread(unread: ReadonlySet<string>, finishedWhileHid
 
 // null until the first sync, which must also clear an app badge a closed page left behind.
 let syncedKey: string | null = null;
+let currentBadge: FaviconBadge | null = null;
 let baseIcon: Promise<HTMLImageElement | null> | null = null;
 const stockIcons = new Map<HTMLLinkElement, { href: string; type: string }>();
+
+function currentCustomIconVersion(href: string | null | undefined): string | null {
+  if (!href) return null;
+  try {
+    const parsed = new URL(href, typeof location === "undefined" ? "https://pi.local" : location.origin);
+    if (!/^\/app-icons\/\d+\.png$/.test(parsed.pathname)) return null;
+    return parsed.searchParams.get("v");
+  } catch {
+    return null;
+  }
+}
 
 function loadBaseIcon(): Promise<HTMLImageElement | null> {
   baseIcon ??= new Promise((resolve) => {
     const image = new Image();
     image.onload = () => resolve(image);
     image.onerror = () => resolve(null);
-    // The apple-touch-icon link is never rewritten here and follows a customized app icon.
+    // Badge drawing never rewrites apple-touch-icon; syncAppIcon updates it on color changes.
     image.src = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]')?.href || "/icons/icon-192.png";
   });
   return baseIcon;
 }
 
 async function drawBadge(badge: FaviconBadge, key: string, links: HTMLLinkElement[]): Promise<void> {
-  const base = await loadBaseIcon();
-  if (!base || syncedKey !== key) return;
+  const iconPromise = loadBaseIcon();
+  const base = await iconPromise;
+  if (!base || syncedKey !== key || baseIcon !== iconPromise) return;
   const size = 192;
   const canvas = document.createElement("canvas");
   canvas.width = size;
@@ -79,12 +92,42 @@ async function drawBadge(badge: FaviconBadge, key: string, links: HTMLLinkElemen
   }
 }
 
+/** Browser only. Updates tab, apple-touch, and in-page notification icons when Settings changes color. */
+export function syncAppIcon(iconVersion: string | null): void {
+  if (typeof document === "undefined") return;
+  let appleLink = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+  if (appleLink && currentCustomIconVersion(appleLink.getAttribute("href")) === iconVersion) return;
+
+  const appleHref = iconVersion ? `/app-icons/180.png?v=${iconVersion}` : "/icons/apple-touch-icon.png";
+  const iconHref = iconVersion ? `/app-icons/192.png?v=${iconVersion}` : "/icons/icon-192.png";
+  if (!appleLink) {
+    appleLink = document.createElement("link");
+    appleLink.rel = "apple-touch-icon";
+    appleLink.setAttribute("sizes", "180x180");
+    appleLink.type = "image/png";
+    document.head.appendChild(appleLink);
+  }
+  appleLink.setAttribute("href", appleHref);
+
+  baseIcon = null;
+  const links = [...document.querySelectorAll<HTMLLinkElement>('link[rel="icon"]')];
+  for (const link of links) {
+    stockIcons.set(link, { href: iconHref, type: "image/png" });
+    if (!currentBadge) {
+      link.type = "image/png";
+      link.setAttribute("href", iconHref);
+    }
+  }
+  if (currentBadge && syncedKey) void drawBadge(currentBadge, syncedKey, links);
+}
+
 /** Browser only. Also sets the installed app's icon badge where the platform supports it. */
 export function syncFaviconBadge(awaiting: number, error: number, unread: number): void {
   const badge = getFaviconBadge(awaiting, error, unread);
   const key = badge ? `${badge.kind}:${badge.count}` : "none";
   if (key === syncedKey) return;
   syncedKey = key;
+  currentBadge = badge;
   const appBadge = navigator as Navigator & { setAppBadge?: (count?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
   void (badge ? appBadge.setAppBadge?.(badge.count) : appBadge.clearAppBadge?.())?.catch(() => {});
   const links = [...document.querySelectorAll<HTMLLinkElement>('link[rel="icon"]')];

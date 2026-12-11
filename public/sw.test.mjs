@@ -172,6 +172,31 @@ test("push passes valid sentAt as notification timestamp and ignores invalid one
   }
 });
 
+test("push follows a valid same-origin custom icon and falls back for invalid ones", async () => {
+  const custom = dispatchPush({
+    title: "Session complete",
+    body: "Task finished.",
+    icon: "/app-icons/192.png?v=a1b2c3d4e5",
+  }, []);
+  await custom.pending;
+  assert.equal(custom.shown[0].options.icon, "/app-icons/192.png?v=a1b2c3d4e5");
+  assert.equal(custom.shown[0].options.badge, "/app-icons/192.png?v=a1b2c3d4e5");
+
+  for (const badIcon of [
+    "",
+    42,
+    "https://evil.example/app-icons/192.png?v=abc",
+    "//evil.example/app-icons/192.png",
+    "javascript:alert(1)",
+    "/api/sessions",
+  ]) {
+    const fallback = dispatchPush({ title: "Notice", body: "Done", icon: badIcon }, []);
+    await fallback.pending;
+    assert.equal(fallback.shown[0].options.icon, "/icons/icon-192.png", String(badIcon));
+    assert.equal(fallback.shown[0].options.badge, "/icons/icon-192.png", String(badIcon));
+  }
+});
+
 test("push ignores malformed payloads", async () => {
   const event = dispatchPush(
     { title: "", body: 42 },

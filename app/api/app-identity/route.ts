@@ -1,13 +1,17 @@
 import { errorMessage } from "@/lib/errors";
 import { jsonError, readJsonMutation, withApiError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
-import { DEFAULT_APP_NAME, parseAppIdentity, readAppIdentity, writeAppIdentity, type AppIdentity } from "@/lib/app-identity";
+import { appIconVersion, DEFAULT_APP_NAME, parseAppIdentity, readAppIdentity, writeAppIdentity, type AppIdentity } from "@/lib/app-identity";
 
 export const dynamic = "force-dynamic";
 
 function view(identity: AppIdentity) {
   // defaultName: what an empty name falls back to.
-  return { ...identity, defaultName: process.env.PI_WEB_APP_NAME?.trim() || DEFAULT_APP_NAME };
+  return {
+    ...identity,
+    defaultName: process.env.PI_WEB_APP_NAME?.trim() || DEFAULT_APP_NAME,
+    iconVersion: appIconVersion(identity),
+  };
 }
 
 // GET /api/app-identity — this server's installed-app name and icon (Settings › General).

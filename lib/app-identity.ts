@@ -64,3 +64,9 @@ export function appIconVersion(identity: AppIdentity): string | null {
 export function appIconUrl(size: (typeof APP_ICON_SIZES)[number], version: string): string {
   return `/app-icons/${size}.png?v=${version}`;
 }
+
+/** Custom 192px icon URL when recolored, or null while using the stock icon. */
+export function notificationIconUrl(identity: AppIdentity = readAppIdentity()): string | null {
+  const version = appIconVersion(identity);
+  return version ? appIconUrl(192, version) : null;
+}

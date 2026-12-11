@@ -3,6 +3,7 @@ import { getGlobalSingleton } from "./server-singleton";
 import { existsSync, mkdirSync, readFileSync } from "fs";
 import { dirname, join } from "path";
 import webpush from "web-push";
+import { notificationIconUrl } from "./app-identity";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { enLocale } from "./i18n/messages/en";
 import { zhCNLocale } from "./i18n/messages/zh-CN";
@@ -39,6 +40,7 @@ interface WebPushEnvironment {
   loadState: () => PushStateFile | null;
   saveState: (state: PushStateFile) => void;
   generateVapidKeys: () => PushStateFile["vapidKeys"];
+  getNotificationIcon?: () => string | null;
 }
 
 export interface WebPushNotifier {
@@ -118,6 +120,7 @@ function getDefaultEnvironment(): WebPushEnvironment {
       writePrivateFileAtomicSync(path, JSON.stringify(state));
     },
     generateVapidKeys: () => webpush.generateVAPIDKeys(),
+    getNotificationIcon: () => notificationIconUrl(),
   };
 }
 
@@ -177,6 +180,7 @@ export function createWebPushNotifier(environment: WebPushEnvironment): WebPushN
     async notify(build, url, tag, options) {
       if (state.subscriptions.length === 0) return;
       const sentAt = Date.now();
+      const icon = environment.getNotificationIcon?.() || undefined;
       const topic = tag ? pushTopicForTag(tag) : undefined;
       const transportOptions: PushTransportOptions = {
         TTL: options?.ttlSeconds ?? PUSH_OPTIONS.TTL,
@@ -188,7 +192,7 @@ export function createWebPushNotifier(environment: WebPushEnvironment): WebPushN
         try {
           await environment.send(
             subscription,
-            JSON.stringify({ ...build(subscription.locale), url, tag, sentAt }),
+            JSON.stringify({ ...build(subscription.locale), url, tag, sentAt, ...(icon ? { icon } : {}) }),
             state.vapidKeys,
             transportOptions,
           );

@@ -4,6 +4,7 @@ import type { MessageKey } from "@/lib/i18n/types";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { APP_ICON_COLORS, APP_MARK_PATH, APP_NAME_MAX_LENGTH, type AppIconColor, type AppIdentity } from "@/lib/app-identity-options";
+import { syncAppIcon } from "@/lib/favicon-badge";
 import { Select } from "./Select";
 import { SettingsRow } from "./SettingsUi";
 
@@ -20,7 +21,7 @@ const COLOR_KEYS: Record<AppIconColor, MessageKey> = {
 
 const ENDPOINT = "/api/app-identity";
 
-type AppIdentityView = AppIdentity & { defaultName: string };
+type AppIdentityView = AppIdentity & { defaultName: string; iconVersion: string | null };
 
 // Input width in columns: CJK and other wide characters take two.
 const textColumns = (text: string) => [...text].reduce((sum, char) => sum + (char.codePointAt(0)! >= 0x2e80 ? 2 : 1), 0);
@@ -44,6 +45,7 @@ export function AppIdentityRows() {
         if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
         setSaved(data);
         setName(data.name);
+        syncAppIcon(data.iconVersion);
       })
       .catch((cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause)); });
     return () => { cancelled = true; };
@@ -65,6 +67,7 @@ export function AppIdentityRows() {
         if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
         setSaved(data);
         if (patch.name !== undefined) setName(data.name);
+        syncAppIcon(data.iconVersion);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
       }

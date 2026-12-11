@@ -85,6 +85,24 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
+const DEFAULT_NOTIFICATION_ICON = "/icons/icon-192.png";
+
+function resolveNotificationIcon(icon) {
+  if (typeof icon !== "string" || !icon) return DEFAULT_NOTIFICATION_ICON;
+  try {
+    const candidate = new URL(icon, self.location.origin);
+    if (
+      candidate.origin === self.location.origin
+      && (candidate.pathname.startsWith("/app-icons/") || candidate.pathname.startsWith("/icons/"))
+    ) {
+      return `${candidate.pathname}${candidate.search}`;
+    }
+  } catch {
+    // Fall back to the stock icon when the payload value is malformed.
+  }
+  return DEFAULT_NOTIFICATION_ICON;
+}
+
 self.addEventListener("push", (event) => {
   let payload = {};
   try {
@@ -92,16 +110,17 @@ self.addEventListener("push", (event) => {
   } catch {
     // Ignore malformed or missing push payloads.
   }
-  const { title, body, url, tag, sentAt } = payload;
+  const { title, body, url, tag, sentAt, icon } = payload;
   if (typeof title !== "string" || !title || typeof body !== "string" || !body) return;
 
   // iOS revokes the subscription if a push completes without a notification.
-  event.waitUntil(showPushNotification(title, body, url, tag, sentAt));
+  event.waitUntil(showPushNotification(title, body, url, tag, sentAt, icon));
 });
 
-async function showPushNotification(title, body, url, tag, sentAt) {
+async function showPushNotification(title, body, url, tag, sentAt, icon) {
   const shownAt = Date.now();
   const timestamp = typeof sentAt === "number" && Number.isFinite(sentAt) && sentAt > 0 ? sentAt : undefined;
+  const notificationIcon = resolveNotificationIcon(icon);
   const hasTag = typeof tag === "string" && tag;
   let renotify = true;
   if (hasTag) {
@@ -117,8 +136,8 @@ async function showPushNotification(title, body, url, tag, sentAt) {
   }
   return self.registration.showNotification(title, {
     body,
-    icon: "/icons/icon-192.png",
-    badge: "/icons/icon-192.png",
+    icon: notificationIcon,
+    badge: notificationIcon,
     data: { url: typeof url === "string" && url ? url : "/", shownAt },
     ...(timestamp !== undefined ? { timestamp } : {}),
     ...(hasTag ? { tag, renotify } : {}),
