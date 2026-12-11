@@ -168,7 +168,7 @@ export const ModelSelector = memo(function ModelSelector({
 
   useEffect(() => {
     if (!open) return;
-    const handleOutsideClick = (event: MouseEvent) => {
+    const handleOutsideClick = (event: PointerEvent) => {
       const target = event.target as Node;
       if (
         rootRef.current && !rootRef.current.contains(target)
@@ -178,8 +178,8 @@ export const ModelSelector = memo(function ModelSelector({
         setOpen(false);
       }
     };
-    document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("pointerdown", handleOutsideClick);
+    return () => document.removeEventListener("pointerdown", handleOutsideClick);
   }, [open]);
 
   useEffect(() => {

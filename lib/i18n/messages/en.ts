@@ -645,6 +645,7 @@ export const enMessages = {
     "files.noneOpen": "No file open",
     "layout.resizeSidebar": "Resize sidebar",
     "layout.resizeFilePanel": "Resize file panel",
+    "layout.resizeChatWidth": "Resize chat content width",
     "layout.resizeHint": "Drag to resize. Double-click or press Enter to reset.",
     "sidebar.projects": "Projects",
     "sidebar.moveProjectUp": "Move up",

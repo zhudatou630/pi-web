@@ -14,7 +14,10 @@ export const RIGHT_PANEL_MAX_WIDTH = 1200;
 export const PANEL_RESIZE_END_EVENT = "pi:panel-resize-end";
 
 export function isPanelResizing(): boolean {
-  return typeof document !== "undefined" && document.documentElement.dataset.panelResizing !== undefined;
+  return typeof document !== "undefined" && (
+    document.documentElement.dataset.panelResizing !== undefined
+    || document.documentElement.dataset.chatWidthResizing !== undefined
+  );
 }
 
 export const CHAT_SPLIT_MIN_WIDTH = 600;

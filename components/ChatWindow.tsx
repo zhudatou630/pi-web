@@ -307,7 +307,7 @@ export function NewSessionCwdControl({
       (menu?.querySelector<HTMLElement>("button[aria-current]:not(:disabled)") ?? menu?.querySelector<HTMLElement>("button:not(:disabled)"))?.focus();
     }
     const trigger = (menuOpen ? projectTriggerRef : branchTriggerRef).current;
-    const onDocument = (event: MouseEvent) => {
+    const onDocument = (event: PointerEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) {
         setMenuOpen(false);
         setBranchMenuOpen(false);
@@ -320,10 +320,10 @@ export function NewSessionCwdControl({
       closeMenus();
       if (!focus || focus === document.body || rootRef.current?.contains(focus)) trigger?.focus();
     };
-    document.addEventListener("mousedown", onDocument);
+    document.addEventListener("pointerdown", onDocument);
     document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("mousedown", onDocument);
+      document.removeEventListener("pointerdown", onDocument);
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [menuOpen, branchMenuOpen, closeMenus]);

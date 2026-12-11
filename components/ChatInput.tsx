@@ -41,6 +41,7 @@ import { QuoteCard } from "./QuoteCard";
 import { ImageMentionChip } from "./GeneratedImageResult";
 import { ImageAttachmentStrip } from "./ImageAttachmentStrip";
 import { FolderIcon, getFileIcon } from "./FileIcons";
+import { ChatWidthResizeHandles } from "./ChatWidthResizeHandles";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useNotes } from "@/hooks/useNotes";
 import { groupNotesByTag, noteTitle } from "@/lib/note-text";
@@ -1016,6 +1017,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const { flyout: controlsFlyout, setFlyout: setControlsFlyout, cancel: cancelControlsFlyoutClose,
     close: closeControlsFlyout, scheduleClose: scheduleControlsFlyoutClose } = controlsSubmenu;
   const sendMenuRef = useRef<HTMLDivElement>(null);
+  const fieldsetRef = useRef<HTMLFieldSetElement>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const historyMenuRef = useRef<HTMLDivElement>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
@@ -2356,6 +2358,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
 
   return (
     <fieldset
+      ref={fieldsetRef}
       disabled={disabled || builtinCommandPending}
       aria-busy={builtinCommandPending}
       className={compact ? "chat-input is-compact" : "chat-input"}
@@ -3124,6 +3127,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             </div>
           )}
           </div>
+          {!compact && <ChatWidthResizeHandles containerRef={fieldsetRef} composerRef={composerBoxRef} />}
         </div>
 
       </div>

@@ -5,6 +5,8 @@ import { createExternalStore, readStorage, writeStorage } from "../lib/client-st
 export const CHAT_CONTENT_WIDTH_DEFAULT = 820;
 export const CHAT_CONTENT_WIDTH_MIN = 680;
 export const CHAT_CONTENT_WIDTH_MAX = 1200;
+export const CHAT_CONTENT_WIDTH_SNAP_RADIUS = 12;
+export const CHAT_CONTENT_WIDTH_RESIZE_MIN_AVAILABLE = CHAT_CONTENT_WIDTH_MIN + 20;
 export const CHAT_CONTENT_WIDTH_STORAGE_KEY = "pi-chat-content-width";
 export const CHAT_CONTENT_FONT_SIZE_DEFAULT = 14;
 export const CHAT_CONTENT_FONT_SIZE_MIN = 13;
@@ -27,6 +29,50 @@ export function clampChatContentWidth(value: unknown): number {
   const width = Number(value ?? CHAT_CONTENT_WIDTH_DEFAULT);
   if (!Number.isFinite(width)) return CHAT_CONTENT_WIDTH_DEFAULT;
   return Math.max(CHAT_CONTENT_WIDTH_MIN, Math.min(CHAT_CONTENT_WIDTH_MAX, Math.round(width)));
+}
+
+export function getEffectiveMaxChatContentWidth(availableWidth?: number | null): number {
+  if (typeof availableWidth !== "number" || !Number.isFinite(availableWidth) || availableWidth <= 0) {
+    return CHAT_CONTENT_WIDTH_MAX;
+  }
+  return Math.min(CHAT_CONTENT_WIDTH_MAX, Math.max(CHAT_CONTENT_WIDTH_MIN, Math.floor(availableWidth)));
+}
+
+export function snapChatContentWidth(
+  candidate: number,
+  maxWidth = CHAT_CONTENT_WIDTH_MAX,
+  snapRadius = CHAT_CONTENT_WIDTH_SNAP_RADIUS,
+): { width: number; snappedToDefault: boolean } {
+  const upper = getEffectiveMaxChatContentWidth(maxWidth);
+  const clamped = Math.min(upper, clampChatContentWidth(candidate));
+  if (
+    snapRadius >= 0
+    && CHAT_CONTENT_WIDTH_DEFAULT <= upper
+    && Math.abs(clamped - CHAT_CONTENT_WIDTH_DEFAULT) <= snapRadius
+  ) {
+    return { width: CHAT_CONTENT_WIDTH_DEFAULT, snappedToDefault: true };
+  }
+  return { width: clamped, snappedToDefault: clamped === CHAT_CONTENT_WIDTH_DEFAULT };
+}
+
+export function computeDraggedChatContentWidth(
+  startWidth: number,
+  deltaX: number,
+  edge: "left" | "right",
+  availableWidth?: number | null,
+): { width: number; snappedToDefault: boolean } {
+  const effectiveMax = getEffectiveMaxChatContentWidth(availableWidth);
+  const baseWidth = Math.min(effectiveMax, clampChatContentWidth(startWidth));
+  const sign = edge === "right" ? 1 : -1;
+  return snapChatContentWidth(baseWidth + deltaX * sign * 2, effectiveMax);
+}
+
+export function previewChatContentWidth(value: number): number {
+  const nextWidth = clampChatContentWidth(value);
+  if (typeof document !== "undefined") {
+    document.documentElement.style.setProperty("--chat-content-max-width", `${nextWidth}px`);
+  }
+  return nextWidth;
 }
 
 export function clampChatContentFontSize(value: unknown): number {
