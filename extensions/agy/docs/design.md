@@ -203,11 +203,11 @@ provider 不能假定“注册它的那个实例”就是发请求的会话，�
 - **对模型隐藏**：用 `prepareLoadout` 返回 `hiddenDeclarations`，让镜像工具仍然可以执行，但不出现在任何模型的工具声明里，所以 Claude 等其他模型看不到它们。SDK 端到端测试覆盖这一约定。
 - **镜像的结束条件**：
   - 工具到达终态，正常返回。
-  - daemon 或定时任务（`IsDaemon: true`、schedule）在 agy 结束这一轮时还在运行：返回“Still running in the background”，不标成成功。
+  - agy 已不再等它：命令还在跑，agy 就开始了新的模型调用（正文、思考、plan 或 `usage_update`），说明命令已被 `WaitMsBeforeAsync` 转到后台；daemon 和定时任务（`IsDaemon: true`、schedule）一出现就算。返回“Still running in the background”，不标成成功，`details.agy.status` 保留真实状态。pi 的循环是串行的，镜像不返回，agy 在命令运行期间做的一切（后续工具、正文、定时触发后的检查）都只能积在队列里，直到命令结束或用户停止。提前返回只放开镜像，turn 仍把它算作在跑（占住回复、不触发卡死保护）；命令最终的输出不回填卡片，由 agy 自己汇报。
   - 进程退出时返回错误。
   - pi 中止时发送 `session/cancel`，返回 aborted。
 - **后台命令**：agy 的 `run_command` 超过 `WaitMsBeforeAsync` 后会转到后台，prompt 先以 `end_turn` 返回；命令跑完后，agy 会**不经 prompt 主动汇报**，以若干 chunk 加 `usage_update` 结束（实测见 `docs/research/agy-acp-handshake.md`）。处理方式和 pi 自己的 `bash` 一致：
-  - **非 daemon 命令占住回复**：prompt 返回时如果还有这类命令在跑，turn 不结束，镜像卡片一直显示运行中。命令结束、agy 的汇报流进同一条回复。agy 常在命令结束后自己继续多步工作，步与步之间可能静默生成好几分钟，所以不按静默判断结束：agy 每次模型调用都以 `usage_update` 收尾，紧接着发出这次调用的工具调用（handshake §9）；`usage_update` 之后 2 秒内什么都没来、也没有在跑的工具，才结束回复。命令结束前 agy 已收尾的步（例如重跑命令后说"正在重跑"）不算数：命令一结束就重新等 agy 对它开口。兜底：agy 静默 120 秒也结束；命令结束后 20 秒内 agy 没开口也结束；agy 可能漏发命令的终态，所以命令看起来一直在跑、但连续 30 分钟没有任何事件时，也结束回复，卡片标为仍在后台运行，不发 cancel（命令之后真结束时，agy 的汇报会照常开新回复；T3 Code 同样用 30 分钟）。期间按停止会发 `session/cancel`（agy 会终止后台命令），并立即结束回复。
+  - **非 daemon 命令占住回复**：prompt 返回时如果还有这类命令在跑，turn 不结束，回复保持进行中（卡片已按上条提前返回）。命令结束、agy 的汇报流进同一条回复。agy 常在命令结束后自己继续多步工作，步与步之间可能静默生成好几分钟，所以不按静默判断结束：agy 每次模型调用都以 `usage_update` 收尾，紧接着发出这次调用的工具调用（handshake §9）；`usage_update` 之后 2 秒内什么都没来、也没有在跑的工具，才结束回复。命令结束前 agy 已收尾的步（例如重跑命令后说"正在重跑"）不算数：命令一结束就重新等 agy 对它开口。兜底：agy 静默 120 秒也结束；命令结束后 20 秒内 agy 没开口也结束；agy 可能漏发命令的终态，所以命令看起来一直在跑、但连续 30 分钟没有任何事件时，也结束回复，卡片标为仍在后台运行，不发 cancel（命令之后真结束时，agy 的汇报会照常开新回复；T3 Code 同样用 30 分钟）。期间按停止会发 `session/cancel`（agy 会终止后台命令），并立即结束回复。
   - **daemon 和定时任务不占住回复**。之后 agy 如果主动开口，而 pi 里没有进行中的回复，插件用一条 `agy-wake` 自定义消息触发一轮新回复，把 agy 的话流式显示出来，不需要等用户发下一条消息。这条消息通过 pi 的 `context` 钩子从所有模型请求里剔除（按 customType 判断，不按文字）。pi 正忙时以 follow-up 排队。
   - 用户按了停止之后，agy 再说的话不会自动开新回复，之后收到的权限请求一律拒绝，直到用户下一次发消息。
   - 在 agy 主动汇报期间新启动的 daemon，也不占住回复；收到 agy 的 `interaction_*` 提问时，回复会等用户回答，不会因为静默而结束。

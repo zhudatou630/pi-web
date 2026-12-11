@@ -10,10 +10,16 @@ import { isFinished, isTerminal, mergeToolUpdate, type ToolState } from "./mirro
 import { SubagentHost } from "./subagents.ts";
 import { dispatchesBackgroundAgent, holdsTurn, runsForever, TIMING, type Timing, Turn } from "./turn.ts";
 
-export const VERSION = "0.6.6";
+export const VERSION = "0.6.7";
 // Google's backend answers this mid-turn now and then (other agy clients report it, mostly on gemini-4-neon).
 const TRANSIENT = /^NOT_FOUND \(code 404\): Requested entity was not found\.$/;
 const TRANSIENT_CONTINUE = "Continue from where you stopped.";
+
+/** Daemons and timers may run for hours inside an open prompt: their mirrors return at once. */
+function detachIfForever(t: ToolState): ToolState {
+  if (!isTerminal(t) && runsForever(t)) t.detached = true;
+  return t;
+}
 
 export function agyExecutableNames(platform: NodeJS.Platform = process.platform): readonly string[] {
   return platform === "win32" ? ["agy.exe", "agy"] : ["agy"];
@@ -172,6 +178,17 @@ export class AcpSession {
     for (const w of this.toolWaiters.get(id) ?? []) w();
   }
 
+  /** agy went on while these commands run (WaitMsBeforeAsync moved them to the background): pi must not
+   *  keep waiting on their mirrors, or everything agy does meanwhile stays queued until they end. */
+  detachCommands(): void {
+    for (const t of this.tools.values()) {
+      if (typeof t.rawInput?.CommandLine === "string" && !t.detached && !isTerminal(t)) { // run_command only: MCP calls are kind execute too
+        t.detached = true;
+        this.notifyTool(t.id);
+      }
+    }
+  }
+
   /** Resolve when the tool reaches a terminal state (or onChange on every update). */
   waitTool(id: string, signal: AbortSignal | undefined, onChange: (s: ToolState) => void): Promise<ToolState> {
     return new Promise((resolve) => {
@@ -179,7 +196,7 @@ export class AcpSession {
         const s = this.tools.get(id);
         if (!s) return;
         onChange(s);
-        if (isTerminal(s)) {
+        if (isTerminal(s) || s.detached) {
           set.delete(check);
           signal?.removeEventListener("abort", onAbort);
           resolve(s);
@@ -754,11 +771,13 @@ export class Runtime {
     if (u.sessionUpdate === "tool_call_update" && s.tools.get(u.toolCallId)?.background) turn = undefined;
     const speaks = ["agent_message_chunk", "agent_thought_chunk", "plan"].includes(u.sessionUpdate)
       || (u.sessionUpdate === "tool_call" && !s.tools.has(u.toolCallId));
+    // a new model call (text, thought, plan, or a call's closing usage_update): agy is not waiting on its commands
+    if (u.sessionUpdate !== "tool_call" && u.sessionUpdate !== "tool_call_update" && (speaks || u.sessionUpdate === "usage_update")) s.detachCommands();
     if (!turn && speaks && !s.ephemeral && !s.stopped) {
       const prev = cur;
       if (prev && !prev.closed && !prev.failed) {
         // pi has not finished the previous reply yet: let this join it, before its end
-        if (u.sessionUpdate === "tool_call") s.tools.set(u.toolCallId, mergeToolUpdate(undefined, u));
+        if (u.sessionUpdate === "tool_call") s.tools.set(u.toolCallId, detachIfForever(mergeToolUpdate(undefined, u)));
         prev.queue.insertBeforeEnd({ kind: "update", update: u });
         return;
       }
@@ -775,7 +794,7 @@ export class Runtime {
       case "tool_call_update": {
         const prev = s.tools.get(u.toolCallId);
         const held = !!prev && holdsTurn(prev); // before the merge, which updates prev in place
-        const state = mergeToolUpdate(prev, u);
+        const state = detachIfForever(mergeToolUpdate(prev, u));
         s.tools.set(state.id, state);
         if (turn && dispatchesBackgroundAgent(state)) turn.delegated = true;
         if (held && isTerminal(state)) turn?.note("command-done");

@@ -15,6 +15,9 @@ export interface ToolState {
   locations: { path: string; line?: number }[];
   /** The ACP turn ended while the tool was still running (agy keeps it in the background). */
   background?: boolean;
+  /** Still running, but agy no longer waits for it (moved past it, or a daemon/timer): its mirror returns,
+   *  while the turn keeps counting it as running. */
+  detached?: boolean;
   holding?: boolean;
   /** Process exited or session was cancelled. */
   aborted?: string;
@@ -335,7 +338,7 @@ export async function mirrorResult(s: ToolState): Promise<MirrorResult> {
   if (followupTitle(s.name, inputOf(s))) details.kind = "pi-web-subagent-followup";
   const notes: string[] = [];
   if (s.aborted) return { content: [{ type: "text", text: s.aborted }], details, isError: true };
-  if (s.background && s.status !== "completed" && s.status !== "failed") {
+  if ((s.background || s.detached) && s.status !== "completed" && s.status !== "failed") {
     return { content: [{ type: "text", text: "Still running in the background (managed by agy)." }], details, isError: false };
   }
   let text = textOf(s);

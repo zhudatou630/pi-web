@@ -290,7 +290,7 @@ test("recorded agy 1.5.14 exchange: a background command, then agy reads, writes
   const calls = assistants(session).flatMap((m: any) => m.content.filter((c: any) => c.type === "toolCall"));
   assert.deepEqual(calls.map((c: any) => c.name), ["agy_bash", "agy_read", "agy_write", "agy_bash"]);
   const results = session.messages.filter((m: any) => m.role === "toolResult");
-  assert.equal(results[0].content[0].text, "(no output)", "the held command's card shows its end, not 'still running'");
+  assert.match(results[0].content[0].text, /Still running in the background/, "agy said 'started' while it ran: the card did not wait for it");
   assert.equal(results[2].details.patch, undefined);
   assert.equal(results[3].content[0].text, "286 report.md\n");
   assert.ok(!session.messages.some((m: any) => m.role === "custom" && m.customType === "agy-wake"), "agy's silent steps do not split the reply");
@@ -302,8 +302,34 @@ test("a normal command whose title mentions 'schedule' still holds the reply", a
   const { session } = await createSession(env);
   await session.prompt("SCRIPT:schedtitle");
   const card = session.messages.find((m: any) => m.role === "toolResult" && m.toolCallId === "st");
-  assert.equal(card.content[0].text, "3 passed");
+  assert.equal(card.details.agy.status, "in_progress", "not mistaken for a schedule: it was still running when agy ended its prompt");
   assert.match(lastText(session), /tests pass/);
+  assert.ok(!session.messages.some((m: any) => m.role === "custom" && m.customType === "agy-wake"), "the report joined the held reply");
+});
+
+test("agy's work while its command runs in the background shows at once, not when the command ends", async () => {
+  const { session } = await createSession(env);
+  const run = session.prompt("SCRIPT:bgmoveon");
+  const result = (id: string) => session.messages.find((m: any) => m.role === "toolResult" && m.toolCallId === id);
+  await until(() => !!result("mvr"), 1000); // the command still runs for another 1.5 s
+  assert.match(result("mv").content[0].text, /Still running in the background/);
+  assert.equal(result("mvr").content[0].text, "50%");
+  assert.ok(session.isStreaming, "the reply stays open while the command runs");
+  await run;
+  assert.match(lastText(session), /rebuild done/);
+  assert.ok(!session.messages.some((m: any) => m.role === "custom" && m.customType === "agy-wake"));
+});
+
+test("a recurring schedule does not hide what each trigger does", async () => {
+  const { session } = await createSession(env);
+  const run = session.prompt("SCRIPT:cron");
+  const seen = () => JSON.stringify([session.messages, session.state.streamingMessage ?? ""]).includes("progress 50%");
+  await until(seen, 1200); // the prompt stays open for another 1.5 s
+  const card = (id: string) => session.messages.find((m: any) => m.role === "toolResult" && m.toolCallId === id);
+  assert.match(card("cr").content[0].text, /Still running in the background/);
+  assert.equal(card("crc").content[0].text, "50%");
+  await run;
+  assert.equal(assistants(session).at(-1).stopReason, "stop");
 });
 
 test("a user who literally types the wake text still reaches agy", async () => {

@@ -383,6 +383,33 @@ function serve() {
         u({ sessionUpdate: "usage_update", used: 1400, size: 1048576 });
         return;
       }
+      case "bgmoveon": {
+        // agy moves a long command to the background and keeps working inside the same prompt
+        const cmd = { toolCallId: "mv", kind: "execute", title: "rebuild", rawInput: { CommandLine: "rebuild", IsDaemon: false, WaitMsBeforeAsync: 500 } };
+        u({ sessionUpdate: "tool_call", ...cmd, status: "in_progress" });
+        await sleep(40);
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "rebuild running. " } });
+        u({ sessionUpdate: "usage_update", used: 1300, size: 1048576 });
+        u({ sessionUpdate: "tool_call", toolCallId: "mvr", kind: "read", title: "Read log", status: "in_progress", rawInput: { Path: "log.txt" } });
+        u({ sessionUpdate: "tool_call_update", toolCallId: "mvr", status: "completed", content: [{ type: "content", content: { type: "text", text: "50%" } }] });
+        await sleep(1500); // the command is still running while agy waits
+        u({ sessionUpdate: "tool_call_update", ...cmd, status: "completed", rawOutput: { output: "built", exit_code: 0 } });
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "rebuild done" } });
+        return finish("end_turn");
+      }
+      case "cron": {
+        // a recurring schedule keeps the prompt open; each trigger runs a check inside it
+        const cron = { toolCallId: "cr", name: "schedule", kind: "other", title: "Run schedule", rawInput: { CronExpression: "*/10 * * * *" } };
+        u({ sessionUpdate: "tool_call", ...cron, status: "in_progress" });
+        await sleep(300);
+        u({ sessionUpdate: "usage_update", used: 1300, size: 1048576 });
+        u({ sessionUpdate: "tool_call", toolCallId: "crc", kind: "execute", title: "check", status: "in_progress", rawInput: { CommandLine: "check" } });
+        u({ sessionUpdate: "tool_call_update", toolCallId: "crc", status: "completed", rawOutput: { output: "50%", exit_code: 0 } });
+        u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "progress 50%" } });
+        u({ sessionUpdate: "usage_update", used: 1400, size: 1048576 });
+        await sleep(1500);
+        return finish("end_turn");
+      }
       case "daemon":
         u({ sessionUpdate: "tool_call", toolCallId: "dm", kind: "execute", title: "npm run dev", status: "in_progress", rawInput: { CommandLine: "npm run dev", IsDaemon: true } });
         u({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "dev server started" } });

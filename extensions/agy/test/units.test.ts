@@ -131,6 +131,17 @@ test("AcpProcess.request routes synchronous send errors through onSettled and cl
   assert.equal(proc.pending.size, 0, "pending entry is cleaned up");
 });
 
+test("only commands agy moved past stop holding their mirrors; MCP calls (also kind execute) keep theirs", () => {
+  const s = new AcpSession("s1", "/tmp", {}, { alive: true } as any, {});
+  const cmd = mergeToolUpdate(undefined, { toolCallId: "c", name: "run_command", kind: "execute", status: "in_progress", rawInput: { CommandLine: "make" } });
+  const mcp = mergeToolUpdate(undefined, { toolCallId: "m", name: "call_mcp_tool", kind: "execute", status: "in_progress", rawInput: { ServerName: "docs", ToolName: "lookup" } });
+  s.tools.set(cmd.id, cmd);
+  s.tools.set(mcp.id, mcp);
+  s.detachCommands();
+  assert.equal(cmd.detached, true);
+  assert.equal(mcp.detached, undefined);
+});
+
 test("queued wakes stay strictly FIFO across a closed head", () => {
   const proc: any = { alive: true, busy: false, request: () => new Promise(() => {}) };
   const s = new AcpSession("s1", "/tmp", {}, proc, {});

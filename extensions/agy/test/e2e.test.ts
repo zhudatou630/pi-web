@@ -294,7 +294,9 @@ test("background command: the reply waits for it, then agy's own report arrives 
   const { session, mock } = await createSession(env);
   await session.prompt("SCRIPT:background");
   const result = session.messages.find((m: any) => m.role === "toolResult" && m.toolCallId === "bg");
-  assert.equal(result.content[0].text, "ok", "the card shows the real output, not 'still running'");
+  // agy moved past the command (it said so and ended its prompt): the card returned while it still ran
+  assert.match(result.content[0].text, /Still running in the background/);
+  assert.equal(result.details.agy.status, "in_progress");
   assert.match(lastText(session), /background job printed ok/);
   assert.equal(assistants(session).at(-1).stopReason, "stop");
   assert.ok(!mock.calls.some((c) => c.method === "notify"), "no toast");
