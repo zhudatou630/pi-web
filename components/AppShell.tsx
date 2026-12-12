@@ -98,6 +98,7 @@ import { getSideChatName } from "@/lib/side-chat";
 import { countFaviconUnread, syncFaviconBadge } from "@/lib/favicon-badge";
 import { claimDoneChime } from "@/lib/done-chime";
 import { downloadBlob, prefersShareSheet, shareProducedFile } from "@/lib/save-file";
+import { sessionPageUrl } from "@/lib/session-share";
 import { buildAtMentionText, buildFileAtMentionsText } from "@/lib/file-fuzzy";
 import {
   claimExtensionAttentionNotification,
@@ -845,18 +846,47 @@ export function AppShell() {
   }, []);
   const [copiedSessionField, setCopiedSessionField] = useState<SessionCopyField | null>(null);
   const sessionCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [sessionShareCopied, setSessionShareCopied] = useState(false);
+  const sessionShareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleCopySessionField = useCallback((field: SessionCopyField, value: string) => {
     void copyText(value).then(() => {
       if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
       setCopiedSessionField(field);
       sessionCopyTimerRef.current = setTimeout(() => setCopiedSessionField(null), 1400);
-    }, () => {});
-  }, []);
+    }, () => {
+      if (field !== "id") return;
+      const url = sessionPageUrl(window.location.origin, value);
+      void confirm(translate("session.shareReveal", { id: value, url: url ?? value }), { alert: true });
+    });
+  }, [confirm, translate]);
 
   useEffect(() => {
     return () => {
       if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
+      if (sessionShareTimerRef.current) clearTimeout(sessionShareTimerRef.current);
     };
+  }, []);
+
+  const revealSessionShare = useCallback(async (sessionId: string) => {
+    const url = sessionPageUrl(window.location.origin, sessionId);
+    try {
+      if (url) await copyText(url);
+      else throw new Error("no session link");
+      return "copied" as const;
+    } catch {
+      setHistoryMenuOpen(false);
+      await confirm(translate("session.shareReveal", { id: sessionId, url: url ?? sessionId }), { alert: true });
+      return "revealed" as const;
+    }
+  }, [confirm, translate]);
+
+  const markSessionShareCopied = useCallback(() => {
+    setSessionShareCopied(true);
+    if (sessionShareTimerRef.current) clearTimeout(sessionShareTimerRef.current);
+    sessionShareTimerRef.current = setTimeout(() => {
+      setSessionShareCopied(false);
+      setHistoryMenuOpen(false);
+    }, 1200);
   }, []);
 
   // Context usage — populated by ChatWindow, displayed in top bar
@@ -2648,6 +2678,12 @@ export function AppShell() {
     setTurnFiles((current) => current.cwd === cwd && current.files.length === files.length && current.files.every((file, index) => file === files[index]) ? current : { cwd, files });
   }, []);
 
+  const handleShareSession = useCallback(async () => {
+    if (!selectedSession) return;
+    const delivered = await revealSessionShare(selectedSession.id);
+    if (delivered === "copied") markSessionShareCopied();
+  }, [markSessionShareCopied, revealSessionShare, selectedSession]);
+
   const handleViewFullHistory = useCallback(() => {
     if (!selectedSession) return;
     const root = document.documentElement;
@@ -2855,6 +2891,13 @@ export function AppShell() {
         if (historyExportRunRef.current === run) setHistoryShareReady(true);
         return;
       }
+      if (result === "unavailable" && prefersShareSheet()) {
+        // The file share sheet could not open. Still hand over the session id and a link.
+        if (historyExportRunRef.current !== run) return;
+        const delivered = await revealSessionShare(selectedSession.id);
+        if (delivered === "copied" && historyExportRunRef.current === run) markSessionShareCopied();
+        return;
+      }
       if (result === "unavailable") downloadBlob(file, file.name);
       setHistoryMenuOpen(false);
     } catch (error) {
@@ -2862,7 +2905,7 @@ export function AppShell() {
     } finally {
       setHistoryExporting(false);
     }
-  }, [branchActiveLeafId, locale, selectedSession, translate]);
+  }, [branchActiveLeafId, locale, markSessionShareCopied, revealSessionShare, selectedSession, translate]);
 
   const handleSidebarFork = useCallback(async (source: SessionInfo) => {
     if (forkInFlightRef.current) return;
@@ -3422,6 +3465,11 @@ export function AppShell() {
           onForkSession={() => {
             void handleForkSession();
           }}
+          onShareSession={() => {
+            void handleShareSession();
+          }}
+          shareCopied={sessionShareCopied}
+          sessionId={session?.id ?? null}
           onViewFullHistory={() => {
             handleViewFullHistory();
           }}
