@@ -39,6 +39,10 @@ type Props = {
   onOpenTools: () => void;
   onOpenSystem: () => void;
   onForkSession: () => void;
+  /** Copies a session link, or shows the id and link if the clipboard refuses. */
+  onShareSession?: () => void;
+  shareCopied?: boolean;
+  sessionId?: string | null;
   onViewFullHistory: () => void;
   onExportMarkdown: () => void;
   onMenuOpenChange: (open: boolean) => void;
@@ -65,6 +69,9 @@ export function SessionMenu({
   onOpenSystem,
   onToggleCacheKeepalive,
   onForkSession,
+  onShareSession,
+  shareCopied = false,
+  sessionId = null,
   onViewFullHistory,
   onExportMarkdown,
   onMenuOpenChange,
@@ -215,6 +222,18 @@ export function SessionMenu({
             <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t("session.fork")}</span>
             {forking && <Spinner />}
           </button>
+          {onShareSession && (
+            <button
+              type="button"
+              role="menuitem"
+              title={sessionId ? t("session.shareTitle", { id: sessionId }) : t("session.share")}
+              onClick={() => { onShareSession(); }}
+            >
+              <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {t(shareCopied ? "session.copied" : "session.share")}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
