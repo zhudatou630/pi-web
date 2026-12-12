@@ -254,9 +254,37 @@ try {
       assert.fail(message);
     };
     for (let turn = 0; turn < 2; turn++) {
+      // Hold the first page while the reader keeps scrolling. Sample every paint through the prepend.
+      const intercepted = Promise.withResolvers();
+      if (!turn) await page.route(`**/api/sessions/${LONG}/context?*`, (route) => intercepted.resolve(route), { times: 1 });
       const responsePromise = page.waitForResponse((response) =>
         new URL(response.url()).pathname === `/api/sessions/${LONG}/context`);
-      const response = await scrollUpUntil(() => responsePromise, "Scrolling up must eventually fetch an older page");
+      if (!turn) {
+        const route = await scrollUpUntil(() => intercepted.promise, "Scrolling up must request an older page");
+        await sentinel.evaluate(async (element) => {
+          const scroll = element.closest(".overflow-y-auto");
+          scroll.scrollTop += 150;
+          await new Promise(requestAnimationFrame);
+          const anchor = [...scroll.querySelectorAll("[data-entry-id]")].find((row) => row.getBoundingClientRect().top >= scroll.getBoundingClientRect().top);
+          const top = anchor.getBoundingClientRect().top;
+          window.historyDrift = 0;
+          const sample = () => {
+            window.historyDrift = Math.max(window.historyDrift, Math.abs(anchor.getBoundingClientRect().top - top));
+            window.sampleFrame = requestAnimationFrame(sample);
+          };
+          sample();
+        });
+        await route.continue();
+        await (await responsePromise).finished();
+        const drift = await page.evaluate(async () => {
+          for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+          cancelAnimationFrame(window.sampleFrame);
+          return window.historyDrift;
+        });
+        assert.ok(drift <= 2, `Prepending moved the reading anchor by ${drift}px`);
+        assert.equal(olderResponses.length, 1, "One scroll must not fetch another page");
+      }
+      const response = turn ? await scrollUpUntil(() => responsePromise, "Scrolling up must eventually fetch an older page") : await responsePromise;
       const older = (await response.json()).context;
       const firstMessage = older.messages[0]?.content;
       assert.equal(typeof firstMessage, "string", "Older page must contain user messages");

@@ -481,6 +481,8 @@ test("agy's built-in delegation names the role and shows the model and task with
   const render = (props = {}) => renderComponent(ToolCallBlock, { block, result, defaultExpanded: true, onOpenSession() {}, ...props });
   assert.match(render(), />Delegated to Researcher</);
   assert.match(render(), /class="step-tag">flash</);
+  const longTask = render({ defaultExpanded: false, block: { ...block, input: { ...block.input, task: `${"t".repeat(119)}😀 tail` } } });
+  assert.match(longTask, new RegExp(`class="step-preview">${"t".repeat(119)}<`));
   for (const outcome of [undefined, { ...result, details: {} }, { ...result, details: { agy: { name: "invoke_subagent", status: "in_progress" } } }, { ...result, isError: true }]) {
     const html = render({ result: outcome });
     assert.match(html, />agy subagent: Researcher</);
@@ -785,6 +787,9 @@ test("renders a displayed custom message as a folded step row", () => {
   assert.match(header(folded), /aria-expanded="false"/);
   assert.match(header(folded), /class="step-label">extension</);
   assert.match(header(folded), /class="step-preview">a message with details</);
+  // The 140-unit cut lands inside an emoji: drop it whole.
+  const emojiCut = custom({ content: [{ type: "text", text: `${"x".repeat(139)}😀 tail` }] });
+  assert.match(header(emojiCut), new RegExp(`class="step-preview">${"x".repeat(139)}\\.\\.\\.<`));
   assert.match(folded, /data-step-action=""/);
   // Body and details mount only once opened.
   assert.doesNotMatch(folded, /markdown-custom-message|Show details|a\.ts/);

@@ -884,14 +884,13 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     await updateSessionSidebarState(id, { pinned });
   }, [updateSessionSidebarState, pinnedSessionIds]);
 
-  const initialLoadDone = useRef(false);
+  const initialLoad = useRef<Promise<void> | null>(null);
   useEffect(() => {
-    const isFirst = !initialLoadDone.current;
-    initialLoadDone.current = true;
     // Every refreshKey bump follows a change the server already invalidated the
     // list for (agent_end, fork, delete, rename, new session). Forcing would
     // rescan again and bump the version, so every other tab reloads once more.
-    void loadSessions(isFirst);
+    if (!initialLoad.current) initialLoad.current = loadSessions(true);
+    else void loadSessions();
   }, [loadSessions, refreshKey]);
 
   // Persist unread markers so they survive a browser refresh before the user
@@ -998,6 +997,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           routineProjects?: Record<string, string[]>;
           completionNotificationSuppressedSessionIds?: string[];
         };
+        // Compare both the version and new running IDs against the first catalog, not an empty one.
+        if (sessionListVersionRef.current === null) await initialLoad.current;
         if (stopped || controller !== current) return;
         const readAt = data.readAt ?? observed.readAt;
         for (const id of readSessionIds) {

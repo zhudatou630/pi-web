@@ -168,7 +168,7 @@ export function normalizeDisplayMath(markdown: string): string {
   const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
   const normalized: string[] = [];
-  let fence: { marker: string; size: number } | null = null;
+  let fence: { marker: string; size: number; depth: number } | null = null;
   let inlineCodeMarkerSize = 0;
   let rawCodeTag: string | null = null;
   const unmatchedDisplayMathUntil = new Map<string, number>();
@@ -183,12 +183,15 @@ export function normalizeDisplayMath(markdown: string): string {
       continue;
     }
 
-    const fenceMatch = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    const { quote, depth, body } = splitBlockquote(line);
+    // Leaving a blockquote also ends a code fence opened inside it.
+    if (fence && depth < fence.depth) fence = null;
+    const fenceMatch = body.match(/^ {0,3}(`{3,}|~{3,})/);
     if (fenceMatch) {
       const marker = fenceMatch[1][0];
       const size = fenceMatch[1].length;
-      if (!fence) fence = { marker, size };
-      else if (marker === fence.marker && size >= fence.size && /^[ \t]*$/.test(line.slice(fenceMatch[0].length))) fence = null;
+      if (!fence) fence = { marker, size, depth };
+      else if (depth === fence.depth && marker === fence.marker && size >= fence.size && /^[ \t]*$/.test(body.slice(fenceMatch[0].length))) fence = null;
       inlineCodeMarkerSize = 0;
       normalized.push(line);
       continue;
@@ -236,21 +239,23 @@ export function normalizeDisplayMath(markdown: string): string {
       continue;
     }
 
-    const single = line.match(/^([ ]{0,3})\\\[[ \t]*(.+?)[ \t]*\\\][ \t]*$/)
+    // Bracket math may sit inside a blockquote; `$$` lines keep their raw-line handling.
+    const single = body.match(/^([ ]{0,3})\\\[[ \t]*(.+?)[ \t]*\\\][ \t]*$/)
       ?? line.match(/^([ \t]*)\$\$(.+)\$\$[ \t]*$/);
-    const loose = single ? null : line.match(/^([ ]{0,3})\[[ \t]*(.+?)[ \t]*\][ \t]*$/);
+    const loose = single ? null : body.match(/^([ ]{0,3})\[[ \t]*(.+?)[ \t]*\][ \t]*$/);
     const oneLine = single ?? loose;
     const math = oneLine?.[2].trim();
     if (oneLine && math && (!loose || isLikelyMathExpression(math))) {
-      pushDisplayMath(normalized, oneLine[1], [], math);
+      pushDisplayMath(normalized, oneLine[1], [math], quote);
       continue;
     }
 
-    const bracketStart = line.match(/^([ ]{0,3})\\\[[ \t]*$/);
+    const bracketStart = body.match(/^([ ]{0,3})\\\[[ \t]*$/);
     if (bracketStart) {
-      const closingIndex = findBracketDisplayClose(lines, index + 1);
+      const closingIndex = findBracketDisplayClose(lines, index + 1, depth);
       if (closingIndex !== -1) {
-        pushDisplayMath(normalized, bracketStart[1], lines.slice(index + 1, closingIndex));
+        const content = lines.slice(index + 1, closingIndex);
+        pushDisplayMath(normalized, bracketStart[1], quote ? content.map((row) => splitBlockquote(row).body) : content, quote);
         index = closingIndex;
         continue;
       }
@@ -267,7 +272,7 @@ export function normalizeDisplayMath(markdown: string): string {
       if (bare || (first && !first.includes("$$"))) {
         const closing = findDisplayMathClose(lines, index + 1, indent, unmatchedDisplayMathUntil);
         if (closing && (first || closing.glued || indent !== "")) {
-          pushDisplayMath(normalized, indent, lines.slice(index + 1, closing.index), first, closing.content);
+          pushDisplayMath(normalized, indent, lines.slice(index + 1, closing.index), "", first, closing.content);
           index = closing.index;
         } else if (closing) {
           untouchedCloseAt.add(closing.index);
@@ -285,13 +290,24 @@ export function normalizeDisplayMath(markdown: string): string {
   return normalized.join(lineBreak);
 }
 
-function pushDisplayMath(output: string[], indent: string, content: string[], first = "", last = ""): void {
-  const fence = indent + "$$";
+function pushDisplayMath(output: string[], indent: string, content: string[], quote = "", first = "", last = ""): void {
+  const fence = quote + indent + "$$";
   output.push(fence);
-  if (first) output.push(indent + first);
-  for (const line of content) output.push(indentDisplayMathContent(line, indent));
-  if (last) output.push(indent + last);
+  if (first) output.push(quote + indent + first);
+  for (const line of content) output.push(quote + indentDisplayMathContent(line, indent));
+  if (last) output.push(quote + indent + last);
   output.push(fence);
+}
+
+function splitBlockquote(line: string) {
+  const marker = / {0,3}>[ \t]?/y;
+  let depth = 0;
+  let end = 0;
+  while (marker.test(line)) {
+    depth++;
+    end = marker.lastIndex;
+  }
+  return { quote: line.slice(0, end), depth, body: line.slice(end) };
 }
 
 interface DisplayMathClose {
@@ -390,9 +406,10 @@ function indentDisplayMathContent(line: string, indent: string): string {
   return `${indent.slice(leadingSpaces)}${line}`;
 }
 
-function findBracketDisplayClose(lines: string[], startIndex: number): number {
+function findBracketDisplayClose(lines: string[], startIndex: number, depth: number): number {
   for (let index = startIndex; index < lines.length; index++) {
-    const line = lines[index];
+    const { depth: lineDepth, body: line } = splitBlockquote(lines[index]);
+    if (lineDepth !== depth) return -1;
     if (/^ {0,3}\\\][ \t]*$/.test(line)) return index;
 
     // Do not pair delimiters across another Markdown block boundary.

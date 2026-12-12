@@ -488,6 +488,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // Bumped on every local (optimistic/SSE) append. A history snapshot requested
   // before an append must not overwrite it; the run's settle reload refreshes later.
   const localAppendSeqRef = useRef(0);
+  const historyAppliedIdRef = useRef(0);
   const modelSwitchPendingRef = useRef(false);
   const modelSelectionVersionRef = useRef(0);
   const modelSelectionAppliedIdRef = useRef(0);
@@ -712,7 +713,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       const anchor = idleOnly || endedSessionRef.current === sid ? loadedHistoryRef.current.entryIds.at(-1) : undefined;
       if (anchor) params.set("anchor", anchor);
       const historyPromise = fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
-      const statePromise = includeState ? fetch(`/api/sessions/${encodeURIComponent(sid)}/state`) : null;
+      const read = includeState ? captureAgentRead(sid) : null;
+      const statePromise = read ? fetch(`/api/sessions/${encodeURIComponent(sid)}/state`) : null;
       statePromise?.catch(() => {}); // Prevent unhandled rejection if history exits early.
       const res = await historyPromise;
       if (sessionIdRef.current !== sid || historyBranchRef.current !== branch) return null;
@@ -736,47 +738,49 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         if (showLoading) setLoading(false);
         return null;
       }
-      const incoming = { ...d.context, entryIds: d.context.entryIds ?? [] };
-      const merged = showLoading ? incoming : mergeLoadedHistory(loadedHistoryRef.current, incoming);
-      const syncModelSelection = canApplyModelSelection(modelSelectionVersion, usageRequestId);
-      if (syncModelSelection) modelSelectionAppliedIdRef.current = usageRequestId;
-      setData((prev) => ({
-        ...d,
-        context: {
-          ...d.context, ...merged,
-          model: syncModelSelection ? d.context.model : prev?.context.model ?? null,
-          thinkingLevel: syncModelSelection ? d.context.thinkingLevel : prev?.context.thinkingLevel ?? "",
-        },
-      }));
-      setActiveLeafId(d.leafId);
-      replaceHistory(merged);
-      sessionToolsPinnedRef.current = d.toolNames !== undefined;
-      setToolPresetState(d.toolNames !== undefined ? getPresetFromToolNames(d.toolNames) : CONFIGURED_TOOL_PRESET);
-      if (syncModelSelection) {
-        setCurrentModelOverride(null);
-        if (d.context.thinkingLevel) setThinkingLevel(d.context.thinkingLevel as ThinkingLevelOption);
+      // Reads overlap (reconnect, agent_end, settle): one started before the history
+      // already shown is older and must not replace it; its state part still applies.
+      if (usageRequestId > historyAppliedIdRef.current) {
+        historyAppliedIdRef.current = usageRequestId;
+        const incoming = { ...d.context, entryIds: d.context.entryIds ?? [] };
+        const merged = showLoading ? incoming : mergeLoadedHistory(loadedHistoryRef.current, incoming);
+        const syncModelSelection = canApplyModelSelection(modelSelectionVersion, usageRequestId);
+        if (syncModelSelection) modelSelectionAppliedIdRef.current = usageRequestId;
+        setData((prev) => ({
+          ...d,
+          context: {
+            ...d.context, ...merged,
+            model: syncModelSelection ? d.context.model : prev?.context.model ?? null,
+            thinkingLevel: syncModelSelection ? d.context.thinkingLevel : prev?.context.thinkingLevel ?? "",
+          },
+        }));
+        setActiveLeafId(d.leafId);
+        replaceHistory(merged);
+        sessionToolsPinnedRef.current = d.toolNames !== undefined;
+        setToolPresetState(d.toolNames !== undefined ? getPresetFromToolNames(d.toolNames) : CONFIGURED_TOOL_PRESET);
+        if (syncModelSelection) {
+          setCurrentModelOverride(null);
+          if (d.context.thinkingLevel) setThinkingLevel(d.context.thinkingLevel as ThinkingLevelOption);
+        }
+        setError(null);
+        applyContextUsage(d.contextUsage, sid, runId, usageRequestId);
       }
-      setError(null);
-      applyContextUsage(d.contextUsage, sid, runId, usageRequestId);
 
       messagesLoaded = true;
       if (showLoading) setLoading(false);
-      if (!statePromise) return null;
+      if (!statePromise || !read) return null;
 
       try {
-        const read = captureAgentRead(sid);
         const stateRes = await statePromise;
         if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
         const agentState = await stateRes.json() as AgentStateSnapshot;
-        if (!isMountedSession(sid) || sessionHookMountIdRef.current !== read.mountId || endedSessionRef.current === sid) return null;
-        if (read.isCurrent()) {
-          if (agentState.state) {
-            const { thinkingLevel, isCompacting, ...liveState } = agentState.state;
-            const sameSelection = modelSelectionVersionRef.current === modelSelectionVersion
-              && !modelSwitchPendingRef.current && usageRequestId === modelSelectionAppliedIdRef.current;
-            applyLiveAgentState({ ...liveState, isCompacting: showLoading ? isCompacting : undefined, thinkingLevel: sameSelection ? thinkingLevel : undefined }, read);
-          } else if (!agentState.running) setQueuedMessagesIfChanged();
-        }
+        if (!read.isCurrent() || endedSessionRef.current === sid) return null;
+        if (agentState.state) {
+          const { thinkingLevel, isCompacting, ...liveState } = agentState.state;
+          const sameSelection = modelSelectionVersionRef.current === modelSelectionVersion
+            && !modelSwitchPendingRef.current && usageRequestId === modelSelectionAppliedIdRef.current;
+          applyLiveAgentState({ ...liveState, isCompacting: showLoading ? isCompacting : undefined, thinkingLevel: sameSelection ? thinkingLevel : undefined }, read);
+        } else if (!agentState.running) setQueuedMessagesIfChanged();
         return agentState;
       } catch (e) {
         console.error("Failed to load agent state:", e);
@@ -1538,6 +1542,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           cancelEventStreamGrace();
           sdkAgentActiveRef.current = true;
           showAgentStage(handshakePhase(event.runningTools));
+        } else if (sid && !pendingPromptRef.current && !unconfirmedPromptsRef.current.has(promptRunIdRef.current)) {
+          // The run may have ended while the stream was down, its end sent to nobody:
+          // confirm now instead of at the next poll. Skipped while our prompt POST is unsent
+          // or in flight; the server may not have it yet.
+          void reconcileAgentState(sid);
         }
         break;
       }
@@ -1892,7 +1901,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setExtensionCustomUis((queue) => queue.filter((panel) => panel.id !== event.id));
         break;
     }
-  }, [addNotice, opts.chatInputRef, applyLiveAgentState, captureAgentRead, cancelEventStreamGrace, clearBash, closeEvents, flushStreamDeltas, handleExtensionUiRequest, loadSession, notifyPromptStage, onAgentEnd, onToolEnd, queueStreamDelta, scheduleEventStreamClose, settleUiStage, setQueuedMessagesIfChanged, showAgentStage, waitForPromptSettlement, refreshIdleMessages, resumeBash, waitForBashSettlement, t]);
+  }, [addNotice, opts.chatInputRef, applyLiveAgentState, captureAgentRead, cancelEventStreamGrace, clearBash, closeEvents, flushStreamDeltas, handleExtensionUiRequest, loadSession, notifyPromptStage, onAgentEnd, onToolEnd, queueStreamDelta, reconcileAgentState, scheduleEventStreamClose, settleUiStage, setQueuedMessagesIfChanged, showAgentStage, waitForPromptSettlement, refreshIdleMessages, resumeBash, waitForBashSettlement, t]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const rollbackOptimisticPrompt = useCallback((runId: number, submission: PromptSubmission, reconcileSid?: string | null) => {

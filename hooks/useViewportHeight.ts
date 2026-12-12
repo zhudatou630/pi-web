@@ -74,8 +74,12 @@ export function useViewportHeight(): void {
         root.style.removeProperty("--app-viewport-height");
       }
 
-      const pageWasShifted = window.scrollX !== 0 || window.scrollY !== 0;
       const isUnscaled = Math.abs(viewport.scale - 1) < 0.01;
+      // Safari's root overflow lock holds back a pinch-zoomed pan; globals.css releases it only for this state.
+      if (!isUnscaled && viewport.scale > 1) root.dataset.zoomed = "true";
+      else delete root.dataset.zoomed;
+
+      const pageWasShifted = window.scrollX !== 0 || window.scrollY !== 0;
       if (pageWasShifted && isUnscaled) {
         window.scrollTo(0, 0);
       }
@@ -107,6 +111,7 @@ export function useViewportHeight(): void {
       window.removeEventListener("pageshow", scheduleUpdate);
       if (frameId !== null) window.cancelAnimationFrame(frameId);
       root.style.removeProperty("--app-viewport-height");
+      delete root.dataset.zoomed;
     };
   }, []);
 }

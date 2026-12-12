@@ -2975,6 +2975,7 @@ export async function startRpcSession(
   const allowInitialModelFallback = options.allowInitialModelFallback ?? pendingSelection?.allowInitialModelFallback;
   const thinkingLevel = options.thinkingLevel ?? pendingSelection?.thinkingLevel;
   const persistStartupPreferences = options.persistStartupPreferences ?? pendingSelection?.persistStartupPreferences ?? true;
+  const sideParentId = sideChatParentId(sessionManager.getHeader());
   const sessionCwd = sessionManager.getCwd();
   const sessionEntries = sessionManager.getEntries() as unknown as SessionEntry[];
   const headerCwd = sessionManager.getHeader()?.cwd ?? sessionCwd;
@@ -3101,7 +3102,7 @@ export async function startRpcSession(
             additionalExtensionPaths: agyExtensionPaths(settingsManager, agentDir),
             extensionFactories: [
               // sub-agents get them per profile, without llama.cpp (`subagentBuiltinExtensionOptions`).
-              ...(await createBuiltinExtensions()),
+              ...(await createBuiltinExtensions(undefined, !!sideParentId)),
               { name: "read-only-guard", factory: readOnlyToolGuard, hidden: true },
               { name: "side-chat-guard", factory: sideChatToolGuard, hidden: true },
               { name: "frozen-project-context", factory: freezeProjectContext, hidden: true },
@@ -3172,7 +3173,6 @@ export async function startRpcSession(
     });
     // The provider cache key (OpenAI's prompt_cache_key, relay affinity headers) is the session id:
     // a side chat sends its parent's, so its first request can reuse the parent's cached prefix.
-    const sideParentId = sideChatParentId(sessionManager.getHeader());
     if (sideParentId) inner.agent.sessionId = sideParentId;
 
     // shortcut: explicit late-provider requests still use eager scope validation; defer them when needed.

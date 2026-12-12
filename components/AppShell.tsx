@@ -34,7 +34,7 @@ import {
 } from "@/lib/chat-tab-state";
 import type { ChatScrollPosition } from "@/lib/chat-scroll-position";
 import type { ContextBreakdown } from "@/lib/context-breakdown";
-import { FileViewer, type FileReveal, type FileSelectionAttachment } from "./FileViewer";
+import type { FileReveal, FileSelectionAttachment } from "./FileViewer";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { ConfigButton } from "./SettingsUi";
 import { TabBar, type Tab } from "./TabBar";
@@ -55,6 +55,7 @@ import { ContextMeter } from "./ContextMeter";
 const loadSettingsPanel = () => import("./SettingsPanel").then((m) => m.SettingsPanel);
 const loadRoutinesView = () => import("./RoutinesView").then((m) => m.RoutinesView);
 const loadNotesView = () => import("./NotesView").then((m) => m.NotesView);
+const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false });
 const SettingsPanel = dynamic(loadSettingsPanel, { ssr: false });
 const RoutinesView = dynamic(loadRoutinesView, { ssr: false });
 const NotesView = dynamic(loadNotesView, { ssr: false });
@@ -3985,6 +3986,8 @@ export function AppShell() {
                         {buttons}
                       </div>
                     );
+                    const originId = selectedSession?.relation?.kind === "fork" ? selectedSession.relation.originSessionId : undefined;
+                    const origin = originId && sessionCatalog.find((row) => row.id === originId);
                     const sessionBlock = section(
                       translate("session.infoSection"),
                       totalActiveMs > 0 && (
@@ -3995,6 +3998,19 @@ export function AppShell() {
                       <div className="session-stats-table" style={{ gridTemplateColumns: "max-content minmax(0, 1fr)" }}>
                         {sessionStats.sessionName && (
                           <>{label(translate("session.name"))}{text(sessionStats.sessionName, sessionStats.sessionName)}</>
+                        )}
+                        {origin && (
+                          <>
+                            {label(translate("session.forkedFrom"))}
+                            <button
+                              type="button"
+                              className="session-stats-ellipsis session-origin"
+                              title={getSessionDisplayTitle(origin)}
+                              onClick={() => { closeTopPanel(); handleSelectSession(origin); }}
+                            >
+                              {getSessionDisplayTitle(origin)}
+                            </button>
+                          </>
                         )}
                         {selectedSession && displayWorkspacePath && (
                           <>

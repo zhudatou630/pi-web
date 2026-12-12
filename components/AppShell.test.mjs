@@ -458,10 +458,31 @@ for (const kind of ["adopt", "pick", "direct"]) {
   });
 }
 
-function openAgents(h) {
+function mountHeader(h) {
   const rect = () => ({ top: 0, bottom: 40, left: 0, width: 1100, right: 1100 });
   // The panel lays out against its mounted header and the trigger.
   h.find((node) => node.type === "div" && node.props.style?.background === "var(--bg)" && node.props.style?.flexShrink === 0 && node.props.ref).ref.current = { getBoundingClientRect: rect };
+  return rect;
+}
+
+test("session info links a fork to its current parent only while it is in the catalog", (t) => {
+  const parent = session("parent", "/repo", { name: "Source title" });
+  const copy = session("copy", "/repo", { relation: { kind: "fork", originSessionId: parent.id } });
+  const h = renderShell(t);
+  h.catalog([copy]); h.select(copy);
+  mountHeader(h);
+  h.chat().onSessionStatsChange({ sessionId: copy.id, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+  h.chat().onSessionStatsPanelOpen(); h.flush();
+  const link = () => h.find((node) => node.type === "button" && node.props.children === parent.name);
+  assert.equal(link(), undefined);
+  h.catalog([copy, parent]);
+  link().onClick(); h.flush();
+  assert.equal(h.sidebar().selectedSessionId, parent.id);
+  assert.equal(h.find((node) => node.props.id === "workspace-top-panel"), undefined);
+});
+
+function openAgents(h) {
+  const rect = mountHeader(h);
   h.find((node) => node.type.name === "AgentsTopBarButton").onToggle({ getBoundingClientRect: rect });
   h.flush();
   return h.find((node) => node.type.name === "AgentSessionPanel");

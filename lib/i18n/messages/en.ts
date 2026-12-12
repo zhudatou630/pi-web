@@ -533,6 +533,7 @@ export const enMessages = {
     "tools.defaultValue": "Default",
     "tools.guidelines": "Prompt guidelines",
     "session.name": "Name",
+    "session.forkedFrom": "Forked from",
     "session.directory": "Directory",
     "session.id": "ID",
     "session.user": "User",

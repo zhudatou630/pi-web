@@ -5,6 +5,7 @@ import { importSdkFile, loadSafeMcpTransport } from "./builtin-extensions";
 import { createProjectCommandBashOperations } from "./project-command-env";
 import { assertSafeMcpValues, resolvedMcpValues, type McpValueParsers } from "./mcp-transport";
 import type { McpEntry } from "./mcp-config-read";
+import { truncateText } from "./truncate-text";
 
 type Transport = ReturnType<McpTransportFactory>;
 interface Connection {
@@ -22,7 +23,7 @@ interface Runtime {
 }
 type ToolExposure = (config: McpEntry["config"], tool: string) => string;
 
-const firstLine = (value: unknown) => typeof value === "string" ? value.trim().split("\n", 1)[0]!.slice(0, 300) : undefined;
+const firstLine = (value: unknown) => typeof value === "string" ? truncateText(value.trim().split("\n", 1)[0]!, 300) : undefined;
 
 /** Tool facts with server-supplied fields type-checked: MCP validates names and schemas only. */
 function toolView(tool: Connection["tools"][number], entry: McpEntry, exposureOf: ToolExposure): McpToolView {
@@ -140,8 +141,8 @@ export async function checkSafeMcpServers(
         report.tools = connection?.tools.filter((tool) => typeof tool.name === "string")
           .map((tool) => toolView(tool, entry, sdkServers.getMcpToolExposure)) ?? [];
         if (connection?.hasResources) report.resources = true;
-        const instructions = connection?.instructions?.trim().split(/\n\s*\n/, 1)[0]?.slice(0, 1000);
-        if (instructions) report.instructions = instructions;
+        const instructions = connection?.instructions?.trim().split(/\n\s*\n/, 1)[0];
+        if (instructions) report.instructions = truncateText(instructions, 1000);
         return report;
       }));
       return { servers, errors: config.errors };

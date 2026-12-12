@@ -89,16 +89,21 @@ export async function loadSafeMcpTransport(): Promise<McpTransportFactory> {
   return safeMcpTransportFactory(factory, parsers, withProjectEnvironment);
 }
 
+type PendingMcpStart = { start?: (ctx: ExtensionContext) => Promise<void> };
+
 // Exported for the lifecycle test; keep the SDK's connection and tool-discovery logic intact.
-export function deferMcpStart(factory: ExtensionFactory): ExtensionFactory {
+export function deferMcpStart(factory: ExtensionFactory, pending: PendingMcpStart = {}): ExtensionFactory {
   return (pi) => {
     let startHandler: ExtensionHandler<ExtensionEvent, unknown> | undefined;
     let started = false;
     const start = async (ctx: ExtensionContext) => {
       if (started) return;
       started = true;
+      delete pending.start;
       await startHandler?.({ type: "session_start", reason: "startup" }, ctx);
     };
+    // Replaced built-ins still run their factories, but never receive session_start.
+    pi.on("session_start", () => { pending.start = start; });
     return factory(new Proxy(pi, {
       get(target, property) {
         if (property === "on") return (event: string, handler: ExtensionHandler<ExtensionEvent, unknown>) => {
@@ -111,7 +116,12 @@ export function deferMcpStart(factory: ExtensionFactory): ExtensionFactory {
             if (event.type === "before_agent_start") await start(ctx);
             if (event.type === "mcp_servers_change" && !started) return;
             try { return await handler(event, ctx); }
-            finally { if (event.type === "session_shutdown") started = false; }
+            finally {
+              if (event.type === "session_shutdown") {
+                started = false;
+                delete pending.start;
+              }
+            }
           }]);
         };
         if (property === "registerCommand") return (name: string, command: Parameters<ExtensionAPI["registerCommand"]>[1]) => {
@@ -146,15 +156,23 @@ export interface SubagentMcpOptions {
   configCwd: string;
 }
 
-export async function createBuiltinExtensions(subagent?: SubagentMcpOptions): Promise<InlineExtension[]> {
+export async function createBuiltinExtensions(subagent?: SubagentMcpOptions, sideChat = false): Promise<InlineExtension[]> {
   const [createTransport, validator, parsers] = await Promise.all([
     loadSafeMcpTransport(), importSdkFile<McpConfigValidator>("core/mcp-servers.js"),
     importSdkFile<McpValueParsers>("core/resolve-config-value.js"),
   ]);
+  const pending: PendingMcpStart = {};
   return [
     // A child uses its parent's model runtime: no provider extension.
     ...(subagent ? [] : [llamaCppExtension]),
-    { name: "codemode", factory: createCodemodeExtension(), replaceable: true, builtin: true },
+    {
+      name: "codemode", replaceable: true, builtin: true,
+      factory(pi) {
+        // Pi 1.10 snapshots pending namespaces in codemode's before_agent_start, before MCP's own hook.
+        pi.on("before_agent_start", (_, ctx) => pending.start?.(ctx));
+        return createCodemodeExtension({ models: !sideChat })(pi);
+      },
+    },
     { name: "tool-search", factory: createToolSearchExtension(), replaceable: true, builtin: true },
     // The OAuth page must open in the user's browser, not on the server: the URL is
     // shown through ui.notify and the redirect URL is pasted back through ui.input.
@@ -178,7 +196,7 @@ export async function createBuiltinExtensions(subagent?: SubagentMcpOptions): Pr
           const projectRoot = entry.override || entry.scope === "project" ? dirname(dirname(path)) : undefined;
           editMcpConfigFileSync(path, (servers) => patchMcpServer(servers, entry.name, patch), projectRoot);
         },
-      })),
+      }), pending),
       replaceable: true,
       builtin: true,
     },

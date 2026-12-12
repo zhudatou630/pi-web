@@ -83,7 +83,7 @@ export const ModelSelector = memo(function ModelSelector({
   const listboxId = useId();
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
-  const [anchorLayout, setAnchorLayout] = useState<{ rect: MenuRect; viewportWidth: number; viewportHeight: number } | null>(null);
+  const [anchorLayout, setAnchorLayout] = useState<{ rect: MenuRect; viewportLeft: number; viewportTop: number; viewportWidth: number; viewportHeight: number } | null>(null);
   // The row whose effort list is open, beside the menu (`flyout`) or in its place.
   const [effort, setEffort] = useState<{ index: number; flyout: MenuRect | null; panel: MenuRect | null } | null>(null);
   const [effortActive, setEffortActive] = useState(-1);
@@ -132,10 +132,15 @@ export const ModelSelector = memo(function ModelSelector({
   const updateAnchor = useCallback(() => {
     const rect = rectOf(buttonRef.current);
     if (!rect) return;
+    // A pinch-zoom pan moves only these offsets: fixed coordinates and the trigger's rect stay put.
+    const viewportLeft = window.visualViewport?.offsetLeft ?? 0;
+    const viewportTop = window.visualViewport?.offsetTop ?? 0;
     const viewportWidth = window.visualViewport?.width ?? window.innerWidth;
     const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
     setAnchorLayout((previous) => (
       previous
+      && previous.viewportLeft === viewportLeft
+      && previous.viewportTop === viewportTop
       && previous.viewportWidth === viewportWidth
       && previous.viewportHeight === viewportHeight
       && previous.rect.top === rect.top
@@ -144,7 +149,7 @@ export const ModelSelector = memo(function ModelSelector({
       && previous.rect.bottom === rect.bottom
       && previous.rect.width === rect.width
         ? previous
-        : { rect, viewportWidth, viewportHeight }
+        : { rect, viewportLeft, viewportTop, viewportWidth, viewportHeight }
     ));
   }, []);
 
@@ -383,28 +388,36 @@ export const ModelSelector = memo(function ModelSelector({
       </button>
 
       {open && anchorLayout && (() => {
-        const { rect: anchorRect, viewportHeight, viewportWidth } = anchorLayout;
-        const spaceAbove = anchorRect.top - 8;
-        const spaceBelow = viewportHeight - anchorRect.bottom - 8;
-        const openAbove = placement === "up" || spaceAbove > spaceBelow;
-        const maxHeight = Math.max(120, Math.min(openAbove ? spaceAbove : spaceBelow, viewportHeight * 0.6));
-        const verticalPosition = openAbove
-          ? { bottom: viewportHeight - anchorRect.top + 6 }
-          : { top: anchorRect.bottom + 6 };
+        const { rect: anchorRect, viewportLeft, viewportTop, viewportHeight, viewportWidth } = anchorLayout;
+        // Fixed coordinates belong to the layout viewport, which a zoom (or an iOS keyboard) leaves larger
+        // than the visible part: measure from the visible edges, clamp a trigger outside them, and hang an
+        // upward panel from `top`, since `bottom` would count from the hidden layout edge.
+        const visibleBottom = viewportTop + viewportHeight;
+        const triggerTop = Math.min(anchorRect.top, visibleBottom);
+        const triggerBottom = Math.max(anchorRect.bottom, viewportTop);
+        const spaceAbove = triggerTop - viewportTop - 8;
+        const spaceBelow = visibleBottom - triggerBottom - 8;
+        const openAbove = (placement === "up" && spaceAbove >= 120) || spaceAbove > spaceBelow;
+        const maxHeight = Math.min(openAbove ? spaceAbove : spaceBelow, Math.max(120, viewportHeight * 0.6));
+        const verticalPosition: CSSProperties = openAbove
+          ? { top: triggerTop - 6, transform: "translateY(-100%)" }
+          : { top: triggerBottom + 6 };
         // Size to the longest name on every screen; a full-width sheet made short names float.
-        const left = Math.max(8, anchorRect.left);
         const drilled = effortOpen && !effort?.flyout;
         // The effort list keeps the model list's width, so the menu does not jump.
-        const minWidth = Math.max(anchorRect.width, drilled ? effort?.panel?.width ?? 0 : 0);
-        const horizontalPosition: CSSProperties = { left, width: "max-content", minWidth, maxWidth: viewportWidth - left - 8 };
+        const minWidth = Math.min(Math.max(anchorRect.width, drilled ? effort?.panel?.width ?? 0 : 0), viewportWidth - 16);
+        const visibleRight = viewportLeft + viewportWidth;
+        const left = Math.max(viewportLeft + 8, Math.min(anchorRect.left, visibleRight - 8 - minWidth));
+        const horizontalPosition: CSSProperties = { left, width: "max-content", minWidth, maxWidth: visibleRight - left - 8 };
 
         // Beside the menu, level with its row; flipped left or upward when the viewport ends.
         const flyoutStyle = effortOpen && effort?.flyout && effort.panel
           ? computeFlyoutStyle({
             panel: effort.panel,
             row: effort.flyout,
-            viewportWidth,
-            viewportHeight,
+            viewportWidth: document.documentElement.clientWidth,
+            viewportHeight: document.documentElement.clientHeight,
+            visible: window.visualViewport,
             estimatedWidth: FLYOUT_SPACE,
             estimatedHeight: FLYOUT_CAPTION + 8 + openLevels!.length * 26,
             topOffset: FLYOUT_CAPTION,

@@ -91,6 +91,22 @@ function renderSidebar(t, options = {}) {
   };
 }
 
+for (const listed of [true, false]) test(`early running poll waits for the initial catalog (listed: ${listed})`, async (t) => {
+  const first = Promise.withResolvers();
+  let pending = true;
+  const h = renderSidebar(t, {
+    poll: { runningSessionIds: ["root"] },
+    respond: ({ url }) => pending && url === "/api/sessions" && first.promise,
+  });
+  const reads = () => h.requests.filter(({ url }) => url === "/api/sessions").length;
+  await h.settled();
+  assert.equal(reads(), 1);
+  pending = false;
+  first.resolve(Response.json({ sessions: listed ? [session("root")] : [], sessionListVersion: 1, pinnedSessionIds: [], projectOrder: ["/p"] }));
+  await h.settled();
+  assert.equal(reads(), listed ? 1 : 2);
+});
+
 test("a folded group shows only its most urgent state as one dot, without counts", () => {
   const render = (activity, props = {}) => ssr(SessionActivitySummary, { activity, ...props });
   const base = { awaiting: 0, running: 0, unread: 0, error: 0, keepalive: 0 };

@@ -26,7 +26,9 @@ function picker(t, props, { fine = false } = {}) {
   const frames = new Map();
   let frame = 0;
   Object.assign(globalThis, {
-    window, document: Object.assign(new EventTarget(), { getElementById: () => rect(300) }),
+    window, document: Object.assign(new EventTarget(), {
+      documentElement: { clientWidth: 1200, clientHeight: 800 }, getElementById: () => rect(300),
+    }),
     requestAnimationFrame: (fn) => { frames.set(++frame, fn); return frame; },
     cancelAnimationFrame: (id) => frames.delete(id),
   });
@@ -223,6 +225,16 @@ test("fine pointer: hovering a row opens its effort list beside the menu, level 
   assert.deepEqual(calls.model, [["a", "other"]], "clicking the row picks the model with its own level");
 });
 
+test("Safari pinch zoom: the effort flyout anchors to the layout viewport, not the smaller window", (t) => {
+  const { state } = effortPicker(t, {}, { fine: true });
+  state.click();
+  window.visualViewport = { offsetLeft: 0, offsetTop: 10, width: 540, height: 340 };
+  state.resizeViewport(540, 340);
+  state.act(() => state.options()[1].props.onPointerEnter({ nativeEvent: { pointerType: "mouse" } }));
+  const flyout = state.find((node) => node.props["aria-label"] === "modelSelector.thinking")[0];
+  assert.equal(flyout.props.style.bottom, 800 - 326 - 4);
+});
+
 test("a hover-opened flyout leaves the arrow keys on the models until → enters it", (t) => {
   const { state } = effortPicker(t, {}, { fine: true });
   state.click();
@@ -266,4 +278,23 @@ test("viewport resize updates open menu placement even when trigger rect stays u
   state.resizeViewport(1200, 360);
   const shrunkAgain = state.find((node) => node.props.className === "menu-surface is-scrolling")[0].props.style;
   assert.equal(shrunkAgain.maxHeight, 216);
+});
+
+test("a pinch-zoomed page keeps the menu inside the visible part, and a pure pan moves it", (t) => {
+  const options = [{ provider: "p", modelId: "a", name: "A" }];
+  const state = picker(t, { options, value: options[0], onChange() {} });
+  const style = () => state.find((node) => node.props.className === "menu-surface is-scrolling")[0].props.style;
+  const place = ({ top, left, maxHeight, maxWidth, transform }) => ({ top, left, maxHeight, maxWidth, transform });
+  state.click();
+  assert.deepEqual(place(style()), { top: 594, left: 10, maxHeight: 480, maxWidth: 1182, transform: "translateY(-100%)" }, "100%: hangs above the trigger as before");
+
+  // 2x zoom panned right and down: the trigger (x 10..210, y 600..634) is left of the visible part.
+  window.visualViewport = { offsetLeft: 400, offsetTop: 350, width: 600, height: 400 };
+  state.resizeViewport(1200, 800);
+  assert.deepEqual(place(style()), { top: 594, left: 408, maxHeight: 240, maxWidth: 584, transform: "translateY(-100%)" });
+
+  // Same size, only the offsets move; the trigger now lies below the visible part.
+  window.visualViewport = { offsetLeft: 0, offsetTop: 0, width: 600, height: 400 };
+  state.resizeViewport(1200, 800);
+  assert.deepEqual(place(style()), { top: 394, left: 10, maxHeight: 240, maxWidth: 582, transform: "translateY(-100%)" });
 });

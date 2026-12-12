@@ -9,6 +9,7 @@ import { getSessionDisplayTitle } from "./session-display-title";
 import { isUnnamedSideChat } from "./session-family";
 import { SIDE_CHAT_TYPE } from "./side-chat";
 import { skillExpansionToCommand } from "./slash-display";
+import { truncateText, truncateTextStart } from "./truncate-text";
 import { workspaceKeyOf } from "./workspace-key";
 
 const MAX_FILES = 500;
@@ -160,9 +161,9 @@ function buildMessageSnippet(
     session,
     ...(navigable && message.entryId !== undefined ? { entryId: message.entryId } : {}),
     ...(navigable ? { blockIndex: matchedBlock!.blockIndex } : {}),
-    before: (start > 80 ? "..." : "") + text.slice(Math.max(0, start - 80), start).replace(/\s+/g, " ").trimStart(),
+    before: (start > 80 ? "..." : "") + truncateTextStart(text.slice(0, start), 80).replace(/\s+/g, " ").trimStart(),
     match: match[0].replace(/\s+/g, " "),
-    after: text.slice(end, end + 80).replace(/\s+/g, " ").trimEnd() + (end + 80 < text.length ? "..." : ""),
+    after: truncateText(text.slice(end), 80).replace(/\s+/g, " ").trimEnd() + (end + 80 < text.length ? "..." : ""),
   };
 }
 

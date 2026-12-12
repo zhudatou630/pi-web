@@ -33,6 +33,8 @@ export interface ComputeFlyoutStyleOptions {
   row: MenuRect;
   viewportWidth: number;
   viewportHeight: number;
+  /** Fixed right/bottom offsets still use the layout viewport, even when only part is visible. */
+  visible?: Pick<VisualViewport, "offsetLeft" | "offsetTop" | "width" | "height"> | null;
   /** Minimum horizontal space required before flipping to the opposite side. */
   estimatedWidth?: number;
   /** Approximate flyout height used to decide whether to align from the row's bottom instead. */
@@ -56,6 +58,7 @@ export function computeFlyoutStyle({
   row,
   viewportWidth,
   viewportHeight,
+  visible,
   estimatedWidth = 160,
   estimatedHeight = 140,
   topOffset = 0,
@@ -65,18 +68,22 @@ export function computeFlyoutStyle({
   maxHeight,
   zIndex = 501,
 }: ComputeFlyoutStyleOptions): CSSProperties {
-  const spaceRight = viewportWidth - (panel.right + gap) - margin;
-  const spaceLeft = panel.left - gap - margin;
+  const left = visible?.offsetLeft ?? 0;
+  const top = visible?.offsetTop ?? 0;
+  const right = left + (visible?.width ?? viewportWidth);
+  const bottom = top + (visible?.height ?? viewportHeight);
+  const spaceRight = right - (panel.right + gap) - margin;
+  const spaceLeft = panel.left - gap - margin - left;
   const placeRight = spaceRight >= estimatedWidth || spaceRight >= spaceLeft;
 
   const horizontal: CSSProperties = placeRight
-    ? { left: panel.right + gap, maxWidth: Math.max(minWidth, spaceRight) }
-    : { right: Math.max(margin, viewportWidth - panel.left + gap), maxWidth: Math.max(minWidth, spaceLeft) };
+    ? { left: Math.max(left + margin, panel.right + gap), maxWidth: Math.max(minWidth, spaceRight) }
+    : { right: Math.max(viewportWidth - right + margin, viewportWidth - panel.left + gap), maxWidth: Math.max(minWidth, spaceLeft) };
 
   const idealTop = row.top - 4 - topOffset;
-  const vertical: CSSProperties = idealTop + estimatedHeight > viewportHeight - margin
-    ? { bottom: Math.max(margin, viewportHeight - row.bottom - 4) }
-    : { top: Math.max(margin, idealTop) };
+  const vertical: CSSProperties = idealTop + estimatedHeight > bottom - margin
+    ? { bottom: Math.max(viewportHeight - bottom + margin, viewportHeight - row.bottom - 4) }
+    : { top: Math.max(top + margin, idealTop) };
 
   return {
     position: "fixed",

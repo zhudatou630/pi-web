@@ -174,6 +174,44 @@ test("all handshakes reload persisted steps and clear stale partials", async (t)
   for (const empty of [[], undefined]) assert.deepEqual(handshakePhase(empty), { kind: "waiting_model" });
 });
 
+test("a slow mount history cannot attach its parallel state read to a later run", async (t) => {
+  const f = browser(t), held = Promise.withResolvers();
+  f.server.history = () => f.count("history") === 1 ? held.promise : Response.json(f.server.snapshot);
+  f.server.live = () => Response.json(status({ systemPrompt: "old", isCompacting: true }));
+  const view = f.mount();
+  f.ready(); f.emit(evt("agent_start"));
+  held.resolve(Response.json(f.server.snapshot)); await f.flush();
+  assert.equal(view.result.systemPrompt, null);
+  assert.equal(view.result.isCompacting, false);
+});
+
+test("a reconnect settles a run that ended offline at once; an older read never replaces newer history", async (t) => {
+  const f = await opened(t), final = [user(), { ...assistant(), content: [{ type: "text", text: "final" }] }];
+  f.emit(evt("agent_start")); f.transcript([user()]);
+  const old = f.server.history(), held = Promise.withResolvers();
+  f.server.history = () => held.promise; f.ready({ isStreaming: true });
+  f.transcript(final); f.server.history = () => Response.json(f.server.snapshot);
+  f.ready(); await f.flush();
+  assert.equal(f.get().agentRunning, false);
+  assert.deepEqual(f.ends, [{ aborted: false, subagentsActive: false }]);
+  held.resolve(old); await f.flush();
+  assert.deepEqual(f.get().messages, final);
+});
+
+for (const phase of ["unsent prompt", "prompt in flight", "retry", "compaction"]) test(`a reconnect keeps a run that is not over: ${phase}`, async (t) => {
+  const f = browser(t), post = Promise.withResolvers();
+  f.server.command = (c) => c.type === "prompt" ? post.promise : reply({});
+  const view = phase === "unsent prompt" ? draft(f) : f.mount();
+  if (phase !== "unsent prompt") f.ready();
+  await f.flush();
+  if (phase.includes("prompt")) void view.result.handleSend("keep me");
+  else { f.emit(evt("agent_start")); f.server.status = status({ [phase === "retry" ? "isPromptRunning" : "isCompacting"]: true }); }
+  await f.flush(); f.ready(); await f.flush();
+  assert.equal(view.result.agentRunning, true);
+  assert.equal(f.count("agent"), phase.includes("prompt") ? 0 : 1);
+  if (phase === "unsent prompt") assert.deepEqual(f.commands().map((c) => c.type), ["prompt"]);
+});
+
 test("page restoration replaces half-open visible streams; hidden online only reconciles; unmount removes listeners", async (t) => {
   const f = await opened(t);
   for (const [target, event] of [[f.window, "pageshow"], [f.document, "visibilitychange"], [f.window, "online"]]) {
@@ -232,7 +270,7 @@ for (const outcome of ["busy", "aborted", "children", "run", "session", "unmount
   f.emit(evt("agent_start")); f.emit(evt("compaction_start")); f.online();
   const request = f.requests.at(-1);
   assert.equal(request.url.searchParams.get("systemPrompt"), "0");
-  if (outcome === "run") { f.ready(); f.emit(evt("agent_start")); }
+  if (outcome === "run") { f.ready({ isStreaming: true }); f.emit(evt("agent_start")); }
   if (outcome === "session") f.get().sessionIdRef.current = "other";
   if (outcome === "unmount") f.view.stop();
   if (outcome === "network") pending.reject(new Error("offline"));
@@ -756,6 +794,7 @@ for (const edge of ["before switch", "during switch", "while pending", "fresh hi
   const read = Promise.withResolvers(), live = Promise.withResolvers(), command = Promise.withResolvers(), reads = f.count("history");
   const old = Response.json({ ...f.server.snapshot, context: context([assistant(), user("recovered", 3)], ["2", "3"], { hasMore: true, thinkingLevel: "high" }) });
   f.server.history = () => read.promise; f.server.live = () => live.promise; f.server.command = () => command.promise;
+  f.server.status = status({ isStreaming: true });
   f.emit(evt("agent_start"));
   const issueOld = () => edge === "old context page" ? f.get().loadContext(f.sid, null) : ["old 404", "late live state", "same-version live state"].includes(edge) ? f.get().retryLoadSession() : f.ready();
   f.server.page = () => read.promise;
@@ -837,6 +876,7 @@ test("completion always refreshes AppShell, but only a settled, non-aborted run 
   const f = browser(t), playDoneSound = t.mock.fn(), notified = [];
   f.document.documentElement.classList = { toggle() {} };
   f.document.querySelectorAll = () => [{ removeAttribute() {} }];
+  f.document.querySelector = () => null;
   const notification = class { static permission = "granted"; constructor(title) { notified.push(title); } };
   f.window.Notification = globalThis.Notification = notification;
   t.after(() => { delete globalThis.Notification; });

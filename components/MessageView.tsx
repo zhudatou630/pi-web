@@ -33,6 +33,7 @@ import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { getToolPreview } from "@/lib/tool-preview";
 import { readAgyTodoPlan, type AgyTodoPlan } from "@/lib/agy-todo";
 import { stripAnsi } from "@/lib/ansi";
+import { truncateText } from "@/lib/truncate-text";
 import { formatMessageCost, getAssistantErrorMessage, getThinkingPreview, thinkingDurationSeconds, isEmptyThinkingBlock, isAssistantAborted, isAssistantTruncated, isSubagentNotificationMessage, splitThinkingPieces } from "@/lib/message-display";
 import { parseUnifiedPatch, unifiedDiffRows, type SplitDiffCell, type SplitDiffFile } from "@/lib/patch";
 import { editPreview } from "@/lib/edit-preview";
@@ -1550,7 +1551,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
         ) : previewPath && preview.text ? (
           <ToolPathPreview path={previewPath} cwd={cwd} />
         ) : (
-          <span className="step-preview">{task?.slice(0, 120) ?? preview.text}</span>
+          <span className="step-preview">{task === undefined ? preview.text : truncateText(task, 120)}</span>
         )}
         {headerExtra}
       </>}
@@ -2478,7 +2479,7 @@ function formatCustomType(type: string): string {
 
 function previewText(text: string): string {
   const normalized = text.replace(/\s+/g, " ").trim();
-  return normalized.length > 140 ? `${normalized.slice(0, 140)}...` : normalized;
+  return normalized.length > 140 ? `${truncateText(normalized, 140)}...` : normalized;
 }
 
 

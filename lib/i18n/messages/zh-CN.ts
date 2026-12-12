@@ -537,6 +537,7 @@ export const zhCNLocale: LocalePlugin = {
     "tools.defaultValue": "默认值",
     "tools.guidelines": "提示词规则",
     "session.name": "名称",
+    "session.forkedFrom": "分叉自",
     "session.directory": "目录",
     "session.id": "ID",
     "session.user": "用户",
