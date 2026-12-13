@@ -1,3 +1,5 @@
+import { HISTORY_SHARE_SCRIPT, shareableSessionId } from "./session-share.ts";
+
 // Keep this list in sync with handleViewFullHistory (covered by the skin test).
 export const EXPORT_SKIN_VARS = [
   "bg", "bg-panel", "bg-hover", "bg-selected", "border", "text", "text-muted",
@@ -213,6 +215,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .tool-image, .message-image, .markdown-content img { max-height: min(60vh, 420px); border-radius: var(--ui-radius-md); }
 .copy-link-btn { border-color: var(--border); border-radius: var(--ui-radius-sm); }
 .copy-link-btn:hover, .copy-link-btn.copied { background: linear-gradient(var(--bg-selected), var(--bg-selected)), var(--container-bg); color: var(--text); border-color: var(--border); }
+#pi-web-share-fallback { border: 1px solid var(--border); border-radius: var(--ui-radius-lg); background: var(--bg); color: var(--text); padding: 16px; max-width: min(520px, calc(100vw - 32px)); }
+#pi-web-share-fallback textarea { width: 100%; min-height: 88px; box-sizing: border-box; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; border: 1px solid var(--border); border-radius: var(--ui-radius-sm); background: var(--bg-subtle); color: var(--text); padding: 8px; }
+#pi-web-share-fallback button { margin-top: 10px; min-height: 28px; }
 .image-modal { display: none; position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,0.7); align-items: center; justify-content: center; }
 .image-modal.open { display: flex; }
 #modal-image { max-width: 95vw; max-height: 95dvh; border-radius: var(--ui-radius-md); }
@@ -243,8 +248,10 @@ export const EXPORT_SKIN_SCRIPT = `(function(){
   } catch (_) { /* Missing or malformed hashes use the system color scheme. */ }
 })();`;
 
-export function skinExportHtml(html: string): string {
+export function skinExportHtml(html: string, sessionId?: string | null): string {
+  const id = shareableSessionId(sessionId);
+  const meta = id ? `<meta name="pi-web-session-id" content="${id}">` : "";
   return html
     .replace(/<title>[^<]*<\/title>/i, '<title>Pi Web · Full history</title>')
-    .replace(/<\/head>/i, `<style id="pi-web-export-skin">${EXPORT_SKIN_CSS}</style><script>${EXPORT_SKIN_SCRIPT}</script></head>`);
+    .replace(/<\/head>/i, `<style id="pi-web-export-skin">${EXPORT_SKIN_CSS}</style>${meta}<script>${EXPORT_SKIN_SCRIPT}</script><script>${HISTORY_SHARE_SCRIPT}</script></head>`);
 }

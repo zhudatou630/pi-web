@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { getSessionEntries, readSessionHeader, resolveSessionPath } from "@/lib/session-reader";
 import { buildSessionMarkdown } from "@/lib/session-export-markdown";
 import { skinExportHtml } from "@/lib/export-html-skin";
+import { htmlExportDisplaysInline, shareableSessionId } from "@/lib/session-share";
 
 const execFileAsync = promisify(execFile);
 
@@ -93,7 +94,6 @@ export async function GET(
 ) {
   const { id } = await params;
   const searchParams = new URL(req.url).searchParams;
-  const inline = searchParams.get("inline") === "1";
   const format = searchParams.get("format");
 
   try {
@@ -133,10 +133,12 @@ export async function GET(
       await exportSession(filePath, outputPath);
 
       const html = readFileSync(outputPath, "utf8");
-      return new Response(skinExportHtml(html), {
+      const sessionId = shareableSessionId(readSessionHeader(filePath)?.id) ?? shareableSessionId(id);
+      return new Response(skinExportHtml(html, sessionId), {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
-          "Content-Disposition": getContentDisposition(fileName, inline),
+          // A copy-link deep link omits inline=1; still render it, or the share downloads a file.
+          "Content-Disposition": getContentDisposition(fileName, htmlExportDisplaysInline(searchParams)),
           "Cache-Control": "no-cache, no-transform",
           "Content-Security-Policy": "frame-ancestors 'none'",
           "X-Content-Type-Options": "nosniff",
