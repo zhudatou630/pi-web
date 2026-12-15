@@ -947,7 +947,7 @@ test("completed agy_edit falls back to recorded multi-edit hunks when ACP suppli
   assert.match(html, /diff omitted: 50000 chars/);
 });
 
-test("collapsed ToolCallBlock keeps command copyable while expanded view shows full multi-block results and streamed patches", () => {
+test("ToolCallBlock previews the command and expands to show full multi-block results and streamed patches", () => {
   const bashProps = {
     block: { type: "toolCall", toolCallId: "b1", toolName: "bash", input: { command: "echo secret-cmd" } },
     result: {
@@ -958,7 +958,8 @@ test("collapsed ToolCallBlock keeps command copyable while expanded view shows f
     },
   };
   const folded = renderComponent(ToolCallBlock, bashProps);
-  assert.match(folded, /Copy command/);
+  assert.match(folded, /echo secret-cmd/);
+  assert.doesNotMatch(folded, /data-step-action/);
   assert.doesNotMatch(folded, /first line/);
   assert.doesNotMatch(folded, /second line/);
 

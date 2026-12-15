@@ -39,7 +39,7 @@ function sessionTitle(session: SessionInfo): string {
 /** Most subagents use the default profile; naming it on every row only crowds out the model. */
 const DEFAULT_SUBAGENT_PROFILE = "general-purpose";
 
-// Running is the sidebar's gray breathing dot with a dim word: blue means unread (docs/ui.md, Session state).
+// Running uses the sidebar's gray breathing dot; blue means unread.
 function statusColor(status: SubagentSessionStatus): string {
   if (status === "failed") return "var(--danger)";
   if (status === "aborted") return "var(--warning)";
@@ -115,6 +115,7 @@ function AgentRow({
   const relation = session.relation?.kind === "subagent" ? session.relation : null;
   const side = session.relation?.kind === "side";
   const status = sessionStatus(session, running);
+  const statusLabel = t(STATUS_KEYS[status]);
   const sidePrefix = t("session.sideNamePrefix");
   const title = displayTitle ?? sessionTitle(session);
   // The row icon already says "side chat"; the name's prefix only crowds out the question.
@@ -168,12 +169,11 @@ function AgentRow({
           {secondary}
         </span>
       </span>
-      <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, whiteSpace: "nowrap" }}>
+      <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
         {/* Completed is the resting state of every row (and all a chat can be when idle): only other states are shown. */}
         {status !== "completed" && (
-          <span style={{ display: "flex", alignItems: "center", gap: 6, color: statusColor(status) }}>
+          <span role="img" title={statusLabel} aria-label={statusLabel} style={{ display: "flex", color: statusColor(status) }}>
             <StatusIcon status={status} />
-            <span>{t(STATUS_KEYS[status])}</span>
           </span>
         )}
         {/* With deletable rows the check moves to the row's trailing slot, shared with Delete. */}

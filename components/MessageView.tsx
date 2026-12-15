@@ -1438,7 +1438,6 @@ function isSubagentToolDetails(value: unknown): value is SubagentToolDetails {
 export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun, duration, startTime, live, clock, cwd, sessionId, onOpenFile, onOpenSession, defaultExpanded = false, label, labelTitle, headerExtra, footer }: { block: ToolCallContent; result?: ToolResultMessage; notRun?: boolean; duration?: number; startTime?: number; live?: boolean; clock?: ToolClock; cwd?: string; sessionId?: string; onOpenFile?: (filePath: string) => void; onOpenSession?: (sessionId: string) => void; defaultExpanded?: boolean; label?: ReactNode; labelTitle?: string; headerExtra?: ReactNode; footer?: ReactNode }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [commandCopied, setCommandCopied] = useState(false);
   const [failedPreviewSrc, setFailedPreviewSrc] = useState<string | null>(null);
   const writtenText = expanded ? getWrittenFileText(block) : null;
   const inputStr = expanded ? (writtenText ?? getToolCallInputText(block)) : "";
@@ -1446,15 +1445,6 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
     ? block.rawInput === undefined ? block.input : parseStreamingJson<unknown>(block.rawInput)
     : undefined, [expanded, block.rawInput, block.input]);
   const isStreamingInput = block.rawInput !== undefined;
-  // The full command, not the clipped header preview; copyable while the row stays folded.
-  const commandText = !isStreamingInput && typeof block.input?.command === "string" && block.input.command.trim() ? block.input.command : undefined;
-  const copyCommand = () => {
-    if (!commandText) return;
-    copyText(commandText).then(() => {
-      setCommandCopied(true);
-      setTimeout(() => setCommandCopied(false), 1500);
-    }, () => {});
-  };
   // A command-only input is already the header preview; the expanded body shows it as typed, not as JSON.
   const shellCommand = isStreamingInput ? undefined : getShellCommand(block);
   // A codemode script is shown as written, not as an escaped JSON string.
@@ -1556,18 +1546,6 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
         {headerExtra}
       </>}
       actions={<>
-        {commandText && (
-          <StepActionButton
-            data-copied={commandCopied ? "true" : undefined}
-            onClick={copyCommand}
-            title={commandCopied ? t("i18n.copied") : t("chat.copyCommand")}
-            aria-label={commandCopied ? t("i18n.copied") : t("chat.copyCommand")}
-          >
-            <Icon size={12}>
-              {commandCopied ? <polyline points="20 6 9 17 4 12" /> : <CopyGlyph />}
-            </Icon>
-          </StepActionButton>
-        )}
         {openablePath && onOpenFile && (
           <StepActionButton
             onClick={() => onOpenFile(openablePath)}
