@@ -3088,53 +3088,27 @@ export function SessionItem({
             </span>
           </div>
 
-          {!selection && !session.transient && (onTogglePin || onOpenInNewTab) && (
+          {!selection && !session.transient && onTogglePin && (
             <div className="session-row-actions">
-              {onTogglePin && (
-                <button
-                  type="button"
-                  className="session-row-pin"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onTogglePin();
-                  }}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  title={t(isPinned ? "sidebar.unpinSession" : "sidebar.pinSession")}
-                  aria-label={t(isPinned ? "sidebar.unpinSession" : "sidebar.pinSession")}
-                  aria-pressed={isPinned}
-                  style={{
-                    display: "flex", alignItems: "center", justifyContent: "center",
-                    width: 20, height: 20, padding: 0,
-                    border: "none", borderRadius: 4, cursor: "pointer", flexShrink: 0,
-                  }}
-                >
-                  <PinIcon size={13} />
-                </button>
-              )}
-              {onOpenInNewTab && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenInNewTab();
-                  }}
-                  title={t("chatTabs.openInNewTab", { defaultValue: "在新标签页打开" })}
-                  aria-label={t("chatTabs.openInNewTab", { defaultValue: "在新标签页打开" })}
-                  className="session-row-open"
-                  style={{
-                    display: "flex", alignItems: "center", justifyContent: "center",
-                    width: 20, height: 20, padding: 0,
-                    border: "none", borderRadius: 4,
-                    cursor: "pointer", flexShrink: 0,
-                  }}
-                >
-                  <Icon size={13}>
-                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                    <polyline points="15 3 21 3 21 9" />
-                    <line x1="10" y1="14" x2="21" y2="3" />
-                  </Icon>
-                </button>
-              )}
+              <button
+                type="button"
+                className="session-row-pin"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onTogglePin();
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+                title={t(isPinned ? "sidebar.unpinSession" : "sidebar.pinSession")}
+                aria-label={t(isPinned ? "sidebar.unpinSession" : "sidebar.pinSession")}
+                aria-pressed={isPinned}
+                style={{
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  width: 20, height: 20, padding: 0,
+                  border: "none", borderRadius: 4, cursor: "pointer", flexShrink: 0,
+                }}
+              >
+                <PinIcon size={13} />
+              </button>
             </div>
           )}
         </>

@@ -195,8 +195,8 @@ test("icon buttons rest at --text-dim and row hover never darkens actions", asyn
   for (const selector of [
     ".ghost-icon-button", ".file-viewer-icon-button", ".file-row-action", ".session-copy-btn",
     ".config-close-button", ".chat-input-queue-recall", ".message-action-button", ".markdown-table-copy",
-    ".markdown-code-action", "[data-step-action]", ".session-row-pin,\n.session-row-open",
+    ".markdown-code-action", "[data-step-action]", ".session-row-pin",
   ]) assert.equal(restColor(selector), "var(--text-dim)", selector);
-  assert.doesNotMatch(css, /\.session-list-row:[^{]*(\.session-row-pin|\.session-row-open)[^{]*\{[^}]*color:/);
+  assert.doesNotMatch(css, /\.session-list-row:[^{]*\.session-row-pin[^{]*\{[^}]*color:/);
   assert.doesNotMatch(css, /\.step-head:[^{]*\[data-step-action\][^{]*\{[^}]*color:/);
 });

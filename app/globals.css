@@ -1322,14 +1322,13 @@ span.token.table { display: inline; }
   .session-list-row:hover .session-row-actions { position: static; opacity: 1; pointer-events: auto; }
   .session-list-row:has(.session-row-actions):hover .session-row-meta { display: none; }
 }
-.session-row-pin,
-.session-row-open {
+.session-row-pin {
   background: transparent;
   color: var(--text-dim);
   transition: opacity var(--motion-fast), background var(--motion-fast), color var(--motion-fast);
 }
 @media (hover: hover) {
-  :is(.session-row-pin, .session-row-open):hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+  .session-row-pin:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 }
 .session-list-row > button:focus-visible { outline: none; }
 .session-list-row:has(> button:focus-visible) { outline: auto; outline-offset: -2px; }
