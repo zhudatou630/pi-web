@@ -401,6 +401,9 @@ a.models-hint:hover { color: var(--accent); }
 .models-auth-actions { display: inline-flex; gap: 8px; }
 .models-auth-flow { display: flex; flex-direction: column; gap: 8px; }
 .models-auth-flow .models-hint { margin: 0; }
+.agy-login-flow { padding: 0 8px; }
+.agy-login-flow .models-auth-actions { flex-wrap: wrap; }
+.agy-login-footer { margin-left: auto; }
 .models-auth-options { display: flex; flex-direction: column; gap: 6px; }
 .models-auth-option { justify-content: flex-start; }
 .models-device-code { align-self: flex-start; padding: 6px 12px; border-radius: var(--ui-radius-md); background: var(--bg-panel); color: var(--text); font-family: var(--font-mono); font-size: 16px; font-weight: 600; letter-spacing: 0.08em; }

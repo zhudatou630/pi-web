@@ -216,7 +216,7 @@ provider 不能假定“注册它的那个实例”就是发请求的会话，�
 
 - **来源**：`configOptions`，`model` 取它的 select 选项；`thought_level` 按模型逐个探测（实测见 handshake §2）。配置项先按 id 找，找不到再按 category 找，设置时用 agy 公布的 id；分组的选项会展开。
 - **探测**：在聊天启动时发现缓存缺失、版本变化或超过 24 小时，或执行 `/agy models refresh` 时，在空临时目录启动专用进程和会话。依次用 `set_config_option` 探测各模型的 `thought_level`；只走配置 RPC，不消耗额度。用完关闭会话、进程并删除目录；该会话仍会出现在 agy 的会话列表里。
-- **缓存**：`catalog.json` 含 `v: 1`、`models: [{id, name, levels, contextWindow?}]`，以及可选的 `agyVersion`、`fetchedAt`、`tier`。
+- **缓存**：`catalog.json` 含 `v: 1`、`models: [{id, name, levels, contextWindow?}]`，以及可选的 `agyVersion`、`fetchedAt`、`tier`、`authGeneration`。登录代号不匹配时丢弃旧目录，退回内置模型列表，下次建立会话再探测。
 - **离线启动**：factory 同步读取 catalog 并注册 provider，**不拉起 agy**。没有有效缓存时用 8 个内置种子模型（取自 agy 1.5.21）。目录更新后重新 `registerProvider`；pi-web 的模型列表走 60 秒缓存。
 - **映射到 pi**：
   - 有 thought_level 的模型：`reasoning: true`，`thinkingLevelMap` 对支持的档位使用同名值，其余档位（含 `off`）为 `null`。
@@ -305,13 +305,13 @@ provider 不能假定“注册它的那个实例”就是发请求的会话，�
   > Not signed in to Antigravity. Run /agy login, or sign in with `agy` in a terminal, then send again.
 
   聊天建立会话失败时也通过 `ctx.ui.notify(..., "error")` 提示；不自动重发。
-- **`/agy login`**：
-  1. 运行 `agy acp --login`（不加 `--dangerously-skip-permissions`），环境里去掉 `DISPLAY` 和 `WAYLAND_DISPLAY`，让它打印登录链接，而不是尝试打开本地浏览器。
-  2. 从输出里提取 Google 授权链接，通过通知和 `ctx.ui.input` 提示。
-  3. 把用户贴回的授权码或授权后的地址写进它的 stdin，等进程退出。
-  4. 释放全部 ACP 进程。与模型目录探测一样，在新的空临时目录启动一次性进程；用 `session/list` 验证登录，随后终止进程并删除目录。
+- **`/agy login`**（pi-web Provider 页面的登录与切换账号复用同一实现）：
+  1. 先取跨进程登录锁（`src/auth-lock.ts`，取不到则拒绝），再调用运行时的 `prepareSignIn()`：仅检查本 Pi Web 进程，有任务、正在打开或恢复会话时拒绝；否则置登录标志、关闭本运行时的空闲进程。在修改登录前原子更新 `auth-generation`（随机代号，不含账号信息），即使尚无运行时或切换中断，也能使磁盘旧目录失效。持锁期间不允许新开或复用 ACP。
+  2. `src/auth.ts` 的 `startLogin()` 运行 `agy login --no-browser`，从输出里提取 Google 授权链接，通过通知和 `ctx.ui.input` 提示。
+  3. 把用户贴回的授权码或授权后的地址（单行、无控制字符）写进它的 stdin，等进程退出，再用 `agy login --status` 验证。下次发消息时重新启动 ACP 并刷新模型目录。
+  4. 等链接、等授权码、等退出都有超时；任何结束路径都终止 CLI。错误只用固定文案，不回显 CLI 输出。退出账号由 pi-web 页面负责，扩展不提供。
 
-  全程只使用官方的登录流程，不读取也不复制 token。
+  Provider 页面切换时先确认、检查 CLI 能力并执行 `agy logout`，取消授权不会恢复登录。页面重新登录需明确确认才能接管指定的待授权流程，不能打断提交后的验证。跨进程锁不检查其他实例已运行的任务；共用目录的新版实例复用前核对登录代号，不一致时关闭自己的旧空闲进程、冷恢复会话，不中止忙碌任务。全程只使用官方的登录流程，不读取也不复制 token。
 - **其他错误**：
   - 找不到 agy 可执行文件：提示安装方式。
   - 配额或 429（RESOURCE_EXHAUSTED、QUOTA_EXHAUSTED）：原文显示，不自动重试。agy 只在配额用尽时返回 `stopReason: refusal`（T3 Code 的结论），所以提示“配额已用完”并保留原始的 stopReason；文案避开 pi 自动重试的关键词。

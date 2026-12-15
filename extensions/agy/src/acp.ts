@@ -48,7 +48,10 @@ export class AcpProcess {
   private exitWaiters: Array<() => void> = [];
   private opts: SpawnOptions;
 
-  constructor(opts: SpawnOptions) {
+  readonly authGeneration?: string;
+
+  constructor(opts: SpawnOptions, authGeneration?: string) {
+    this.authGeneration = authGeneration;
     this.opts = opts;
     // detached: own process group, so shutdown can signal agy and everything it spawned.
     this.child = spawn(opts.command, opts.args, {

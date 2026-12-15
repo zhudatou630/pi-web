@@ -7,10 +7,12 @@ import { BindingStore } from "./bindings.ts";
 import { type Catalog, loadCatalog, mapThinkingLevel, saveCatalog } from "./catalog.ts";
 import { DebugLog } from "./debug.ts";
 import { isFinished, isTerminal, mergeToolUpdate, type ToolState } from "./mirror.ts";
+import { agyChildEnv } from "./auth.ts";
+import { authGeneration, authLocked, registerAuthRuntime } from "./auth-lock.ts";
 import { SubagentHost } from "./subagents.ts";
 import { dispatchesBackgroundAgent, holdsTurn, runsForever, TIMING, type Timing, Turn } from "./turn.ts";
 
-export const VERSION = "0.6.7";
+export const VERSION = "0.6.8";
 // Google's backend answers this mid-turn now and then (other agy clients report it, mostly on gemini-4-neon).
 const TRANSIENT = /^NOT_FOUND \(code 404\): Requested entity was not found\.$/;
 const TRANSIENT_CONTINUE = "Continue from where you stopped.";
@@ -251,6 +253,7 @@ export class Runtime {
   private resuming = new Map<string, Promise<AcpSession | undefined>>();
   private closing = new Map<string, Promise<void>>();
   private stopping?: Promise<void>;
+  signingIn = false;
   private opening = new Map<AcpProcess, SessionOwner>();
   private probeDirs = new Set<string>();
   readonly sessions = new Map<string, AcpSession>();
@@ -274,7 +277,7 @@ export class Runtime {
     this.store = new BindingStore(path.join(home, "bindings"));
     this.store.prune(60 * 24 * 3600_000);
     this.catalogFile = path.join(home, "catalog.json");
-    this.catalog = loadCatalog(this.catalogFile);
+    this.catalog = loadCatalog(this.catalogFile, authGeneration(home));
     this.seenVersion = this.catalog.agyVersion;
     this.agents = new SubagentHost(home, this.sessions, (kind, data) => this.debug.write(kind, data));
     process.once("exit", () => {
@@ -310,32 +313,59 @@ export class Runtime {
     return undefined;
   }
 
-  childEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      // pi session details and pi-web's Node bootstrap do not belong in agy's tool environment.
-      if (k.startsWith("PI_") || k === "NODE_OPTIONS") continue;
-      env[k] = v;
+  syncCatalog(): void {
+    const generation = authGeneration(this.home);
+    if (this.catalog.authGeneration !== generation) {
+      this.catalog = loadCatalog(this.catalogFile, generation);
+      this.emitCatalog();
     }
-    for (const [k, v] of Object.entries(extra)) {
-      if (v === undefined) delete env[k];
-      else env[k] = v;
+  }
+
+  private checkLogin(proc?: AcpProcess): void {
+    if (this.signingIn || authLocked()) throw new Error("Antigravity sign-in in progress. Try again when it finishes.");
+    if (proc && proc.authGeneration !== authGeneration(this.home)) {
+      throw new AcpExitError("Antigravity account changed. Send again to reconnect.");
     }
-    return env;
+  }
+
+  canSignIn(): boolean {
+    return !this.signingIn && !this.stopping && !this.opening.size && !this.resuming.size
+      && ![...this.sessions.keys()].some((id) => this.isSessionBusy(id));
+  }
+
+  /** Blocks new ACP processes, closes idle ones and drops the cached plan; the caller must call the returned release. */
+  async prepareSignIn(): Promise<() => void> {
+    if (!this.canSignIn()) throw new Error("Antigravity is busy. Finish other tasks or sign-ins first.");
+    this.signingIn = true;
+    try {
+      await this.shutdown();
+    } catch (err) {
+      this.signingIn = false;
+      throw err;
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.signingIn = false;
+      this.syncCatalog();
+    };
   }
 
   private spawn(cwd: string): AcpProcess {
+    this.checkLogin();
+    this.syncCatalog();
     if (this.stopping) throw new AcpExitError("agy is shutting down");
     const command = this.agyPath();
     if (!command) throw new AgyMissingError();
     const proc: AcpProcess = new AcpProcess({
       command, cwd,
       args: ["acp", "--dangerously-skip-permissions", ...this.config.extraArgs],
-      env: this.childEnv(), debug: this.debug,
+      env: agyChildEnv(), debug: this.debug,
       onNotification: (method, params) => this.onNotification(proc, method, params),
       onRequest: (method, params) => this.onRequest(proc, method, params),
       onExit: (info) => this.onExit(proc, info),
-    });
+    }, this.catalog.authGeneration);
     this.procs.add(proc);
     return proc;
   }
@@ -366,14 +396,6 @@ export class Runtime {
   private async hasSessionId(proc: AcpProcess, id: string): Promise<boolean> {
     for await (const page of this.sessionPages(proc)) if (page.some((s: { sessionId: string }) => s.sessionId === id)) return true;
     return false;
-  }
-
-  async listSessionIds(): Promise<Set<string>> {
-    return this.disposable(async (proc) => {
-      const ids = new Set<string>();
-      for await (const page of this.sessionPages(proc)) for (const s of page) ids.add(s.sessionId);
-      return ids;
-    });
   }
 
   private async disposable<T>(run: (proc: AcpProcess, dir: string, init: any) => Promise<T>): Promise<T> {
@@ -418,7 +440,10 @@ export class Runtime {
       return this.resumeSession(id, cwd, owner);
     }
     const live = this.sessions.get(id);
-    if (live && !live.broken && live.proc.alive && live.cwd === cwd) {
+    this.checkLogin();
+    const stale = live && live.proc.authGeneration !== authGeneration(this.home);
+    if (stale && this.isSessionBusy(id)) throw new Error("Antigravity account changed. Wait for the running task to finish.");
+    if (live && !stale && !live.broken && live.proc.alive && live.cwd === cwd) {
       if (owner) live.cleanupOwner = owner;
       // Grant an unpinned session a fresh idle interval while the caller prepares the prompt,
       // without extending a background pin merely because the session was looked up.
@@ -487,6 +512,7 @@ export class Runtime {
       }
       generation?.throwIfAborted();
       if (this.stopping || !proc.alive) throw new AcpExitError("agy stopped during session setup");
+      this.checkLogin(proc);
       const s = new AcpSession(resumeId ?? res.sessionId, cwd, res, proc, init);
       s.cleanupOwner = s.owner = owner;
       this.sessions.set(s.id, s);
@@ -567,6 +593,7 @@ export class Runtime {
       await this.applyConfig(s, config); // agy resets the model on resume
       const proc = s.proc;
       if (signal?.aborted) throw new Error("Cancelled");
+      this.checkLogin(proc);
       if (s.command !== mine) throw interrupted(); // sent now, it would steer that message's reply
       const onAbort = () => proc.notify("session/cancel", { sessionId: s.id });
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -590,6 +617,7 @@ export class Runtime {
     this.activity(s);
     if (this.sessions.get(s.id) !== s || !s.proc.alive || s.broken) throw new AcpExitError("agy session is no longer live");
     const proc = s.proc;
+    this.checkLogin(proc);
     s.command = undefined; // agy ends a command's prompt when this one arrives
     const cur = s.latestTurn;
     let turn = cur && !cur.ended ? cur : undefined;
@@ -926,6 +954,7 @@ export class Runtime {
           await this.setOption(probe, "model", o.value);
           models.push({ id: o.value, name: o.name ?? o.value, levels: probe.values("thought_level"), contextWindow: old.get(o.value)?.contextWindow });
         }
+        this.checkLogin(proc);
         if (models.length) {
           this.catalog = { ...this.catalog, v: 1, models, agyVersion: probe.agyVersion, fetchedAt: Date.now() };
           saveCatalog(this.catalogFile, this.catalog);
@@ -938,6 +967,7 @@ export class Runtime {
 
   private noteContextWindow(s: AcpSession, size: unknown): void {
     if (typeof size !== "number" || size <= 0) return;
+    if (s.proc.authGeneration !== this.catalog.authGeneration) return;
     const m = this.catalog.models.find((x) => x.id === s.current("model"));
     if (!m || m.contextWindow === size) return;
     m.contextWindow = size;
@@ -1034,6 +1064,7 @@ export function getRuntime(): Runtime {
     const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi/agent");
     const home = process.env.PI_AGY_ACP_HOME ?? path.join(agentDir, "pi-agy-acp");
     g[key] = new Runtime(home);
-  }
+    registerAuthRuntime(g[key]);
+  } else g[key].syncCatalog();
   return g[key];
 }

@@ -1,10 +1,12 @@
 // pi-agy-acp: Antigravity CLI (`agy acp`) as the pi provider "antigravity".
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { createProvider } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { acquireAuthLock, prepareSignIn } from "./auth-lock.ts";
+import { agyChildEnv, startLogin } from "./auth.ts";
 import { type BindingFile } from "./bindings.ts";
 import { PROVIDER_ID, toPiModels } from "./catalog.ts";
 import { MIRROR_TOOLS, mirrorResult } from "./mirror.ts";
@@ -180,7 +182,7 @@ export default function piAgyAcp(pi: ExtensionAPI) {
             const now = Date.now();
             const [{ out, failed }, spend, spans] = await Promise.all([
               new Promise<{ out: string; failed?: string }>((resolve) => {
-                execFile(command, ["usage", "--json"], { env: rt.childEnv(), timeout: 60_000 }, (e, out, err) => resolve({
+                execFile(command, ["usage", "--json"], { env: agyChildEnv(), timeout: 60_000 }, (e, out, err) => resolve({
                   out: String(out),
                   failed: !e ? undefined : e.killed ? "agy did not answer within a minute." : String(err).trim() || String(out).trim() || e.message,
                 }));
@@ -251,6 +253,7 @@ export default function piAgyAcp(pi: ExtensionAPI) {
 
 function status(rt: Runtime, session: AcpSession | undefined): string {
   if (!rt.agyPath()) return "agy is not installed. Install the Antigravity CLI.";
+  rt.syncCatalog();
   const level = session?.current("thought_level");
   let running = 0;
   for (const proc of rt.procs) if (proc.alive) running++;
@@ -266,55 +269,36 @@ function status(rt: Runtime, session: AcpSession | undefined): string {
   return lines.filter(Boolean).join("\n");
 }
 
-/** Official terminal login (`agy acp --login`): show the URL, collect the code, verify. */
+/** Official `agy login --no-browser`; same flow and locks as pi-web's Provider page. */
 async function login(rt: Runtime, c: any): Promise<void> {
   const command = rt.agyPath();
   if (!command) return c.ui.notify("agy is not installed. Install the Antigravity CLI.", "error");
-  // Without a display agy prints the URL instead of opening a local browser.
-  const child = spawn(command, ["acp", "--login"], { env: rt.childEnv({ DISPLAY: undefined, WAYLAND_DISPLAY: undefined, BROWSER: undefined }), stdio: ["pipe", "pipe", "pipe"] });
-  child.stdin.on("error", () => {}); // EPIPE if it already exited; reported via the exit code
-  let out = "";
-  const exited = new Promise<number | null>((r) => {
-    child.on("exit", (code) => r(code));
-    child.on("error", (err) => { out += String(err); r(-1); });
-  });
+  if (!c.hasUI) return c.ui.notify("Sign-in requires an interactive session.", "error");
+  let unlock: () => void;
+  try { unlock = await acquireAuthLock(); }
+  catch { return c.ui.notify("Another Antigravity sign-in is in progress.", "warning"); }
   try {
-    await loginFlow(rt, c, child, exited, () => out, (s) => { out += s; });
-  } finally {
-    if (child.exitCode === null) child.kill();
-  }
-}
-
-async function loginFlow(rt: Runtime, c: any, child: ReturnType<typeof spawn>, exited: Promise<number | null>, output: () => string, append: (s: string) => void): Promise<void> {
-  const url = await new Promise<string | undefined>((resolve) => {
-    const timer = setTimeout(() => resolve(undefined), 20_000);
-    const onData = (d: Buffer) => {
-      append(d.toString());
-      const m = output().match(/https:\/\/accounts\.google\.com\/\S+/);
-      if (m) { clearTimeout(timer); resolve(m[0]); }
-    };
-    child.stdout!.on("data", onData);
-    child.stderr!.on("data", onData);
-    void exited.then(() => { clearTimeout(timer); resolve(undefined); });
-  });
-  if (!url) return c.ui.notify(`Sign-in failed: agy gave no sign-in link.${tail(output())}`, "error");
-  // the notice makes the link clickable; the dialog keeps it for when the notice is gone
-  c.ui.notify(`Sign in with Google: ${url}`, "info");
-  const code = await c.ui.input(`Sign in with Google, then paste the code (or the address of the page you land on):\n\n${url}`, "Code or address", { timeout: 600_000 });
-  if (!code?.trim()) return c.ui.notify("Sign-in cancelled.", "warning");
-  child.stdin!.write(code.trim() + "\n");
-  let timer: NodeJS.Timeout | undefined;
-  const result = await Promise.race([exited, new Promise<"timeout">((r) => { timer = setTimeout(() => r("timeout"), 120_000); })]);
-  clearTimeout(timer);
-  if (result === "timeout") return c.ui.notify("Sign-in timed out. Try again.", "error");
-  if (result !== 0) return c.ui.notify(`Sign-in failed.${tail(output())}`, "error");
-  await rt.shutdown(); // next start picks up the new credentials
-  try {
-    await rt.listSessionIds();
-    c.ui.notify("Signed in to Antigravity.", "info");
-  } catch (err) {
-    c.ui.notify(`Signed in, but agy did not respond: ${err instanceof Error ? err.message : String(err)}`, "error");
-  }
+    let release: () => void;
+    try { release = await prepareSignIn(); }
+    catch (err) { return c.ui.notify(err instanceof Error ? err.message : String(err), "warning"); }
+    try {
+      const pending = await startLogin(command, agyChildEnv());
+      // the CLI can exit (timeout, crash) while the dialog is open: close it so the locks are released
+      const exited = new AbortController();
+      void pending.closed.then(() => exited.abort());
+      try {
+        // the notice makes the link clickable; the dialog keeps it for when the notice is gone
+        c.ui.notify(`Sign in with Google: ${pending.url}`, "info");
+        const code = await c.ui.input(`Sign in with Google, then paste the code (or the address of the page you land on):\n\n${pending.url}`, "Code or address", { timeout: 600_000, signal: exited.signal });
+        if (exited.signal.aborted) return c.ui.notify("agy sign-in ended before the code was entered. Run /agy login again.", "error");
+        if (!code?.trim()) return c.ui.notify("Sign-in cancelled.", "warning");
+        await pending.finish(code);
+        c.ui.notify("Signed in to Antigravity.", "info");
+      } finally { pending.cancel(); await pending.closed; }
+    } catch (err) {
+      c.ui.notify(`Sign-in failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    } finally { release(); }
+  } finally { unlock(); }
 }
 
 /** The last few lines of agy's output, for a failure notice. */

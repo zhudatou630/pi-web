@@ -269,11 +269,14 @@ async function cmdLint(args, force) {
   });
 }
 
+// Only these extension helpers are bundled by Next; the ACP runtime is loaded by path.
+const BUNDLED_AGY = ["extensions/agy/src/auth.ts", "extensions/agy/src/auth-lock.ts"];
+
 async function cmdTypecheck(args, force) {
   const tscJs = path.join(ROOT_DIR, "node_modules", "typescript", "bin", "tsc");
   if (args.length > 0) return (await runCommand(process.execPath, [tscJs, "--noEmit", ...args])).code;
   const pred = (rel) => /\.(?:[cm]?tsx?|d\.ts|json)$/.test(rel);
-  const rootStamp = computeWorkspaceStamp({ files: ["tsconfig.json", "scripts/dev-checks.mjs"], includeRootFiles: true, dirs: ["app", "components", "hooks", "lib", "types"], extraDirs: [".next/types", ".next/dev/types"], predicate: pred });
+  const rootStamp = computeWorkspaceStamp({ files: ["tsconfig.json", "scripts/dev-checks.mjs", ...BUNDLED_AGY], includeRootFiles: true, dirs: ["app", "components", "hooks", "lib", "types"], extraDirs: [".next/types", ".next/dev/types"], predicate: pred });
   const agyStamp = computeWorkspaceStamp({ files: ["extensions/agy/tsconfig.json", "lib/agy.ts", "lib/paths.ts", "lib/session-liveness.ts", "scripts/dev-checks.mjs"], dirs: ["extensions/agy"], predicate: pred });
   const needRoot = force || !fs.existsSync(path.join(ROOT_DIR, "tsconfig.tsbuildinfo")) || readStamp("typecheck-root") !== rootStamp;
   const needAgy = force || !fs.existsSync(path.join(ROOT_DIR, "extensions", "agy", "tsconfig.tsbuildinfo")) || readStamp("typecheck-agy") !== agyStamp;
@@ -288,7 +291,7 @@ async function cmdBuild(args, force) {
   const nextJs = path.join(ROOT_DIR, "node_modules", "next", "dist", "bin", "next");
   if (args.length > 0) return (await runCommand(process.execPath, [nextJs, "build", ...args])).code;
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith("NEXT_PUBLIC_") || k === "PI_WEB_MAX_BODY_SIZE"));
-  const makeStamp = () => computeWorkspaceStamp({ files: ["scripts/dev-checks.mjs"], includeRootFiles: true, dirs: ["app", "components", "hooks", "lib", "public", "types"], predicate: (r) => !r.endsWith(".test.mjs") && !r.endsWith(".bench.mjs") && !r.endsWith(".md"), env });
+  const makeStamp = () => computeWorkspaceStamp({ files: ["scripts/dev-checks.mjs", ...BUNDLED_AGY], includeRootFiles: true, dirs: ["app", "components", "hooks", "lib", "public", "types"], predicate: (r) => !r.endsWith(".test.mjs") && !r.endsWith(".bench.mjs") && !r.endsWith(".md"), env });
   const nextDir = path.join(ROOT_DIR, ".next");
   const okArtifacts = fs.existsSync(path.join(nextDir, "BUILD_ID")) && fs.existsSync(path.join(nextDir, "prerender-manifest.json")) && !fs.existsSync(path.join(nextDir, "node_modules"));
   if (!force && okArtifacts && readStamp("build") === makeStamp()) { console.log("✓ Build up to date (cached)"); return 0; }

@@ -41,6 +41,7 @@
 - `src/turn.ts`：一个 turn 的事件队列和阶段，agy 自己的工作何时算结束的判定。
 - `src/acp.ts`：NDJSON JSON-RPC 和进程组生命周期。
 - `src/subagents.ts` / `src/pi-agent.mjs`：pi-web 子代理 MCP 桥；`pi-agent.mjs` 是 agy 拉起的 stdio 中继，通过 Unix socket 或 Windows 命名管道连回插件。
+- `src/auth.ts`：官方 `agy login --no-browser` 登录，宿主 Provider 页面也静态导入，只能依赖 Node 内置模块。跨进程锁在 `src/auth-lock.ts`（宿主维护）。
 - `src/usage.ts`：`/agy usage` 的配额报告与会话计费用量统计。
 - `src/debug.ts`：ACP 抓包与图片脱敏。
 - `src/bindings.ts` / `src/replay.ts` / `src/mirror.ts` / `src/catalog.ts`：会话映射、历史转录、工具卡片形状、模型缓存。

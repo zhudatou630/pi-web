@@ -59,6 +59,7 @@ import {
 import { ProviderIcon } from "./ProviderIcon";
 import { MenuCheck } from "./MenuCheck";
 import { ApiKeyDetail, OAuthDetail, StatusPill } from "./models/AuthDetail";
+import { AgyAuthDetail } from "./models/AgyAuthDetail";
 import { AddProviderPicker, ModelPickerDialog } from "./models/dialogs";
 import { EndpointForm, ModelDiscovery } from "./models/EndpointSections";
 import { Notice, SectionHeading } from "./models/fields";
@@ -908,6 +909,7 @@ export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
                 ? <Notice tone="warning">{t("models.agyCliMissing")}</Notice>
                 : agy.enabled && <Notice>{t("models.agyEnabledHint")}</Notice>}
             {agyError && <Notice tone="danger">{agyError}</Notice>}
+            {agy.enabled && !agy.packageInstalled && agy.cliFound && <AgyAuthDetail onRefresh={() => { refreshAuthAndRuntime(); onModelsChanged?.(); }} />}
           </section>
         )}
 

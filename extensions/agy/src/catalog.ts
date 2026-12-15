@@ -16,6 +16,7 @@ export interface CatalogModel {
 
 export interface Catalog {
   v: 1;
+  authGeneration?: string;
   agyVersion?: string;
   fetchedAt?: number;
   tier?: string;
@@ -39,14 +40,14 @@ export const SEED_CATALOG: Catalog = {
 
 const DEFAULT_CONTEXT = 1_048_576;
 
-export function loadCatalog(file: string): Catalog {
+export function loadCatalog(file: string, generation?: string): Catalog {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Catalog;
-    if (parsed?.v === 1 && Array.isArray(parsed.models) && parsed.models.length > 0) {
+    if (parsed?.v === 1 && parsed.authGeneration === generation && Array.isArray(parsed.models) && parsed.models.length > 0) {
       return parsed;
     }
   } catch {}
-  return structuredClone(SEED_CATALOG);
+  return { ...structuredClone(SEED_CATALOG), authGeneration: generation };
 }
 
 export function saveCatalog(file: string, catalog: Catalog): void {

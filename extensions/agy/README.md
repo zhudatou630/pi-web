@@ -20,7 +20,7 @@ pi-web 内置的 provider：通过官方 Antigravity CLI 自带的 ACP 服务端
 
 以前在 `packages` 里装过 pi-agy-acp 的话，装着的那个优先，内置版不加载；把它从 `packages` 里删掉后再开启内置版。
 
-如果 agy 没有登录，在 pi 里执行 `/agy login`（走官方的 `agy acp --login` 流程，不加 `--dangerously-skip-permissions`），或者在终端里运行 `agy` 登录。
+如果 agy 没有登录，执行 `/agy login`，或在 pi-web 的 Provider 页面登录或切换账号。两者都用官方 `agy login --no-browser`：在自己的浏览器打开链接，授权后把授权码或回调地址粘贴到弹窗，不要发到聊天里。登录期间，共用此配置的 Pi Web 不会新开 ACP 进程。其他设备接管等待中的网页登录前需要确认。当前 Pi Web 会拒绝在有 agy 任务时切换账号；共用配置的新版实例会在下次使用时重启旧的空闲进程。切换前请先结束其他实例或终端里的 agy 任务。
 
 ## 用法
 

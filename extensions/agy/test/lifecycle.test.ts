@@ -88,9 +88,9 @@ test("silence budget starts at last progress; another daemon can outlive it with
 test("shutdown waits for processes that have not registered a session yet", async () => {
   await createSession(env);
   const rt = runtime();
-  const requests = Promise.allSettled([rt.newSession(env.cwd), rt.refreshCatalog(), rt.listSessionIds()]);
+  const requests = Promise.allSettled([rt.newSession(env.cwd), rt.refreshCatalog()]);
   const starting = [...rt.procs];
-  assert.equal(starting.length, 3);
+  assert.equal(starting.length, 2);
   await Promise.all([rt.shutdown(), rt.shutdown()]);
   assert.ok(starting.every((proc) => !proc.alive));
   assert.equal(rt.procs.size, 0);
@@ -309,19 +309,49 @@ test("synchronous host exit removes unfinished probe directories", () => {
   assert.deepEqual(fs.readdirSync(tmp), []);
 });
 
-test("catalog and login probes release their private process and workspace, even on failure", async () => {
-  await createSession(env);
+test("an account change in another process invalidates the disk catalog and reopens idle ACP sessions", async () => {
+  const { session } = await createSession(env);
+  await session.prompt("before account switch");
+  const rt = runtime();
+  await rt.refreshCatalog();
+  const { pid, params } = env.prompts().at(-1);
+  const old = rt.sessions.get(params.sessionId);
+  assert.ok(rt.catalog.fetchedAt);
+  // The provider page can switch accounts before its process has loaded a runtime.
+  const auth = new URL("../src/auth-lock.ts", import.meta.url).href;
+  const runtimeUrl = new URL("../src/runtime.ts", import.meta.url).href;
+  const other = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { acquireAuthLock, prepareSignIn } from ${JSON.stringify(auth)};
+    import { getRuntime } from ${JSON.stringify(runtimeUrl)};
+    const unlock = await acquireAuthLock();
+    const release = await prepareSignIn();
+    release();
+    unlock();
+    if (getRuntime().catalog.fetchedAt || getRuntime().catalog.tier) process.exit(1);
+  `], { timeout: 10_000 });
+  assert.equal(other.status, 0, other.stderr.toString());
+  assert.ok(old.proc.alive);
+  await session.prompt("after account switch");
+  const next = env.prompts().at(-1);
+  assert.notEqual(next.pid, pid);
+  assert.equal(next.params.sessionId, params.sessionId);
+  assert.equal(old.proc.alive, false);
+  assert.ok(rt.catalog.authGeneration);
+  assert.match(lastText(session), /after account switch$/);
+});
+
+test("catalog probes release their private process and workspace, even on failure", async () => {
+  await createSession(env, { model: "gemini-4-neon" });
   const rt = runtime();
   const before = env.frames().length;
   await rt.refreshCatalog();
   process.env.FAKE_AUTH = "0";
   try {
     await assert.rejects(rt.refreshCatalog());
-    await assert.rejects(rt.listSessionIds());
   } finally { delete process.env.FAKE_AUTH; }
   const frames = env.frames().slice(before);
   const spawns = frames.filter((f) => f.argv);
-  assert.equal(new Set(spawns.map((f) => f.cwd)).size, 3);
+  assert.equal(new Set(spawns.map((f) => f.cwd)).size, 2);
   for (const { cwd } of spawns) {
     assert.notEqual(cwd, os.homedir());
     assert.equal(path.dirname(cwd), os.tmpdir());

@@ -1,6 +1,6 @@
 // Scriptable fake of `agy acp` 1.5.14 (shapes taken from docs/research/agy-acp-handshake.md).
 // Env: FAKE_LOG (NDJSON of inbound frames), FAKE_STATE (persisted session ids, survives restarts),
-//      FAKE_AUTH=0 (every session call returns -32000).
+//      FAKE_AUTH=0 (every session call returns -32000), FAKE_LOGIN_EXIT_MS (`login --no-browser` exits early).
 // Prompt text containing SCRIPT:<name> selects a script; anything else is echoed.
 // SCRIPT:replay <file> plays a recorded exchange from test/fixtures.
 import { spawn } from "node:child_process";
@@ -17,7 +17,11 @@ const FORK = process.env.FAKE_FORK !== "0";
 const args = process.argv.slice(2);
 if (LOG) fs.appendFileSync(LOG, JSON.stringify({ argv: args, cwd: process.cwd(), pid: process.pid }) + "\n");
 
-if (args[0] === "usage") {
+if (args[0] === "--version") {
+  console.log("1.5.30");
+} else if (args[0] === "login" && args[1] === "--help") {
+  console.error(process.env.FAKE_OLD_CLI ? "login" : "login --no-browser --status");
+} else if (args[0] === "usage") {
   // `agy usage --json`, or a failure such as a signed-out account
   if (process.env.FAKE_USAGE_FAIL) {
     process.stderr.write("Error: not signed in\n");
@@ -26,8 +30,16 @@ if (args[0] === "usage") {
   process.stdout.write(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups: [
     { name: "Gemini Models", buckets: [{ id: "gemini-weekly", window: "weekly", remaining_fraction: 0.75, reset_time: new Date(Date.now() + 3 * 86_400_000).toISOString() }] },
   ] } } }) + "\n");
-} else if (args.includes("--login")) {
+} else if (args[0] === "logout") {
+  if (AUTH_FLAG) fs.rmSync(AUTH_FLAG, { force: true });
+} else if (args[0] === "login" && args[1] === "--status") {
+  if (AUTHED) console.log("Signed in as developer@example.com (Google OAuth).");
+  else console.error("Error: not signed in; run 'agy login' to sign in");
+  process.exitCode = AUTHED ? 0 : 1;
+} else if (args[0] === "login" && args[1] === "--no-browser") {
   process.stdout.write("Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?client_id=fake&state=x\n\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\n");
+  // FAKE_LOGIN_EXIT_MS: the CLI gives up before a code arrives (its own timeout or a crash)
+  if (process.env.FAKE_LOGIN_EXIT_MS) setTimeout(() => process.exit(1), Number(process.env.FAKE_LOGIN_EXIT_MS));
   readline.createInterface({ input: process.stdin }).once("line", (line) => {
     if (LOG) fs.appendFileSync(LOG, JSON.stringify({ login: line }) + "\n");
     const ok = line.trim() === "good-code";

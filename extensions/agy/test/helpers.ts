@@ -52,7 +52,7 @@ export function setupEnv(name: string, config: Record<string, unknown> = {}, tim
 
 export interface MockUI {
   calls: { method: string; args: any[] }[];
-  answers: { confirm?: boolean; select?: (options: string[]) => string | undefined; input?: string };
+  answers: { confirm?: boolean; select?: (options: string[]) => string | undefined; input?: string; /** input stays open until its signal aborts */ inputWaits?: boolean };
 }
 
 export function mockUI(): { ui: any; mock: MockUI } {
@@ -60,7 +60,12 @@ export function mockUI(): { ui: any; mock: MockUI } {
   const base: Record<string, any> = {
     select: async (title: string, options: string[]) => { mock.calls.push({ method: "select", args: [title, options] }); return mock.answers.select?.(options); },
     confirm: async (title: string, message: string) => { mock.calls.push({ method: "confirm", args: [title, message] }); return mock.answers.confirm ?? false; },
-    input: async (title: string) => { mock.calls.push({ method: "input", args: [title] }); return mock.answers.input; },
+    input: async (title: string, _placeholder?: string, opts?: { signal?: AbortSignal }) => {
+      mock.calls.push({ method: "input", args: [title] });
+      // like pi's dialogs: a signal closes an unanswered dialog with undefined
+      if (mock.answers.inputWaits && opts?.signal) await new Promise((r) => (opts.signal!.aborted ? r(undefined) : opts.signal!.addEventListener("abort", r, { once: true })));
+      return mock.answers.inputWaits ? undefined : mock.answers.input;
+    },
     notify: (message: string, level?: string) => { mock.calls.push({ method: "notify", args: [message, level] }); },
   };
   const ui = new Proxy(base, { get: (t, p: string) => (p in t ? t[p] : () => undefined) });
