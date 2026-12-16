@@ -80,6 +80,8 @@ export function toClientAgentEvent(
   event: AgentEventLike,
 ): AgentEventLike | ClientMessageUpdateEvent | null {
   if (OMITTED_EVENT_TYPES.has(event.type)) return null;
+  // Nested calls belong to the parent step. Keep their end events for file refreshes.
+  if (event.parentToolCallId && (event.type === "tool_execution_start" || event.type === "tool_execution_update")) return null;
   // Pi >= 0.86 appends the prompt and tool loadout to the transcript as system
   // messages, which the agent loop announces like any message. They carry the
   // whole prompt plus every tool schema and are never rendered, so drop them

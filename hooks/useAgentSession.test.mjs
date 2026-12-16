@@ -338,6 +338,21 @@ test("mounted grace retries after 600 ms, keeps child work alive, then closes id
   f.server.status = status(); await f.flush(30_000); assert.equal(f.source.readyState, 2);
 });
 
+test("nested bash events keep codemode as the live step and still notify file changes", async (t) => {
+  const ended = [];
+  const f = await opened(t, { onToolEnd: (name) => ended.push(name) });
+  f.ready({ isStreaming: true });
+  f.emit(evt("tool_execution_start", { toolCallId: "script", toolName: "codemode" }));
+  for (const suffix of ["start", "update", "end"]) {
+    const event = toClientAgentEvent(evt(`tool_execution_${suffix}`, {
+      toolCallId: "child", parentToolCallId: "script", toolName: "bash", partialResult: { content: ["output"] },
+    }));
+    if (event) f.emit(event);
+    assert.deepEqual(f.get().agentPhase.tools.map((tool) => tool.name), ["codemode"]);
+  }
+  assert.deepEqual(ended, ["bash"]);
+});
+
 test("tool progress batches one paint, preserves labels and elapsed clocks, and drops completed or disconnected tools", async (t) => {
   const f = await opened(t);
   const tool = (suffix, id, props) => evt(`tool_execution_${suffix}`, { toolCallId: id, toolName: "bash", ...props });

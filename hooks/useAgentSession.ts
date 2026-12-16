@@ -1800,6 +1800,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "tool_execution_end": {
         const id = event.toolCallId as string;
         onToolEnd?.(event.toolName as string);
+        if (event.parentToolCallId) break;
         pendingToolProgressRef.current.delete(id);
         const now = performance.now();
         setToolClocks((prev) => applyToolClockEvent(prev, event, now));
