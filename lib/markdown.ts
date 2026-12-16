@@ -566,6 +566,8 @@ function remarkSplitAutolinkLiterals() {
 
 function remarkLocalFileLinks() {
   const walk = (node: Root | Content): void => {
+    // Models sometimes prefix local screenshots with sandbox:. Never turn an authority into a remote image.
+    if (node.type === "image") node.url = node.url.replace(/^sandbox:(?=\/[^/\\])/, "");
     if (node.type === "link" || node.type === "definition") {
       if (/^\/?[a-z]:\//i.test(node.url)) node.url = `file:///${node.url.replace(/^\//, "")}`;
       else if (bareLineHref.test(node.url)) node.url = bareLinePrefix + node.url;

@@ -297,6 +297,18 @@ test("does not normalize escaped delimiters or link destinations", () => {
   assert.equal(normalizeDisplayMath(link), link);
 });
 
+test("sandbox images use the local file API in chat and local paths in Markdown previews", () => {
+  const source = "![chart](sandbox:/tmp/chart.jpg)";
+  for (const isStreaming of [true, false]) {
+    assert.match(renderMarkdown(source, { sessionId: "sid", isStreaming }), /src="\/api\/files\/tmp\/chart.jpg\?type=read&amp;sessionId=sid"/);
+  }
+  const preview = renderToStaticMarkup(React.createElement(ReactMarkdown, {
+    remarkPlugins: markdownRemarkPlugins, rehypePlugins: markdownPreviewRehypePlugins,
+  }, source));
+  assert.match(preview, /src="\/tmp\/chart.jpg"/);
+  assert.doesNotMatch(renderMarkdown("![](sandbox://example.com/chart.jpg)"), /src=/);
+});
+
 test("markdown audio/video use file-type detection, native controls and the unchanged image URL policy", async () => {
   const { AUDIO_EXT_TO_MIME, VIDEO_EXT_TO_MIME } = await jiti.import("@/lib/file-types");
   for (const [extensions, tag] of [[AUDIO_EXT_TO_MIME, "audio"], [VIDEO_EXT_TO_MIME, "video"]]) {
