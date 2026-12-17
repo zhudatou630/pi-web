@@ -297,6 +297,20 @@ test("does not normalize escaped delimiters or link destinations", () => {
   assert.equal(normalizeDisplayMath(link), link);
 });
 
+test("file URL images use the local file API without allowing remote authorities", () => {
+  const source = "![录音状态](file:///home/me/project/build/acceptance/frames/2-short.png)";
+  for (const isStreaming of [true, false]) {
+    assert.ok(renderMarkdown(source, { sessionId: "sid", isStreaming }).includes('src="/api/files/home/me/project/build/acceptance/frames/2-short.png?type=read&amp;sessionId=sid"'));
+  }
+  const preview = renderToStaticMarkup(React.createElement(ReactMarkdown, {
+    remarkPlugins: markdownRemarkPlugins, rehypePlugins: markdownPreviewRehypePlugins,
+  }, source));
+  assert.match(preview, /src="\/home\/me\/project\/build\/acceptance\/frames\/2-short.png"/);
+  for (const url of ["file://example.com/chart.png", "file:////example.com/chart.png"]) {
+    assert.doesNotMatch(renderMarkdown(`![](${url})`), /src=/);
+  }
+});
+
 test("sandbox images use the local file API in chat and local paths in Markdown previews", () => {
   const source = "![chart](sandbox:/tmp/chart.jpg)";
   for (const isStreaming of [true, false]) {
@@ -337,7 +351,7 @@ test("markdown audio/video use file-type detection, native controls and the unch
   const linked = renderMarkdown("[![demo](out/demo.webm)](https://example.com/demo)");
   assert.match(linked, /<a [^>]*href="https:\/\/example.com\/demo"[^>]*><video /);
   assert.doesNotMatch(linked, /<button|<img/);
-  // The image sanitizer already refuses file: sources; media must not widen that policy.
+  // Local file: normalization is limited to images.
   assert.doesNotMatch(renderMarkdown("![voice](file:///home/me/project/take.wav)"), /<audio|<video/);
 });
 

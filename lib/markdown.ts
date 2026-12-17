@@ -16,6 +16,7 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { isImagePath } from "./file-types";
 import { isProseMathText } from "./markdown-prose-math";
 
 // Link schemes of desktop apps that open a note, a file or a meeting (#1108).
@@ -566,8 +567,14 @@ function remarkSplitAutolinkLiterals() {
 
 function remarkLocalFileLinks() {
   const walk = (node: Root | Content): void => {
-    // Models sometimes prefix local screenshots with sandbox:. Never turn an authority into a remote image.
-    if (node.type === "image") node.url = node.url.replace(/^sandbox:(?=\/[^/\\])/, "");
+    // Normalize local screenshots before sanitization, never turning an authority into a remote image.
+    if (node.type === "image") {
+      if (/^file:\/\/\/[^/\\]/i.test(node.url) && isImagePath(node.url.split(/[?#]/, 1)[0])) {
+        node.url = node.url.slice("file://".length);
+      } else {
+        node.url = node.url.replace(/^sandbox:(?=\/[^/\\])/, "");
+      }
+    }
     if (node.type === "link" || node.type === "definition") {
       if (/^\/?[a-z]:\//i.test(node.url)) node.url = `file:///${node.url.replace(/^\//, "")}`;
       else if (bareLineHref.test(node.url)) node.url = bareLinePrefix + node.url;
