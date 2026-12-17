@@ -45,7 +45,7 @@ const bridge = globals[bridgeKey] = {
   },
   steer: async (request: any) => {
     calls.push({ method: "steer", request });
-    if (request.sessionId === "finished") throw new Error("Subagent already finished");
+    if (request.sessionId === "finished") return { text: "Message not delivered. Final report" };
     return { text: `Steering message sent to ${request.sessionId}.` };
   },
   abort: async (request: any) => {
@@ -227,7 +227,7 @@ test("result, steer and abort use the token's parent session and do not link the
     ["call_invalid_timeout", "timeout_ms must be a number of at least 1.", true],
     ["call_failed_result", "Subagent failed", true],
     ["call_steer", "Steering message sent to child-1."],
-    ["call_steer_finished", "Subagent already finished", true],
+    ["call_steer_finished", "Message not delivered. Final report"],
     ["call_empty_steer", "Steering message is required", true],
     ["call_abort", "Subagent child-1 is already completed"],
     ["call_foreign", "Subagent does not belong to this session", true],

@@ -127,8 +127,9 @@ export interface SubagentRunInfo {
   description: string;
   task: string;
   runInBackground: boolean;
-  /** In-memory notification marker; not persisted or exposed in tool details. */
+  /** In-memory notification markers; not persisted or exposed in tool details. */
   resumed?: boolean;
+  superseded?: boolean;
   maxTurns?: number;
   isolation?: "worktree" | "off";
   status: SubagentStatus;

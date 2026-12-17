@@ -99,7 +99,8 @@ export interface SubagentExtensionRuntime {
   start(request: StartSubagentRequest): Promise<SubagentExecution>;
   resume(request: ResumeSubagentRequest): Promise<SubagentExecution>;
   get(parentSessionId: string, sessionId: string): Promise<SubagentRunInfo | null>;
-  steer(parentSessionId: string, sessionId: string, message: string): Promise<void>;
+  /** Returns the settled run when the message was too late. */
+  steer(parentSessionId: string, sessionId: string, message: string): Promise<SubagentRunInfo | undefined>;
   /** Stops a run and resolves with its settled (or, past the wait, current) state. */
   abort(parentSessionId: string, sessionId: string): Promise<{ run: SubagentRunInfo; alreadySettled: boolean }>;
   consume(parentSessionId: string, run: SubagentRunInfo): boolean;
@@ -207,8 +208,10 @@ export function subagentWorktreeText(run: SubagentRunInfo): string {
   return "";
 }
 
-// A prior no-tool turn can contain a finished report even if a later turn fails.
-export const SUBAGENT_FAILURE_OUTPUT_HEADING = "Output before the failure:";
+export function subagentOutcomeNote(run: SubagentRunInfo): string {
+  if (run.status === "failed") return `Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`;
+  return run.wrappedAtTurnLimit ? "[Subagent wrapped up after reaching its turn limit.]" : "";
+}
 
 export function subagentFinalText(run: SubagentRunInfo): string {
   const text = subagentStatusText(run);
@@ -223,9 +226,7 @@ function subagentStatusText(run: SubagentRunInfo): string {
   }
   if (run.status === "completed") {
     const result = run.result?.trim() || "Subagent completed without text output.";
-    return run.wrappedAtTurnLimit
-      ? `${result}\n\n[Subagent wrapped up after reaching its turn limit.]`
-      : result;
+    return [result, subagentOutcomeNote(run)].filter(Boolean).join("\n\n");
   }
   if (run.status === "aborted") {
     return run.result?.trim()
@@ -233,9 +234,10 @@ function subagentStatusText(run: SubagentRunInfo): string {
       : `Subagent ${run.sessionId} was stopped.`;
   }
   if (run.status === "interrupted") return `Subagent ${run.sessionId} was interrupted before completion.`;
-  return run.result?.trim()
-    ? `Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}\n\n${SUBAGENT_FAILURE_OUTPUT_HEADING}\n${run.result.trim()}`
-    : `Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`;
+  // A prior no-tool turn can contain a finished report even if a later turn fails.
+  const output = run.result?.trim();
+  const failure = subagentOutcomeNote(run);
+  return output ? `${failure}\n\nOutput before the failure:\n${output}` : failure;
 }
 
 /** The profile a new `Agent` run uses: the requested one, else general-purpose while it is enabled. */
@@ -248,11 +250,8 @@ export function newSubagentProfile(requested: string | undefined, profiles: read
   throw new Error(`subagent_type is required: general-purpose is disabled. Available types: ${names.join(", ") || "none"}.`);
 }
 
-/** `resume` keeps the child's creation options: reject any attempt to change them. */
-export function assertResumeOptions(options: { model?: string; thinking?: string; inputFiles?: string[]; isolation?: string }): void {
-  if (options.model || options.thinking) {
-    throw new Error("resume keeps the subagent's model and thinking level; omit model/thinking, or start a new subagent to change them.");
-  }
+/** Resume ignores model and thinking, but must not silently drop files or isolation. */
+export function assertResumeOptions(options: { inputFiles?: string[]; isolation?: string }): void {
   const unsupported = [options.inputFiles?.length ? "input_files" : undefined, options.isolation ? "isolation" : undefined].filter(Boolean);
   if (unsupported.length > 0) {
     throw new Error(`resume cannot override create-only options: ${unsupported.join(", ")}. Omit them, or start a new subagent.`);
@@ -263,7 +262,7 @@ export function subagentBackgroundStartedText(sessionId: string): string {
   return `Subagent started in background. Session ID: ${sessionId}. Its unread result will be delivered automatically.`;
 }
 
-function isActiveSubagent(run: SubagentRunInfo): boolean {
+export function isActiveSubagent(run: SubagentRunInfo): boolean {
   return run.status === "starting" || run.status === "queued" || run.status === "running";
 }
 
@@ -280,8 +279,8 @@ export async function getSubagentResult(
     : waitWithinBudget(runtime.get(parentSessionId, sessionId), deadline, signal);
   const timedOut = () => ({
     text: run
-      ? `Subagent ${run.sessionId} is still ${run.status} after waiting ${waitMs}ms.`
-      : `Timed out waiting ${waitMs}ms for subagent ${sessionId}. Its result lookup is still pending.`,
+      ? `Subagent ${run.sessionId} is still ${run.status} after waiting ${waitMs}ms. Unread background results arrive automatically. Do not poll; use a longer wait only if blocked.`
+      : `Timed out waiting ${waitMs}ms for subagent ${sessionId}. Its result lookup is still pending. Do not poll.`,
     details: run ? subagentToolDetails(run) : undefined,
   });
   const first = await read();
@@ -315,12 +314,16 @@ export async function getSubagentResult(
 }
 
 export async function steerSubagent(
-  runtime: Pick<SubagentExtensionRuntime, "steer">,
+  runtime: Pick<SubagentExtensionRuntime, "steer" | "consume">,
   parentSessionId: string,
   sessionId: string,
   message: string,
 ): Promise<{ text: string }> {
-  await runtime.steer(parentSessionId, sessionId, message);
+  const finished = await runtime.steer(parentSessionId, sessionId, message);
+  if (finished) {
+    runtime.consume(parentSessionId, finished);
+    return { text: `Subagent ${sessionId} already finished (${finished.status}). Message not delivered. Use Agent resume for further work.\n\n${subagentFinalText(finished)}` };
+  }
   return { text: `Steering message sent to ${sessionId}.` };
 }
 
@@ -393,8 +396,8 @@ export function createSubagentExtension(
           description: Type.String({ description: "Short activity label shown in the UI." }),
           timeout_ms: waitTimeoutParameter(DEFAULT_FOREGROUND_WAIT_TIMEOUT_MS),
           run_in_background: Type.Optional(Type.Boolean({ description: "Return immediately. Default true. Unread results are reported automatically." })),
-          model: Type.Optional(Type.String({ description: "Exact provider/modelId from <subagent_models>. Omit to use the profile's default model; pass only when the user asks for a model. New sessions only; omit with resume." })),
-          thinking: Type.Optional(Type.String({ description: "Thinking level: off, minimal, low, medium, high, xhigh, or max. Omit to use the profile's default thinking; pass only when the user asks for a level. New sessions only; omit with resume." })),
+          model: Type.Optional(Type.String({ description: "Exact provider/modelId from <subagent_models>. Omit to use the profile's default model; pass only when the user asks for a model. New sessions only; ignored on resume." })),
+          thinking: Type.Optional(Type.String({ description: "Thinking level: off, minimal, low, medium, high, xhigh, or max. Omit to use the profile's default thinking; pass only when the user asks for a level. New sessions only; ignored on resume." })),
           isolation: Type.Optional(Type.String({ description: "Run a new subagent in an isolated git worktree copy. With resume, omit or pass an empty string to keep existing isolation." })),
         }),
         async execute(toolCallId, params, signal, onUpdate, ctx) {
@@ -404,7 +407,7 @@ export function createSubagentExtension(
           }
           const inputFiles = rawInputFiles as string[] | undefined;
           const resume = params.resume?.trim();
-          if (resume) assertResumeOptions({ model: params.model, thinking: params.thinking, inputFiles, isolation: params.isolation });
+          if (resume) assertResumeOptions({ inputFiles, isolation: params.isolation });
           const execution = resume
             ? await runtime.resume({
                 parentContext: ctx,

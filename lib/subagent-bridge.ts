@@ -81,7 +81,7 @@ export interface SubagentBridgeV2Start extends Omit<SubagentBridgeStart, "profil
   isolation?: string;
 }
 
-/** `Agent`'s rules: creation options are rejected, a non-empty description retitles the child. */
+/** Like `Agent`, resume ignores model and thinking; a non-empty description retitles the child. */
 export interface SubagentBridgeV2Resume extends SubagentBridgeResume {
   description?: string;
   model?: string;

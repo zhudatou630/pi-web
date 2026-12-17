@@ -20,8 +20,10 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AgentSessionLike } from "./pi-types";
+import { truncateText } from "./truncate-text";
 import {
-  SUBAGENT_FAILURE_OUTPUT_HEADING,
+  subagentOutcomeNote,
+  isActiveSubagent,
   subagentFinalText,
   subagentWorktreeText,
   subagentModelChoices,
@@ -263,8 +265,8 @@ function getSubagentWaves(): Map<string, BackgroundWave> {
   return getGlobalSingleton<Map<string, BackgroundWave>>("__piSubagentWaves", () => new Map());
 }
 
-function getSubagentNotificationParents(): Set<string> {
-  return getGlobalSingleton<Set<string>>("__piSubagentNotificationParents", () => new Set());
+function getSubagentDeliveries(): Map<string, SubagentRunInfo[]> {
+  return getGlobalSingleton<Map<string, SubagentRunInfo[]>>("__piSubagentDeliveries", () => new Map());
 }
 
 function getSubagentResumeClaims(): Set<string> {
@@ -420,7 +422,8 @@ function parentContextText(parent: HostSession): string {
 export const SUBAGENT_NOTIFICATION_TYPE = "pi-web:subagent-notification";
 const WAVE_JOIN_HOLD_MS = 100;
 const SUBAGENT_NOTIFICATION_MAX_CHARS = 6_000;
-const SUBAGENT_NOTIFICATION_RESULT_MAX_CHARS = 1_200;
+const SUBAGENT_NOTIFICATION_RESULT_MAX_CHARS = 2_000;
+const SUBAGENT_NOTIFICATION_ERROR_MAX_CHARS = 400;
 
 function subagentResultKey(run: Pick<SubagentRunInfo, "sessionId" | "parentToolCallId">): string {
   return `${run.sessionId}\0${run.parentToolCallId}`;
@@ -493,7 +496,7 @@ function removeEmptySubagentWave(waveKey: string, wave: BackgroundWave): void {
 }
 
 export function hasUnsettledSubagents(parentSessionId: string): boolean {
-  if (getSubagentNotificationParents().has(parentSessionId)) return true;
+  if (getSubagentDeliveries().has(parentSessionId)) return true;
   for (const wave of getSubagentWaves().values()) {
     if (wave.parentSessionId === parentSessionId && (wave.pending > 0 || wave.results.size > 0)) return true;
   }
@@ -501,7 +504,7 @@ export function hasUnsettledSubagents(parentSessionId: string): boolean {
 }
 
 export function getSessionIdsWithUnsettledSubagents(): string[] {
-  const ids = new Set(getSubagentNotificationParents());
+  const ids = new Set(getSubagentDeliveries().keys());
   for (const wave of getSubagentWaves().values()) {
     if (wave.pending > 0 || wave.results.size > 0) ids.add(wave.parentSessionId);
   }
@@ -530,13 +533,6 @@ function consumePendingSubagentResult(parentSessionId: string, run: SubagentRunI
     removeEmptySubagentWave(waveKey, wave);
   }
   return consumed;
-}
-
-function subagentNotificationResult(run: SubagentRunInfo): string {
-  if (run.status !== "failed") return subagentFinalText(run);
-  const failure = `Failure: ${run.error ?? "Unknown error"}`;
-  const output = run.result?.trim();
-  return [subagentWorktreeText(run), output ? `${failure}\n\n${SUBAGENT_FAILURE_OUTPUT_HEADING}\n${output}` : failure].filter(Boolean).join("\n\n");
 }
 
 function discardPendingParentNotifications(parentSessionId: string): void {
@@ -569,29 +565,30 @@ function buildSubagentNotification(runs: SubagentRunInfo[]): {
   text: string;
   included: SubagentRunInfo[];
 } {
-  // Only a truncated preview needs the pointer; an unconditional one sent models to re-read complete reports.
-  const footer = "\n\nUse get_subagent_result with a session ID for the full result.";
   const sections: string[] = [];
   const included: SubagentRunInfo[] = [];
-  let truncated = false;
-  let remaining = SUBAGENT_NOTIFICATION_MAX_CHARS - SUBAGENT_NOTIFICATION_HEADER.length - footer.length - 80;
+  // Reserve room for the pending count; never split a report across notifications.
+  let remaining = SUBAGENT_NOTIFICATION_MAX_CHARS - SUBAGENT_NOTIFICATION_HEADER.length - 80;
 
   for (const run of runs) {
     const description = run.description.slice(0, 160);
     const profile = run.profile.slice(0, 80);
-    const supersedes = run.resumed ? "Resumed run: this report supersedes any earlier report from this subagent.\n" : "";
+    const supersedes = run.superseded ? "Earlier run: superseded by a later resume.\n"
+      : run.resumed ? "Resumed run: this report supersedes any earlier report from this subagent.\n" : "";
     const header = `## ${description} (${profile}, ${run.status})\nSession ID: ${run.sessionId}\n${supersedes}`;
     const separatorLength = sections.length > 0 ? 2 : 0;
-    const bodyLimit = Math.min(
-      SUBAGENT_NOTIFICATION_RESULT_MAX_CHARS,
-      remaining - header.length - separatorLength,
-    );
-    if (bodyLimit < 80) break;
-    const result = subagentNotificationResult(run);
-    if (result.length > bodyLimit) truncated = true;
-    const body = result.length <= bodyLimit
-      ? result
-      : `${result.slice(0, Math.max(0, bodyLimit - 24))}\n[Preview truncated]`;
+    const available = remaining - header.length - separatorLength;
+    const result = subagentFinalText(run);
+    const error = run.error ?? "";
+    const longError = error.length > SUBAGENT_NOTIFICATION_ERROR_MAX_CHARS;
+    let body = result;
+    if (longError || result.length > Math.min(SUBAGENT_NOTIFICATION_RESULT_MAX_CHARS, available)) {
+      const note = subagentOutcomeNote(longError ? { ...run, error: truncateText(error, SUBAGENT_NOTIFICATION_ERROR_MAX_CHARS - 1) + "…" } : run);
+      const notes = [subagentWorktreeText(run), note].filter(Boolean).join("\n");
+      const hint = `Result: ${result.length} characters.` + (run.superseded ? "" : " Use get_subagent_result for the full report if needed.");
+      if (notes.length + 1 + hint.length > available && sections.length) break;
+      body = notes ? `${notes.slice(0, available - hint.length - 1)}\n${hint}` : hint;
+    }
     const section = header + body;
     sections.push(section);
     included.push(run);
@@ -600,13 +597,7 @@ function buildSubagentNotification(runs: SubagentRunInfo[]): {
 
   const omitted = runs.length - included.length;
   const omittedNote = omitted > 0 ? `\n\n${omitted} additional result(s) remain pending.` : "";
-  const text = `${SUBAGENT_NOTIFICATION_HEADER}${sections.join("\n\n")}${omittedNote}${truncated ? footer : ""}`;
-  return {
-    text: text.length <= SUBAGENT_NOTIFICATION_MAX_CHARS
-      ? text
-      : `${text.slice(0, SUBAGENT_NOTIFICATION_MAX_CHARS - footer.length)}${footer}`,
-    included,
-  };
+  return { text: SUBAGENT_NOTIFICATION_HEADER + sections.join("\n\n") + omittedNote, included };
 }
 
 function makeParentNotification(runs: SubagentRunInfo[], delivery: "steer" | "followUp") {
@@ -643,7 +634,7 @@ function flushParentNotifications(
   dependencies: SubagentRuntimeDependencies,
   parentSessionId: string,
 ): boolean {
-  const inFlightParents = getSubagentNotificationParents();
+  const inFlightParents = getSubagentDeliveries();
   if (inFlightParents.has(parentSessionId)) {
     return pendingParentNotificationRuns(parentSessionId).length > 0;
   }
@@ -659,7 +650,7 @@ function flushParentNotifications(
   const notification = makeParentNotification(runs, "followUp");
   if (notification.included.length === 0) return false;
 
-  inFlightParents.add(parentSessionId);
+  inFlightParents.set(parentSessionId, notification.included);
   const reservations: Array<{
     waveKey: string;
     wave: BackgroundWave;
@@ -715,7 +706,7 @@ function settleBackgroundWave(
 ): void {
   const wave = getSubagentWaves().get(waveKey);
   if (!wave) return;
-  wave.results.set(subagentResultKey(result), result);
+  wave.results.set(subagentResultKey(result), { ...result });
   wave.pending = Math.max(0, wave.pending - 1);
   if (wave.notifyTimer) return;
   wave.notifyTimer = setTimeout(() => {
@@ -1053,7 +1044,7 @@ export function createSubagentController(
     if (!inner.isStreaming || inner.isCompacting || inner.isBashRunning || !parent.isAlive() || parent.isClosing()
       || parent.canStartBackgroundFollowUp?.() === false || inner.agent.signal?.aborted
       || event.message.stopReason === "error" || event.message.stopReason === "aborted"
-      || getSubagentRuns().get(parentId)?.turnBudgetUsed || getSubagentNotificationParents().has(parentId)) return;
+      || getSubagentRuns().get(parentId)?.turnBudgetUsed || getSubagentDeliveries().has(parentId)) return;
 
     // Tool results have settled here, so the wave no longer contains results collected in this batch.
     const runs = pendingParentNotificationRuns(parentId);
@@ -1356,6 +1347,10 @@ export function createSubagentController(
     return execution;
   }
 
+  function alreadyRunning() {
+    return refusal("Subagent is already running or queued. Use steer_subagent once running, or get_subagent_result with wait=true to wait for completion.", 409);
+  }
+
   async function resume(request: ResumeSubagentRequest): Promise<SubagentExecution> {
     const parentSessionId = request.parentContext.sessionManager.getSessionId();
     const existing = await get(request.sessionId);
@@ -1364,7 +1359,7 @@ export function createSubagentController(
       throw refusal(subagentNotFoundMessage(entries, request.sessionId), 404);
     }
     if (existing.parentSessionId !== parentSessionId) throw refusal("Subagent does not belong to this parent session", 400);
-    if (existing.status === "running" || existing.status === "queued") throw refusal("Subagent is already running", 409);
+    if (isActiveSubagent(existing)) throw alreadyRunning();
     const parent = dependencies.getSession(parentSessionId);
     if (!parent?.isAlive()) throw refusal("Parent session is no longer available", 409);
     await assertSubagentsEnabled(parent.cwd);
@@ -1378,7 +1373,7 @@ export function createSubagentController(
     if (!sessionPath || !existsSync(sessionPath)) throw refusal(`Subagent session file not found: ${request.sessionId}`, 404);
     let wrapper = dependencies.getSession(request.sessionId);
     if (wrapper?.isClosing()) wrapper = undefined;
-    if (wrapper?.isAlive() && wrapper.isRunning()) throw refusal("Subagent is already running", 409);
+    if (wrapper?.isAlive() && wrapper.isRunning()) throw alreadyRunning();
 
     const runInBackground = request.runInBackground ?? existing.runInBackground;
     const maxTurns = existing.maxTurns;
@@ -1405,7 +1400,7 @@ export function createSubagentController(
     };
     const claims = getSubagentResumeClaims();
     if (claims.has(request.sessionId) || getSubagentRuns().has(request.sessionId)) {
-      throw refusal("Subagent is already running", 409);
+      throw alreadyRunning();
     }
     claims.add(request.sessionId);
     try {
@@ -1446,6 +1441,12 @@ export function createSubagentController(
       delete resumedMetadata.worktreeBranch;
       manager.appendCustomEntry(SUBAGENT_META_TYPE, resumedMetadata);
       manager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "queued" });
+      // Result lookup by session ID now points at the new run, not the unread report.
+      // Include reserved reports: a failed handoff puts those same objects back in the wave.
+      const reserved = getSubagentDeliveries().get(parentSessionId) ?? [];
+      for (const previous of [...pendingParentNotificationRuns(parentSessionId), ...reserved]) {
+        if (previous.sessionId === request.sessionId) previous.superseded = true;
+      }
       return enqueueSubagentRun(dependencies, {
         parentSessionId,
         waveKey: parentWaveKey(parentSessionId, request.parentContext),
@@ -1564,20 +1565,26 @@ export function createSubagentController(
     await wrapper.inner.steer(message.trim());
   }
 
-  async function steerForParent(parentSessionId: string, sessionId: string, message: string): Promise<void> {
+  async function steerForParent(parentSessionId: string, sessionId: string, message: string): Promise<SubagentRunInfo | undefined> {
     const run = await getForParent(parentSessionId, sessionId);
     if (!run) {
       const entries = dependencies.getSession(parentSessionId)?.inner.sessionManager.getEntries() ?? [];
       throw refusal(subagentNotFoundMessage(entries as unknown as SessionEntry[], sessionId), 404);
     }
-    // Steering reaches only a live run; say why it did not, and what still works.
+    if (!message.trim()) throw refusal("Steering message is required", 400);
     if (run.status === "queued") {
       throw refusal(`Subagent ${sessionId} is queued and has not started, so the message was not delivered. Steer it after it starts running.`, 409);
     }
-    if (run.status !== "starting" && run.status !== "running") {
-      throw refusal(`Subagent ${sessionId} already finished (${run.status}), so the message was not delivered. Read its result with get_subagent_result, or continue it with Agent resume.`, 409);
+    if (!isActiveSubagent(run)) return run;
+    try {
+      await steer(sessionId, message);
+    } catch (error) {
+      // It may have finished during dispatch. Never consume a later resume's report.
+      const latest = await getForParent(parentSessionId, sessionId);
+      if (latest && latest.parentToolCallId === run.parentToolCallId && !isActiveSubagent(latest)) return latest;
+      throw error;
     }
-    await steer(sessionId, message);
+    return undefined;
   }
 
   async function abort(sessionId: string): Promise<void> {
@@ -1598,13 +1605,12 @@ export function createSubagentController(
   }
 
   async function abortForParent(parentSessionId: string, sessionId: string): Promise<{ run: SubagentRunInfo; alreadySettled: boolean }> {
-    const isActive = (run: SubagentRunInfo) => run.status === "starting" || run.status === "queued" || run.status === "running";
     const run = await getForParent(parentSessionId, sessionId);
     if (!run) {
       const entries = dependencies.getSession(parentSessionId)?.inner.sessionManager.getEntries() ?? [];
       throw refusal(subagentNotFoundMessage(entries as unknown as SessionEntry[], sessionId), 404);
     }
-    if (!isActive(run)) return { run, alreadySettled: true };
+    if (!isActiveSubagent(run)) return { run, alreadySettled: true };
     const completion = getSubagentRuns().get(sessionId)?.completion;
     // The SDK's abort() waits for the child to go idle, so the deadline covers the stop itself too.
     const stop = (async () => {
@@ -1622,7 +1628,7 @@ export function createSubagentController(
     } catch (error) {
       // It may have settled between the read and the stop; only a still-active run is a failure.
       const current = await get(sessionId);
-      if (current && !isActive(current)) return { run: current, alreadySettled: false };
+      if (current && !isActiveSubagent(current)) return { run: current, alreadySettled: false };
       throw error;
     } finally {
       clearTimeout(timer);
