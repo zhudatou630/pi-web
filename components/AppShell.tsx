@@ -3801,7 +3801,6 @@ export function AppShell() {
                           title={copied ? translate("session.copied") : `${translate(copyTitleKey[field])}\n${value}`}
                           aria-label={translate(copyTitleKey[field])}
                           onClick={() => handleCopySessionField(field, value)}
-                          style={{ color: copied ? "var(--accent)" : undefined }}
                         >
                           <Icon size={13}>
                             {copied ? (

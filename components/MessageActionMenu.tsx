@@ -177,7 +177,7 @@ export function MessageActionMenu({
           id={menuId}
           role="menu"
           aria-label={ariaLabel}
-          className="menu-surface"
+          className="menu-surface message-action-menu"
           style={{
             position: "fixed",
             top: pos?.top ?? -9999,

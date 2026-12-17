@@ -15,6 +15,7 @@ export function MarkdownCopyButton({ text, label }: { text: string; label?: stri
     <button
       type="button"
       className="markdown-code-action"
+      data-copy-source=""
       data-copied={copied ? "true" : undefined}
       title={title}
       aria-label={title}

@@ -466,13 +466,10 @@ button.session-stats-breakdown-row:hover, button.session-stats-breakdown-row:foc
   padding: 0;
   border: none;
   border-radius: var(--ui-radius-sm);
-  background: transparent;
+  background: var(--action-fill, transparent);
   color: var(--text-dim);
   cursor: pointer;
   transition: color var(--motion-fast), background var(--motion-fast), opacity var(--motion-fast);
-}
-.session-copy-btn:hover { color: var(--text); background: var(--bg-hover); }
-.session-copy-btn {
   opacity: 0;
   pointer-events: none;
 }
@@ -741,13 +738,8 @@ pre, code { font-family: var(--font-mono); }
   transition: color var(--motion-fast), opacity var(--motion-fast);
 }
 .markdown-table-copy:last-child { border-radius: 0 calc(var(--ui-radius-md) - 1px) 0 0; }
-.markdown-table-copy {
-  position: relative;
-  isolation: isolate;
-}
-.markdown-table-copy::before { content: ""; position: absolute; inset: 4px; z-index: -1; border-radius: var(--ui-radius-sm); transition: background var(--motion-fast); }
-.markdown-table-copy:hover::before, .markdown-table-copy:focus-visible::before { background: var(--bg-hover); }
-.markdown-table-copy:hover, .markdown-table-copy:focus-visible, .markdown-table-copy[aria-pressed="true"], .markdown-code-action[aria-pressed="true"] { color: var(--text); }
+.markdown-table-copy:focus-visible { --action-fill: var(--bg-hover); }
+.markdown-table-copy:focus-visible, .markdown-table-copy[aria-pressed="true"], .markdown-code-action[aria-pressed="true"] { color: var(--text); }
 .markdown-table-copy {
   opacity: 0;
   pointer-events: none;
@@ -762,7 +754,7 @@ pre, code { font-family: var(--font-mono); }
 .markdown-math-display { position: relative; margin: 0.5em 0; }
 .markdown-math-display > .katex-display { margin: 0; }
 .markdown-math-copy { position: absolute; top: 0; right: 0; }
-.markdown-math-copy .markdown-code-action:hover:not(:disabled) { background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--bg); }
+.markdown-math-copy .markdown-code-action:is(:hover, :active, [data-copied]) { background: linear-gradient(var(--action-fill, transparent), var(--action-fill, transparent)), var(--bg); }
 .markdown-math-copy .markdown-code-action { opacity: 0; transition: opacity var(--motion-fast), color var(--motion-fast), background var(--motion-fast); }
 .markdown-math-display:hover .markdown-code-action, .markdown-math-copy .markdown-code-action:focus-visible, .markdown-math-copy .markdown-code-action[data-copied] { opacity: 1; }
 .markdown-body .katex { font-size: 1.05em; }
@@ -843,7 +835,7 @@ button.question-card-option:not(:disabled):hover { background: var(--bg-hover); 
   color: var(--text-dim);
   transition: color var(--motion-fast), opacity var(--motion-fast);
 }
-[data-step-action]:hover, [data-step-action]:focus-visible { color: var(--text); }
+[data-step-action]:focus-visible { color: var(--text); }
 :is(.process-details-list, .step-flat) [data-step-card]:hover [data-step-action], :is(.process-details-list, .step-flat) [data-step-action]:focus-visible { opacity: 1; pointer-events: auto; }
 @media not ((hover: hover) and (pointer: fine)) {
   [data-step-card] .step-head:has(> [aria-expanded="true"]) [data-step-action] { opacity: 1; pointer-events: auto; }
@@ -932,7 +924,7 @@ button.question-card-option:not(:disabled):hover { background: var(--bg-hover); 
   border: none;
   border-radius: var(--ui-radius-sm);
   padding: 2px 5px;
-  background: transparent;
+  background: var(--action-fill, transparent);
   color: var(--text-dim);
   cursor: pointer;
   font-family: var(--font-ui);
@@ -940,7 +932,6 @@ button.question-card-option:not(:disabled):hover { background: var(--bg-hover); 
   line-height: 1.2;
   transition: all var(--motion-fast);
 }
-.markdown-code-action:hover:not(:disabled) { color: var(--text); background: color-mix(in srgb, var(--bg-hover) 80%, transparent); }
 .markdown-code-action:disabled { color: var(--text-dim); cursor: not-allowed; opacity: 0.5; }
 .markdown-code-action.is-active { background: var(--bg-selected); color: var(--text); opacity: 1; }
 .meta-link { padding: 0; border: none; background: none; color: var(--text-muted); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
@@ -964,16 +955,26 @@ button.question-card-option:not(:disabled):hover { background: var(--bg-hover); 
   transition: color var(--motion-fast), background-color var(--motion-fast), opacity var(--motion-fast);
 }
 .message-action-button svg, .meta-row-icon { position: relative; top: -0.875px; }
-.message-action-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (pointer: coarse) {
   .message-action-button {
     width: 26px;
     height: 32px;
   }
 }
-.message-action-button:hover:not(:disabled), .message-action-button[aria-expanded="true"] { color: var(--text); background: color-mix(in srgb, var(--bg-hover) 80%, transparent); }
 .message-action-button:disabled { color: var(--text-dim); cursor: not-allowed; opacity: 0.5; }
-.message-action-button.is-active, .message-action-button[data-copied="true"] { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+/* Keep the visible icon highlight square without shrinking touch targets. */
+:is(.message-action-button, .markdown-table-copy, [data-step-action]) { position: relative; isolation: isolate; }
+:is(.message-action-button, .markdown-table-copy, [data-step-action])::before {
+  content: ""; position: absolute; inset: 0; margin: auto; z-index: -1;
+  width: 20px; height: 20px; border-radius: var(--ui-radius-sm);
+  background: var(--action-fill, transparent); transition: background var(--motion-fast);
+}
+.markdown-code-action:is([data-copy-source], [aria-pressed]) { justify-content: center; width: 20px; height: 20px; padding: 0; }
+:is(.message-action-button, .markdown-table-copy, .markdown-code-action, .session-copy-btn, [data-step-action], .message-action-menu button) { -webkit-tap-highlight-color: transparent; }
+@media (hover: hover) {
+  :is(.message-action-button, .markdown-table-copy, .markdown-code-action, .session-copy-btn, [data-step-action]):hover:not(:disabled) { color: var(--text); --action-fill: var(--bg-hover); }
+}
+:is(.message-action-button, .markdown-table-copy, .markdown-code-action, .session-copy-btn, [data-step-action]):is(:active, [aria-expanded="true"], [data-copied], .is-active):not(:disabled) { color: var(--text); --action-fill: var(--bg-selected); }
 .mermaid-block { padding: 12px; overflow-x: auto; background: color-mix(in srgb, var(--bg) 92%, var(--bg-panel)); }
 .mermaid-block svg { display: block; max-width: 100%; height: auto; }
 .mermaid-block-loading { min-height: 120px; }
@@ -1630,6 +1631,8 @@ span.token.table { display: inline; }
 @media (hover: hover) {
   .menu-surface :is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], .menu-surface-item):hover:not(:disabled) { background: var(--bg-hover); }
 }
+.message-action-menu [role="menuitem"]:active:not(:disabled) { background: var(--bg-selected); }
+:is(.message-action-button, .markdown-table-copy, .markdown-code-action, .session-copy-btn, [data-step-action], .message-action-menu button):focus-visible { outline: 2px solid var(--text-dim); outline-offset: 1px; }
 .menu-surface button:disabled { color: var(--text-dim); cursor: not-allowed; }
 .menu-surface [role="menuitem"].is-danger:not(:disabled) { color: var(--danger); }
 .menu-surface.is-scrolling { padding: 0; }
