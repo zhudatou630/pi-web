@@ -16,7 +16,7 @@ import type {
   ImageGenerationSettingsProvider,
   ImageGenerationSettingsResponse,
 } from "@/lib/api-types";
-import { SettingsMessage, ConfigButton, ConfigSwitch, CountedTitle, SettingsGroup, SettingsLoading, SettingsRow } from "./SettingsUi";
+import { SettingsMessage, ConfigButton, ConfigSwitch, CountedTitle, SettingsGroup, SettingsLinkRow, SettingsLoading, SettingsRow } from "./SettingsUi";
 import { SettingsScopeRow } from "./SettingsScope";
 import { ReloadNotice } from "./ReloadNotice";
 
@@ -68,8 +68,9 @@ export function ImagesConfig({
     });
 
   const saveRename = () => {
-    if (!rename || !rename.label.trim()) return setRename(null);
-    return mutate(connectionsUrl, "PUT", { id: rename.id, label: rename.label.trim() }, () => setRename(null));
+    const label = rename?.label.trim();
+    if (!rename || !label || label === settings?.connections.find((connection) => connection.id === rename.id)?.label) return setRename(null);
+    return mutate(connectionsUrl, "PUT", { id: rename.id, label }, () => setRename(null));
   };
 
   const saveDraft = () => {
@@ -209,7 +210,7 @@ export function ImagesConfig({
                 onRenameChange={(label) => setRename({ id: connection.id, label })}
                 onRenameSubmit={() => void saveRename()}
                 onRenameCancel={() => setRename(null)}
-                onEdit={() => { setDraft(null); setRename({ id: connection.id, label: connection.label }); }}
+                onEdit={draft ? undefined : () => setRename({ id: connection.id, label: connection.label })}
                 editLabel={t("i18n.rename")}
               />
             ))}
@@ -247,7 +248,7 @@ export function ImagesConfig({
                     unsignedLabel={t("settings.imagesNotConfigured")}
                     detail={connection.model}
                     onChange={(enabled) => void save({ connections: { [connection.id]: { enabled } } })}
-                    onEdit={() => {
+                    onEdit={draft ? undefined : () => {
                       setRename(null);
                       setDraft({
                         mode: "edit",
@@ -318,6 +319,23 @@ function ConnectionSwitch({
 }) {
   const skipBlur = useRef(false);
   const lockedOff = !connection.signedIn && !connection.enabled;
+  const description = connection.signedIn ? detail : unsignedLabel;
+  const toggle = (
+    <ConfigSwitch
+      checked={connection.enabled}
+      disabled={disabled || lockedOff}
+      label={connection.label}
+      onChange={onChange}
+    />
+  );
+  // The row itself opens rename/edit, so the switch stays the only trailing control.
+  if (onEdit && !renaming) {
+    return (
+      <SettingsLinkRow label={connection.label} description={description} muted={!connection.signedIn} title={editLabel} onOpen={() => { if (!disabled) onEdit(); }}>
+        {toggle}
+      </SettingsLinkRow>
+    );
+  }
   const label = renaming ? (
     <input
       className="settings-inline-input"
@@ -350,20 +368,8 @@ function ConnectionSwitch({
     <span className={connection.signedIn ? undefined : "is-dim"}>{connection.label}</span>
   );
   return (
-    <SettingsRow label={label} description={connection.signedIn ? detail : unsignedLabel}>
-      <span className="settings-row-hover-actions">
-        {onEdit && !renaming ? (
-          <ConfigButton size="small" variant="ghost" disabled={disabled} onClick={onEdit}>
-            {editLabel}
-          </ConfigButton>
-        ) : null}
-      </span>
-      <ConfigSwitch
-        checked={connection.enabled}
-        disabled={disabled || lockedOff}
-        label={connection.label}
-        onChange={onChange}
-      />
+    <SettingsRow label={label} description={description}>
+      {toggle}
     </SettingsRow>
   );
 }

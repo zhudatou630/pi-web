@@ -602,8 +602,8 @@ function McpSignIn({ server, cwd, disabled, onChanged }: { server: McpServerView
           <ConfigButton size="small" onClick={cancel}>{t("i18n.cancel")}</ConfigButton>
         ) : (
           <>
-            {server.signedIn && <ConfigButton size="small" variant="ghost" disabled={disabled} onClick={() => void signOut()}>{t("mcp.signOut")}</ConfigButton>}
             <ConfigButton size="small" variant={server.signedIn ? "secondary" : "primary"} disabled={disabled} onClick={start}>{t("mcp.signInAction")}</ConfigButton>
+            {server.signedIn && <ConfigButton size="small" variant="ghost" className="is-danger-text" disabled={disabled} onClick={() => void signOut()}>{t("mcp.signOut")}</ConfigButton>}
           </>
         )}
       </SettingsRow>

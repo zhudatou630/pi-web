@@ -110,6 +110,8 @@ Choose the font by what the text **is**, not by which characters it contains:
 
 Show labels, values and units, empty states and a short next step for missing or failed states. Put scope, side effects and implementation details in docs; no explanatory help icon. Use placeholders/examples for format guidance and give rules on invalid input. Explain applicable data loss in the confirm.
 
+Connection states (OAuth, API key, agy account, MCP sign-in) are `SettingsRow`s: state in the label or description (no colored pill or info box), the main action first, then Sign out/Disconnect as a red ghost (`is-danger-text`); on/off is a switch, not a Turn on/off button. A provider page tags its auth kind only when it has no Connection group. Model rows carry no chevron; the bulk switch heads the switch column as “Show in chat n/m”. A row with an editor opens it from the row (`SettingsLinkRow`), never a hover Edit button beside its switch. Page actions sit in a toolbar under the title, not the tag line; foldable sections use `Disclosure` (heading-sized title, chevron), not Expand/Collapse buttons. Status and feedback lines are `SettingsMessage`, not tinted boxes; tinted `Notice` is for results with an action (test/fill, discovery errors).
+
 Use `SettingsScope`: “On by default” for global; project name for its row (full path in tooltip). Inherited state is quiet; “This project” and ↺ precede the override switch to keep switches aligned. [SettingsCopyRules.test.mjs](../components/SettingsCopyRules.test.mjs) checks short, state-only copy. Check desktop and 390px in both languages after changes.
 
 ## Top bar and composer panels

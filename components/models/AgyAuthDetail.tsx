@@ -7,9 +7,8 @@ import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
 import { readJsonBody, requestJson } from "@/lib/fetch-json";
 import { copyText } from "@/lib/clipboard";
-import { ConfigButton } from "../SettingsUi";
+import { ConfigButton, SettingsRow } from "../SettingsUi";
 import { ModelsDialog, Notice } from "./fields";
-import { StatusPill } from "./AuthDetail";
 
 interface AgyAuthStatus { signedIn: boolean; email?: string; version?: string }
 interface AgyLoginStart { id: string; url: string }
@@ -200,38 +199,29 @@ export function AgyAuthDetail({ onRefresh }: { onRefresh: () => void }) {
     }, (error) => setFlow((prev) => prev ? { ...prev, error: errorMessage(error) } : prev));
   };
 
+  const checking = busy === "checking" || (!status && !statusError);
+  const account = checking ? t("i18n.checking")
+    : status ? (status.signedIn ? status.email || t("i18n.connected") : t("i18n.notConnected")) : null;
+  const description = [account, status?.version && `agy ${status.version}`].filter(Boolean).join(" · ");
+
   return (
     <div className="models-auth">
-      <div className="models-auth-row">
-        <div className="models-auth-copy">
-          <strong>{t("models.agyAccount")}</strong>
-          {status ? (
-            <StatusPill tone={status.signedIn ? "success" : "muted"}>
-              {status.signedIn ? (status.email || t("i18n.connected")) : t("i18n.notConnected")}
-            </StatusPill>
-          ) : !statusError && busy !== "checking" && <span className="models-muted">{t("i18n.checking")}</span>}
-          {busy === "checking" && <span className="models-muted">{t("i18n.checking")}</span>}
-          {status?.version && <span className="models-hint">agy {status.version}</span>}
-        </div>
-        {(status || (statusError && busy !== "checking")) && (
-          <div className="models-auth-actions">
-            {status?.signedIn ? (
-              <>
-                <ConfigButton size="small" variant="ghost" className="models-danger-ghost" disabled={busy !== null} onClick={() => void logout()}>
-                  {busy === "signingOut" ? t("models.agySigningOut") : t("models.agyLogout")}
-                </ConfigButton>
-                <ConfigButton size="small" disabled={busy !== null} onClick={() => void start("switch")}>
-                  {busy === "starting" ? t("models.agyStarting") : t("models.agySwitch")}
-                </ConfigButton>
-              </>
-            ) : (
-              <ConfigButton size="small" variant="primary" disabled={busy !== null} onClick={() => void start("login")}>
-                {busy === "starting" ? t("models.agyStarting") : t("i18n.login")}
-              </ConfigButton>
-            )}
-          </div>
-        )}
-      </div>
+      <SettingsRow stacked label={t("models.agyAccount")} description={description || undefined}>
+        {!checking && (status?.signedIn ? (
+          <>
+            <ConfigButton size="small" disabled={busy !== null} onClick={() => void start("switch")}>
+              {busy === "starting" ? t("models.agyStarting") : t("models.agySwitch")}
+            </ConfigButton>
+            <ConfigButton size="small" variant="ghost" className="is-danger-text" disabled={busy !== null} onClick={() => void logout()}>
+              {busy === "signingOut" ? t("models.agySigningOut") : t("models.agyLogout")}
+            </ConfigButton>
+          </>
+        ) : (
+          <ConfigButton size="small" variant="primary" disabled={busy !== null} onClick={() => void start("login")}>
+            {busy === "starting" ? t("models.agyStarting") : t("i18n.login")}
+          </ConfigButton>
+        ))}
+      </SettingsRow>
       {statusError && (
         <Notice tone="danger" action={!status && <ConfigButton size="small" disabled={busy !== null} onClick={() => void settle()}>{t("i18n.retry")}</ConfigButton>}>
           {statusError}

@@ -136,6 +136,25 @@ export function SectionHeading({ title, hint, actions }: { title: ReactNode; hin
   );
 }
 
+/** A section that folds: its title is the toggle, styled like a section heading. */
+export function Disclosure({ title, summary, open, onToggle, controls }: {
+  title: string; summary?: string; open: boolean; onToggle: () => void; controls?: string;
+}) {
+  return (
+    <h3 className="models-disclosure-heading">
+      <button type="button" className="models-disclosure" onClick={onToggle} aria-expanded={open} aria-controls={controls}>
+        <span className="models-disclosure-copy">
+          <strong>{title}</strong>
+          {summary && <span>{summary}</span>}
+        </span>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="models-disclosure-chevron">
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </button>
+    </h3>
+  );
+}
+
 export function Hint({ children }: { children: ReactNode }) {
   return <span className="models-hint">{children}</span>;
 }

@@ -54,15 +54,17 @@ import {
   SettingsGroup,
   SettingsLinkRow,
   SettingsLoading,
+  SettingsMessage,
   SettingsRow,
+  SwitchRow,
 } from "./SettingsUi";
 import { ProviderIcon } from "./ProviderIcon";
 import { MenuCheck } from "./MenuCheck";
-import { ApiKeyDetail, OAuthDetail, StatusPill } from "./models/AuthDetail";
+import { ApiKeyDetail, OAuthDetail } from "./models/AuthDetail";
 import { AgyAuthDetail } from "./models/AgyAuthDetail";
 import { AddProviderPicker, ModelPickerDialog } from "./models/dialogs";
 import { EndpointForm, ModelDiscovery } from "./models/EndpointSections";
-import { Notice, SectionHeading } from "./models/fields";
+import { Disclosure, Notice, SectionHeading } from "./models/fields";
 import { ModelDetail } from "./models/ModelDetail";
 import { PromptCacheGroup } from "./models/PromptCacheGroup";
 import {
@@ -709,11 +711,7 @@ export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
         </span>
         {sub && <code className="models-row-sub">{sub}</code>}
       </span>
-      {checked !== undefined ? <MenuCheck checked={checked} /> : !disabled && (
-        <svg className="models-row-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="m9 18 6-6-6-6" />
-        </svg>
-      )}
+      {checked !== undefined && <MenuCheck checked={checked} />}
     </button>
   );
 
@@ -736,13 +734,14 @@ export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
     );
   };
 
-  /** One switch for a provider's models: on adds every usable one, off removes them in one write. */
+  /** Heads the switch column: one switch for a provider's models, on adds every usable one, off removes them in one write. */
   const providerChatSwitch = (refs: string[]) => {
     if (!cwd || !scopeDoc || refs.length < 2) return null;
-    const allInChat = refs.every((ref) => listedRefs.has(ref));
+    const inChat = refs.filter((ref) => listedRefs.has(ref)).length;
+    const allInChat = inChat === refs.length;
     return (
       <div className="models-row is-bulk">
-        <span className="models-row-main">{t("models.showAllInChat")}</span>
+        <span className="models-row-main">{t("models.showInChat")}<span className="models-bulk-count">{inChat}/{refs.length}</span></span>
         <span className="models-row-switch">
           <ConfigSwitch
             checked={allInChat}
@@ -766,34 +765,40 @@ export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
    * the sidebar and the switches on each row already say what chat offers.
    */
   const renderScopeNotices = () => {
-    if (!cwd) return <Notice>{t("models.scopeNoCwd")}</Notice>;
-    if (!scopeDoc) return scopeError ? <Notice tone="danger">{scopeError}</Notice> : null;
+    if (!cwd) return <p className="settings-row-message">{t("models.scopeNoCwd")}</p>;
+    if (!scopeDoc) return scopeError ? <SettingsMessage>{scopeError}</SettingsMessage> : null;
     return (
       <>
-        {scopeDoc.readOnly && <Notice tone="warning">{t("models.scopeReadOnly")}</Notice>}
-        {scopeNotice && <Notice tone="info">{scopeNotice}</Notice>}
-        {scopeError && <Notice tone="danger">{scopeError}</Notice>}
-        {unresolved.length > 0 && (
-          <RemovableEntries
-            title={t("models.unavailable", { count: unresolved.length })}
-            hint={t("models.unavailableHint")}
-            entries={unresolved}
-            readOnly={Boolean(scopeDoc.readOnly)}
-            onRemove={(pattern) => void saveScope((current) => removePattern(current.patterns, pattern))}
-          />
-        )}
-        {(scopeDoc.ambiguous?.length ?? 0) > 0 && (
-          <RemovableEntries
-            title={t("models.ambiguous", { count: scopeDoc.ambiguous?.length ?? 0 })}
-            hint={t("models.ambiguousHint")}
-            entries={scopeDoc.ambiguous ?? []}
-            readOnly={Boolean(scopeDoc.readOnly)}
-            onRemove={(pattern) => void saveScope((current) => removePattern(current.patterns, pattern))}
-          />
-        )}
+        {scopeDoc.readOnly && <SettingsMessage tone="warning" role="status">{t("models.scopeReadOnly")}</SettingsMessage>}
+        {scopeNotice && <SettingsMessage tone="success" role="status">{scopeNotice}</SettingsMessage>}
+        {scopeError && <SettingsMessage>{scopeError}</SettingsMessage>}
       </>
     );
   };
+
+  /** Chat-list entries that resolve to no single model: whole-list cleanup, shown on the provider list only. */
+  const renderBrokenEntries = () => scopeDoc && (
+    <>
+      {unresolved.length > 0 && (
+        <RemovableEntries
+          title={t("models.unavailable", { count: unresolved.length })}
+          hint={t("models.unavailableHint")}
+          entries={unresolved}
+          readOnly={Boolean(scopeDoc.readOnly)}
+          onRemove={(pattern) => void saveScope((current) => removePattern(current.patterns, pattern))}
+        />
+      )}
+      {(scopeDoc.ambiguous?.length ?? 0) > 0 && (
+        <RemovableEntries
+          title={t("models.ambiguous", { count: scopeDoc.ambiguous?.length ?? 0 })}
+          hint={t("models.ambiguousHint")}
+          entries={scopeDoc.ambiguous ?? []}
+          readOnly={Boolean(scopeDoc.readOnly)}
+          onRemove={(pattern) => void saveScope((current) => removePattern(current.patterns, pattern))}
+        />
+      )}
+    </>
+  );
 
   // ── Providers ───────────────────────────────────────────────────────────────
 
@@ -843,18 +848,13 @@ export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
     ];
     const endpointSection = json && (
       <section className="models-section">
-        <SectionHeading
-          title={builtIn ? t("models.sectionEndpointOverride") : t("models.sectionEndpoint")}
-          actions={builtIn ? (
-            <ConfigButton
-              size="small"
-              variant="ghost"
-              onClick={() => setExpandedOverrides((prev) => ({ ...prev, [row.id]: !isOverrideExpanded }))}
-            >
-              {isOverrideExpanded ? t("i18n.collapse") : t("i18n.expand")}
-            </ConfigButton>
-          ) : undefined}
-        />
+        {builtIn ? (
+          <Disclosure
+            title={t("models.sectionEndpointOverride")}
+            open={isOverrideExpanded}
+            onToggle={() => setExpandedOverrides((prev) => ({ ...prev, [row.id]: !isOverrideExpanded }))}
+          />
+        ) : <SectionHeading title={t("models.sectionEndpoint")} />}
         {(!builtIn || isOverrideExpanded) && (
           <EndpointForm
             key={row.id}
@@ -876,41 +876,33 @@ export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
           ? row.ambient.label ?? t("models.kindExternal")
           : null;
 
+    const agyConnection = row.id === AGY_PROVIDER_ID ? agy : null;
+    // The Connection group already names how the provider connects; a tag only for providers without one.
+    const authTag = !row.oauth && !showApiKey && !agyConnection && activeAuthLabel;
+
     return (
       <SettingsDetailPage className="models-form" title={<><ProviderIcon id={row.id} size={16} />{row.label}</>} titleClassName="models-provider-label"
-        meta={<> {activeAuthLabel && <span className="config-scope-tag">{activeAuthLabel}</span>}
-            {row.oauth && !row.apiKey && !row.oauth.loggedIn && (
-              <span className="config-scope-tag">{t("models.kindOAuth")}</span>
-            )}
+        meta={(authTag || json) && <>
+            {authTag && <span className="config-scope-tag">{authTag}</span>}
             {json && <span className="config-scope-tag">{builtIn ? t("models.kindOverridden") : t("models.kindCustom")}</span>}
         </>}>
 
         {(row.oauth || showApiKey) && (
-          <section className="models-section">
-            <SectionHeading title={t("models.sectionConnection")} />
+          <SettingsGroup title={t("models.sectionConnection")}>
             {row.oauth && <OAuthDetail key={row.oauth.id} provider={row.oauth} onRefresh={refreshAuthAndRuntime} cwd={cwd} />}
             {showApiKey && row.apiKey && <ApiKeyDetail key={`${row.apiKey.id}-key`} provider={row.apiKey} onRefresh={refreshAuthAndRuntime} cwd={cwd} />}
-          </section>
+          </SettingsGroup>
         )}
 
-        {row.id === AGY_PROVIDER_ID && agy && (
-          <section className="models-section">
-            <SectionHeading
-              title={t("models.sectionConnection")}
-              actions={!agy.packageInstalled ? (
-                <ConfigButton size="small" disabled={agySaving} onClick={() => void toggleAgy(!agy.enabled)}>
-                  {agy.enabled ? t("models.agyDisable") : t("models.agyEnable")}
-                </ConfigButton>
-              ) : undefined}
-            />
-            {agy.packageInstalled
-              ? <Notice>{t("models.agyPackageInstalled")}</Notice>
-              : !agy.cliFound
-                ? <Notice tone="warning">{t("models.agyCliMissing")}</Notice>
-                : agy.enabled && <Notice>{t("models.agyEnabledHint")}</Notice>}
-            {agyError && <Notice tone="danger">{agyError}</Notice>}
-            {agy.enabled && !agy.packageInstalled && agy.cliFound && <AgyAuthDetail onRefresh={() => { refreshAuthAndRuntime(); onModelsChanged?.(); }} />}
-          </section>
+        {agyConnection && (
+          <SettingsGroup title={t("models.sectionConnection")}>
+            {agyConnection.packageInstalled
+              ? <p className="settings-row-message">{t("models.agyPackageInstalled")}</p>
+              : <SwitchRow label={t("models.agyCli")} checked={agyConnection.enabled} loading={agySaving} onChange={(enabled) => void toggleAgy(enabled)} />}
+            {!agyConnection.packageInstalled && !agyConnection.cliFound && <SettingsMessage tone="warning" role="status">{t("models.agyCliMissing")}</SettingsMessage>}
+            {agyError && <SettingsMessage>{agyError}</SettingsMessage>}
+            {agyConnection.enabled && !agyConnection.packageInstalled && agyConnection.cliFound && <AgyAuthDetail onRefresh={() => { refreshAuthAndRuntime(); onModelsChanged?.(); }} />}
+          </SettingsGroup>
         )}
 
         {/* A custom provider is set up from its endpoint; a built-in one rarely needs its override. */}
@@ -1186,7 +1178,7 @@ export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
       <SettingsLinkRow
         key={row.id}
         label={<span className="models-provider-label"><ProviderIcon id={row.id} size={13} />{row.label}{providerDirty(row.id) && <span className="models-dirty-dot" title={t("models.unsavedProvider")} />}</span>}
-        description={row.apiKey?.unresolved ? <StatusPill tone="danger">{t("models.keyUnresolved")}</StatusPill> : authLabel(row)}
+        description={row.apiKey?.unresolved ? <span className="is-error">{t("models.keyUnresolved")}</span> : authLabel(row)}
         muted={!row.connected}
         onOpen={() => openProvider(row.id)}
       >
@@ -1208,6 +1200,7 @@ export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
           <ConfigButton size="small" onClick={() => setPickerOpen(true)}>{t("models.addProvider")}</ConfigButton>
         </div>
         {renderScopeNotices()}
+        {renderBrokenEntries()}
         {providerRows.length === 0 ? (
           <ConfigEmptyState>{t("models.noProviders")}</ConfigEmptyState>
         ) : (
@@ -1315,21 +1308,17 @@ function RemovableEntries({
 }) {
   const { t } = useI18n();
   return (
-    <Notice tone="warning">
-      <strong>{title}</strong>
-      <span className="models-notice-hint">{hint}</span>
-      <div className="models-notice-list">
-        {entries.map((pattern) => (
-          <div key={pattern} className="models-notice-entry">
-            <code>{exactRefOf(pattern)?.id ?? pattern}</code>
-            {!readOnly && (
-              <ConfigButton size="small" variant="ghost" onClick={() => onRemove(pattern)}>
-                {t("models.removeFromChat")}
-              </ConfigButton>
-            )}
-          </div>
-        ))}
-      </div>
-    </Notice>
+    <SettingsGroup title={title}>
+      <SettingsMessage tone="warning" role="status">{hint}</SettingsMessage>
+      {entries.map((pattern) => (
+        <SettingsRow key={pattern} label={exactRefOf(pattern)?.id ?? pattern} title={pattern}>
+          {!readOnly && (
+            <ConfigButton size="small" onClick={() => onRemove(pattern)}>
+              {t("models.removeFromChat")}
+            </ConfigButton>
+          )}
+        </SettingsRow>
+      ))}
+    </SettingsGroup>
   );
 }

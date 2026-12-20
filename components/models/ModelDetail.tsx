@@ -34,7 +34,7 @@ import {
   SettingsRow,
   SwitchRow,
 } from "../SettingsUi";
-import { CompatChoiceRow, HeaderListEditor, Notice, NumInput, SectionHeading, Select, TextInput, ThinkingLevelMapEditor } from "./fields";
+import { CompatChoiceRow, Disclosure, HeaderListEditor, Notice, NumInput, SectionHeading, Select, TextInput, ThinkingLevelMapEditor } from "./fields";
 import { API_OPTIONS, type ModelEntry, type ProviderEntry } from "./types";
 
 /**
@@ -338,28 +338,30 @@ export function ModelDetail({
 
   return (
     <SettingsDetailPage className="models-form" title={model.name || model.id || t("models.untitledModel")}
-      meta={<> <span className="config-scope-tag">{lockId ? t("models.kindOverride") : t("models.kindDefinition")}</span>
+      meta={<>
+          <span className="config-scope-tag">{lockId ? t("models.kindOverride") : t("models.kindDefinition")}</span>
           {shadowsBuiltIn && <span className="settings-row-status">{t("models.replacesBuiltIn")}</span>}
-          {shadowsBuiltIn && onDelete && (
-            <ConfigButton size="small" onClick={onDelete}>{t("models.restoreBuiltIn")}</ConfigButton>
-          )}
-          <span className="models-form-actions models-detail-actions">
-            <ConfigButton
-              size="small"
-              onClick={() => void handleCatalogFill()}
-              disabled={!model.id.trim() || catalogState.phase === "loading"}
-            >
-              {catalogState.phase === "loading" ? t("models.catalogFilling") : t("models.catalogFillAction")}
-            </ConfigButton>
-            <ConfigButton
-              size="small"
-              onClick={handleTest}
-              disabled={!model.id.trim() || testState.phase === "testing"}
-            >
-              {testState.phase === "testing" ? t("i18n.checking") : t("models.testAction")}
-            </ConfigButton>
-          </span>
       </>}>
+
+      <div className="settings-toolbar">
+        <ConfigButton
+          size="small"
+          onClick={() => void handleCatalogFill()}
+          disabled={!model.id.trim() || catalogState.phase === "loading"}
+        >
+          {catalogState.phase === "loading" ? t("models.catalogFilling") : t("models.catalogFillAction")}
+        </ConfigButton>
+        <ConfigButton
+          size="small"
+          onClick={handleTest}
+          disabled={!model.id.trim() || testState.phase === "testing"}
+        >
+          {testState.phase === "testing" ? t("i18n.checking") : t("models.testAction")}
+        </ConfigButton>
+        {shadowsBuiltIn && onDelete && (
+          <ConfigButton size="small" onClick={onDelete}>{t("models.restoreBuiltIn")}</ConfigButton>
+        )}
+      </div>
 
       {testSummary && (
         <Notice tone={testState.phase === "success" ? "success" : "danger"}>
@@ -412,7 +414,7 @@ export function ModelDetail({
                     {t("models.thinkingReset")}
                   </ConfigButton>
                 )}
-                <ConfigButton size="small" variant="ghost" onClick={() => setThinkingEditing((open) => !open)} aria-expanded={thinkingEditing}>
+                <ConfigButton size="small" onClick={() => setThinkingEditing((open) => !open)} aria-expanded={thinkingEditing}>
                   {thinkingEditing ? t("models.finishEditing") : t("i18n.edit")}
                 </ConfigButton>
               </span>
@@ -437,9 +439,9 @@ export function ModelDetail({
           </ConfigField>
         </div>
 
-        <div className="models-section-header">
+        <div className="models-cost-header">
           <span className="config-field-label">{t("models.costPerMillion")}</span>
-          <ConfigButton size="small" variant="ghost" onClick={toggleCostEditing} aria-expanded={costEditing}>
+          <ConfigButton size="small" onClick={toggleCostEditing} aria-expanded={costEditing}>
             {costEditing ? t("models.finishEditing") : t("models.editCosts")}
           </ConfigButton>
         </div>
@@ -469,21 +471,13 @@ export function ModelDetail({
       </section>
 
       <section className="models-section">
-        <button
-          type="button"
-          className="models-disclosure"
-          onClick={() => setAdvancedOpen((open) => !open)}
-          aria-expanded={advancedOpen}
-          aria-controls="model-advanced-settings"
-        >
-          <span className="models-disclosure-copy">
-            <strong>{t("models.advancedSettings")}</strong>
-            <span>{advancedSummary}</span>
-          </span>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="models-disclosure-chevron">
-            <polyline points="6 9 12 15 18 9" />
-          </svg>
-        </button>
+        <Disclosure
+          title={t("models.advancedSettings")}
+          summary={advancedSummary}
+          open={advancedOpen}
+          onToggle={() => setAdvancedOpen((open) => !open)}
+          controls="model-advanced-settings"
+        />
 
         {advancedOpen && (
           <div id="model-advanced-settings" className="models-form">

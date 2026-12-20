@@ -164,7 +164,7 @@ export function AgentsConfig({
                     <ConfigSwitch
                       checked={top.enabled}
                       disabled={editor.toggling || Boolean(top.configurationError)}
-                      label={top.enabled ? t("agents.disable") : t("agents.enable")}
+                      label={label}
                       onChange={(value) => void editor.setEnabled(top.name, value)}
                     />
                   </SettingsLinkRow>

@@ -9,7 +9,7 @@ import { readJsonOrThrow, requestJson } from "@/lib/fetch-json";
 import { useConfirm } from "@/hooks/useConfirm";
 import { DEFAULT_LLAMA_ROUTER_URL, LLAMA_CPP_PROVIDER_ID } from "@/lib/provider-listing";
 import { localizeOAuthText, oauthInfoLink } from "@/lib/oauth-login-text";
-import { ConfigButton, ConfigField } from "../SettingsUi";
+import { ConfigButton, ConfigField, SettingsRow } from "../SettingsUi";
 import { Notice, SecretTextInput, TextInput } from "./fields";
 import type { ApiKeyProvider, OAuthProvider } from "./types";
 
@@ -34,15 +34,6 @@ interface OAuthLoginNote {
 /** Auth routes describe providers from the same composed runtime as chat, which needs the cwd. */
 function authCwdQuery(cwd: string | null): string {
   return cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
-}
-
-export function StatusPill({ tone, children }: { tone: "success" | "muted" | "danger"; children: React.ReactNode }) {
-  return (
-    <span className={`models-status is-${tone}`}>
-      <span className="models-status-dot" aria-hidden="true" />
-      {children}
-    </span>
-  );
 }
 
 // ── OAuth ─────────────────────────────────────────────────────────────────────
@@ -207,30 +198,22 @@ export function OAuthDetail({ provider, onRefresh, cwd }: {
 
   return (
     <div className="models-auth">
-      <div className="models-auth-row">
-        <div className="models-auth-copy">
-          <strong>{t("models.oauthTitle")}</strong>
-          <StatusPill tone={provider.loggedIn ? "success" : "muted"}>
-            {provider.loggedIn ? t("i18n.connected") : t("i18n.notConnected")}
-          </StatusPill>
-        </div>
-        <div className="models-auth-actions">
-          {isWorking ? (
-            <ConfigButton size="small" onClick={() => { eventSourceRef.current?.close(); setLoginState({ phase: "idle" }); setLoginNotes([]); }}>
-              {t("i18n.cancel")}
+      <SettingsRow stacked label={t("models.oauthTitle")} description={provider.loggedIn ? t("i18n.connected") : t("i18n.notConnected")}>
+        {isWorking ? (
+          <ConfigButton size="small" onClick={() => { eventSourceRef.current?.close(); setLoginState({ phase: "idle" }); setLoginNotes([]); }}>
+            {t("i18n.cancel")}
+          </ConfigButton>
+        ) : (
+          <>
+            <ConfigButton size="small" variant={provider.loggedIn ? "secondary" : "primary"} onClick={handleLogin}>
+              {provider.loggedIn ? t("i18n.relogin") : t("i18n.login")}
             </ConfigButton>
-          ) : (
-            <>
-              {provider.loggedIn && (
-                <ConfigButton size="small" variant="ghost" className="models-danger-ghost" onClick={handleLogout}>{t("i18n.disconnect")}</ConfigButton>
-              )}
-              <ConfigButton size="small" variant={provider.loggedIn ? "secondary" : "primary"} onClick={handleLogin}>
-                {provider.loggedIn ? t("i18n.relogin") : t("i18n.login")}
-              </ConfigButton>
-            </>
-          )}
-        </div>
-      </div>
+            {provider.loggedIn && (
+              <ConfigButton size="small" variant="ghost" className="is-danger-text" onClick={handleLogout}>{t("i18n.disconnect")}</ConfigButton>
+            )}
+          </>
+        )}
+      </SettingsRow>
 
       {loginNotes.length > 0 && isWorking && (
         <div className="models-auth-flow">
@@ -370,21 +353,18 @@ export function ApiKeyDetail({ provider, onRefresh, cwd }: {
 
   return (
     <div className="models-auth">
-      <div className="models-auth-row">
-        <div className="models-auth-copy">
-          <strong>{llama ? provider.displayName : t("models.apiKeyTitle")}</strong>
-          <StatusPill tone={provider.unresolved ? "danger" : provider.configured ? "success" : "muted"}>
-            {provider.unresolved ? t("models.keyUnresolved") : provider.configured ? t("i18n.configured") : t("i18n.notConfigured")}
-          </StatusPill>
-        </div>
+      <SettingsRow
+        label={llama ? provider.displayName : t("models.apiKeyTitle")}
+        description={provider.unresolved
+          ? <span className="is-error">{t("models.keyUnresolved")}</span>
+          : provider.configured ? t("i18n.configured") : t("i18n.notConfigured")}
+      >
         {(provider.configured || provider.unresolved) && (
-          <div className="models-auth-actions">
-            <ConfigButton size="small" variant="ghost" className="models-danger-ghost" onClick={handleRemove} disabled={removing}>
-              {removing ? t("i18n.removing") : t("i18n.disconnect")}
-            </ConfigButton>
-          </div>
+          <ConfigButton size="small" variant="ghost" className="is-danger-text" onClick={handleRemove} disabled={removing}>
+            {removing ? t("i18n.removing") : t("i18n.disconnect")}
+          </ConfigButton>
         )}
-      </div>
+      </SettingsRow>
 
       {llama && (
         <ConfigField label={t("models.llamaRouterUrl")}>

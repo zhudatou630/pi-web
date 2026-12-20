@@ -48,7 +48,7 @@ function authForm() {
     update, save: () => find(props => props.variant === "primary").onClick(),
     disconnect: () => find(props => props.children === "i18n.disconnect").onClick(),
     warning: () => find(props => props.tone === "danger" && typeof props.children === "string" && props.children !== "models.keyUnresolved")?.children,
-    unresolved: () => find(props => props.children === "models.keyUnresolved")?.tone,
+    unresolved: () => find(props => props.description?.props?.children === "models.keyUnresolved")?.description.props.className,
     routerUrl: () => find(props => props.placeholder === DEFAULT_LLAMA_ROUTER_URL)?.value,
   };
 }
@@ -68,7 +68,7 @@ test("an unresolved key shows an error and disconnects through the API-key route
   const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ success: true }));
   const form = authForm();
   form.update({ id: "anthropic", displayName: "Anthropic", configured: false, unresolved: true });
-  assert.equal(form.unresolved(), "danger");
+  assert.equal(form.unresolved(), "is-error");
   await form.disconnect();
   assert.deepEqual(fetch.mock.calls.map(({ arguments: [url, init] }) => [url, init.method, JSON.parse(init.body)]), [["/api/auth/api-key/anthropic", "DELETE", { cwd: null }]]);
 });
