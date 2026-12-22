@@ -262,17 +262,17 @@ const resultSpec = {
 };
 const steerSpec = {
   name: STEER,
-  description: "Send a steering message to a currently running subagent session.",
+  description: "Queue a message for a running subagent. It is delivered after the current reply and its tool calls finish.",
   _meta: ALWAYS_LOAD_META,
   inputSchema: {
     type: "object",
-    properties: { agent_id: agentId, message: { type: "string", description: "Instruction to inject after the current tool execution." } },
+    properties: { agent_id: agentId, message: { type: "string", description: "Instruction for the subagent." } },
     required: ["agent_id", "message"],
   },
 };
 const abortSpec = {
   name: ABORT,
-  description: "Stop a queued or running subagent you delegated whose task became obsolete or is going wrong. Its transcript stays readable and resumable.",
+  description: "Stop a queued or running subagent whose task became obsolete or is going wrong. This only stops it: to continue with new instructions, use Agent resume.",
   _meta: ALWAYS_LOAD_META,
   inputSchema: { type: "object", properties: { agent_id: agentId }, required: ["agent_id"] },
 };

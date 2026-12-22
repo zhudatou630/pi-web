@@ -324,7 +324,7 @@ export async function steerSubagent(
     runtime.consume(parentSessionId, finished);
     return { text: `Subagent ${sessionId} already finished (${finished.status}). Message not delivered. Use Agent resume for further work.\n\n${subagentFinalText(finished)}` };
   }
-  return { text: `Steering message sent to ${sessionId}.` };
+  return { text: `Message queued for ${sessionId}. If the subagent is stuck, use abort_subagent; once it has stopped, continue it with Agent resume.` };
 }
 
 export async function abortSubagent(
@@ -340,7 +340,7 @@ export async function abortSubagent(
     ? `Subagent ${run.sessionId} already ${run.status}; nothing to stop.`
     : !settled
       ? `Stop requested for subagent ${run.sessionId}; it is still ${run.status}. Its result will be delivered after it settles.`
-      : `Subagent ${run.sessionId} stopped (${run.status}). Read its transcript with get_subagent_result or continue it with Agent resume.`;
+      : `Subagent ${run.sessionId} stopped (${run.status}). To continue it, use Agent resume.`;
   return { text, details: subagentToolDetails(run) };
 }
 
@@ -497,10 +497,10 @@ export function createSubagentExtension(
         name: "steer_subagent",
         exposure: "model-only",
         label: "Steer agent",
-        description: "Send a steering message to a currently running subagent session.",
+        description: "Queue a message for a running subagent. It is delivered after the current reply and its tool calls finish.",
         parameters: Type.Object({
           agent_id: Type.String({ description: "Subagent session ID." }),
-          message: Type.String({ description: "Instruction to inject after the current tool execution." }),
+          message: Type.String({ description: "Instruction for the subagent." }),
         }),
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
           const { text } = await steerSubagent(runtime, ctx.sessionManager.getSessionId(), params.agent_id, params.message);
@@ -512,7 +512,7 @@ export function createSubagentExtension(
         name: "abort_subagent",
         exposure: "model-only",
         label: "Stop agent",
-        description: "Stop a queued or running subagent you delegated whose task became obsolete or is going wrong. Its transcript stays readable and resumable.",
+        description: "Stop a queued or running subagent whose task became obsolete or is going wrong. This only stops it: to continue with new instructions, use Agent resume.",
         parameters: Type.Object({
           agent_id: Type.String({ description: "Subagent session ID." }),
         }),
