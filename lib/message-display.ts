@@ -141,6 +141,17 @@ export function getMessageGroupBoundaries(
   return boundaries;
 }
 
+/**
+ * A reply that only waited for a command (docs/bash-supervision.md): the same turn went on after it.
+ * The status message cannot tell, since it reaches the browser only when the session is reloaded.
+ */
+export function isWaitingReply(messages: readonly MessageGroupMessage[], index: number, tailWaiting = false): boolean {
+  if (messages[index].role !== "assistant" || messages[index].stopReason !== "stop") return false;
+  let next = index + 1;
+  while (messages[next]?.customType === BASH_STATUS_TYPE) next++;
+  return next < messages.length ? messages[next].role === "assistant" : tailWaiting;
+}
+
 export function isEmptyThinkingBlock(block: AssistantContentBlock, options: DisplayOptions = {}): block is ThinkingContent {
   return block.type === "thinking" && !block.deferred && !options.isStreaming && block.thinking.trim() === "";
 }
@@ -284,20 +295,22 @@ export function formatMessageCost(cost: number): string {
   return cost > 0 ? `$${cost.toFixed(cost < 0.01 ? 4 : 2)}` : "";
 }
 
-const completedPartitionCache = new WeakMap<
-  AssistantMessage,
-  { processMessage: AssistantMessage | null; answerMessage: AssistantMessage | null }
->();
+type AssistantParts = { processMessage: AssistantMessage | null; answerMessage: AssistantMessage | null };
+const completedPartitionCache = new WeakMap<AssistantMessage, AssistantParts>();
+const waitingPartitionCache = new WeakMap<AssistantMessage, AssistantParts>();
 
 export function partitionAssistantMessage(
   message: AssistantMessage,
-  options: DisplayOptions = {},
-): { processMessage: AssistantMessage | null; answerMessage: AssistantMessage | null } {
+  options: DisplayOptions & { /** See isWaitingReply(): its text is a step, not the answer. */ waiting?: boolean } = {},
+): AssistantParts {
+  const cache = options.waiting ? waitingPartitionCache : completedPartitionCache;
   if (!options.isStreaming) {
-    const cached = completedPartitionCache.get(message);
+    const cached = cache.get(message);
     if (cached) return cached;
   }
-  const trailing = splitTrailingAssistantBlocks(message, options);
+  const trailing = options.waiting
+    ? { processBlocks: getDisplayableAssistantBlocks(message, options), answerBlocks: [] }
+    : splitTrailingAssistantBlocks(message, options);
   const hasTrailingAnswer = trailing.answerBlocks.length > 0;
   const split = promoteProcessText(trailing);
   const hasError = Boolean(getAssistantErrorMessage(message, options));
@@ -313,6 +326,6 @@ export function partitionAssistantMessage(
       })
     : null;
   const result = { processMessage, answerMessage };
-  if (!options.isStreaming) completedPartitionCache.set(message, result);
+  if (!options.isStreaming) cache.set(message, result);
   return result;
 }

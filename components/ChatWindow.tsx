@@ -18,7 +18,7 @@ import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { applyTerminalModifiers, terminalExtraKeySequence, type TerminalExtraKey } from "@/lib/terminal-extra-keys";
 import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } from "./TerminalExtraKeys";
 import { isImeComposing } from "@/lib/ime";
-import { answeringMessage, countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, hasTrailingFinalAnswer, isAbortedAssistantError, getMessageGroupBoundaries, isHiddenCustomMessage, isInRunSubagentNotification, isSubagentNotificationMessage, partitionAssistantMessage } from "@/lib/message-display";
+import { answeringMessage, countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, hasTrailingFinalAnswer, isAbortedAssistantError, getMessageGroupBoundaries, isHiddenCustomMessage, isInRunSubagentNotification, isSubagentNotificationMessage, isWaitingReply, partitionAssistantMessage } from "@/lib/message-display";
 import { BASH_STATUS_TYPE, collectToolResults, withBashCommands } from "@/lib/bash-status";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { truncateStatusReason } from "@/lib/session-status";
@@ -622,10 +622,14 @@ function hasFinalAssistantAnswer(message: AgentMessage): boolean {
   return hasTrailingFinalAnswer(message as AssistantMessage);
 }
 
+function isBashStatus(message: AgentMessage | undefined): boolean {
+  return message?.role === "custom" && message.customType === BASH_STATUS_TYPE;
+}
+
 function findFinalAssistantIndex(messages: AgentMessage[], userIdx: number, endIdx: number): number {
   for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
     // Work continued after this report; an earlier reply cannot end the later tool steps.
-    if (isInRunSubagentNotification(messages[candidateIdx])) break;
+    if (isInRunSubagentNotification(messages[candidateIdx]) || isWaitingReply(messages, candidateIdx)) break;
     if (hasFinalAssistantAnswer(messages[candidateIdx])) return candidateIdx;
   }
   for (let candidateIdx = endIdx - 1; candidateIdx > userIdx; candidateIdx--) {
@@ -2027,9 +2031,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     // While a history message is being edited, a send goes to that edit, not after the question.
     messages, persistedToolResultsMap, !sessionBusy && !isCompacting && !streamState.isStreaming && !loading && editEntryId === null,
   ), [messages, persistedToolResultsMap, sessionBusy, isCompacting, streamState.isStreaming, loading, editEntryId]);
-  const completedAssistantParts = useMemo(() => messages.map((message) => (
-    message.role === "assistant" ? partitionAssistantMessage(message) : null
-  )), [messages]);
+  // The run goes on after its last reply: it waits for a command, or already streams what follows.
+  // After a reload a delivered ending is only in the transcript.
+  const tailWaiting = agentRunning && (bashCommands.size > 0 || isBashStatus(messages.at(-1))) && (agentPhase?.kind === "running_tools" || streamState.isStreaming);
+  const completedAssistantParts = useMemo(() => messages.map((message, index) => (
+    message.role === "assistant" ? partitionAssistantMessage(message, { waiting: isWaitingReply(messages, index, tailWaiting) }) : null
+  )), [messages, tailWaiting]);
   const {
     writtenFilesByAssistantIndex,
     routinesByAssistantIndex,
@@ -2417,7 +2424,9 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const isQueuedSubagent = session?.relation?.kind === "subagent"
     && session.relation.status === "queued";
   // A turn that stopped on a provider error or the output limit offers one click to pick it back up.
-  const lastMessage = messages.at(-1);
+  // A failed run records how its commands ended after the failed reply.
+  const lastMessageIdx = messages.findLastIndex((message) => !isBashStatus(message));
+  const lastMessage = messages[lastMessageIdx];
   const continuePrompt = session && !sessionEnded && !sessionBusy && !streamState.isStreaming && !isQueuedSubagent && lastMessage?.role === "assistant"
     ? (lastMessage.stopReason === "error" && !isAbortedAssistantError(lastMessage) ? t("chat.continuePromptError") : lastMessage.stopReason === "length" && hasAssistantAnswer(lastMessage) ? t("chat.continuePromptTruncated") : null)
     : null;
@@ -2750,7 +2759,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     onCancelEdit={cancelEdit}
                     isEditing={!!prevAssistantEntryId && editEntryId === prevAssistantEntryId}
                     isTurnEnd={options.isTurnEnd}
-                    expandOutput={idx === messages.length - 1}
+                    expandOutput={idx === lastMessageIdx}
                     sessionId={session?.id ?? sessionIdRef.current ?? undefined}
                     writtenFiles={options.writtenFiles}
                     latestTurn={idx > lastBoundaryIdx}
@@ -2761,25 +2770,22 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     steered={options.steered}
                     // A provider error is kept on one side of a split message, but a truncation shows on both:
                     // offer Continue once, under the answer.
-                    continuePrompt={idx === messages.length - 1 && !(options.isProcess && msg.role === "assistant" && msg.stopReason === "length" && completedAssistantParts[idx]?.answerMessage) ? continuePrompt ?? undefined : undefined}
+                    continuePrompt={idx === lastMessageIdx && !(options.isProcess && msg.role === "assistant" && msg.stopReason === "length" && completedAssistantParts[idx]?.answerMessage) ? continuePrompt ?? undefined : undefined}
                     onContinue={handleContinue}
-                    onCompact={idx === messages.length - 1 && recoverTruncation ? handleCompact : undefined}
+                    onCompact={idx === lastMessageIdx && recoverTruncation ? handleCompact : undefined}
                     isCompacting={isCompacting}
-                    compactError={idx === messages.length - 1 && recoverTruncation ? compactError : undefined}
+                    compactError={idx === lastMessageIdx && recoverTruncation ? compactError : undefined}
                     toolClocks={toolClocks}
                     bashCommands={bashCommands}
                     onStopCommand={handleStopCommand}
                   />
                 );
                 if (!isVisible) return view;
-                const next = messages[idx + 1];
-                const waitedForCommand = msg.role === "assistant" && next?.role === "custom" && next.customType === BASH_STATUS_TYPE;
                 return (
                   <div
                     key={`${keyPrefix}-${messageKey}`}
                     data-entry-id={entryIds[idx]}
                     data-slot-index={`msg-${idx}`}
-                    className={waitedForCommand ? "opacity-60" : undefined}
                   >
                     {idx === sideChatStartIdx && (
                       <div role="separator" className="my-4 flex items-center gap-3 text-[11px] text-[var(--text-dim)]" style={{ fontFamily: "var(--font-ui)" }}>

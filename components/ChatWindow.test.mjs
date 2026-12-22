@@ -11,7 +11,7 @@ const css = registerHooks({ load: (url, context, next) => url.endsWith("/ChatMin
 const { buildChatGroups, getChatMountRange, beginLocate, formatLocateError, uploadChatDrop, pickedFileItems,
   liveProcessSummary, latchedLiveProcessSummary, NewSessionCwdControl, ChatWindow } = await jitiJsx.import("@/components/ChatWindow.tsx").finally(() => css.deregister());
 const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
-const { partitionAssistantMessage, getMessageGroupBoundaries } = await jiti.import("@/lib/message-display.ts");
+const { partitionAssistantMessage, getMessageGroupBoundaries, isWaitingReply } = await jiti.import("@/lib/message-display.ts");
 const { decideSearchScrollCommit, isLocateAbortError, loadOutlineEntry, OutlineLocateError, resolveActiveLocateEntryId,
   shouldAbortLocateOnLeafChange } = await jiti.import("@/lib/chat-outline-jump.ts");
 const { MOUNTED_GROUP_LIMIT } = await jiti.import("@/lib/chat-lazy-load.ts");
@@ -135,12 +135,13 @@ const tool = (id, name, input = {}) => ({ type: "toolCall", toolCallId: id, tool
 const batch = (...content) => ({ role: "assistant", stopReason: "toolUse", content });
 const result = (toolCallId) => ({ role: "toolResult", toolCallId, content: [] });
 
-function plan(messages, { live = false, streaming = false, locateEntryId = null, newer = 0 } = {}) {
+function plan(messages, { live = false, streaming = false, waiting = false, locateEntryId = null, newer = 0 } = {}) {
   const entryIds = messages.map((_, index) => `entry-${index}`);
   const { groups, outlineTargetIndex } = buildChatGroups({
     messages, entryIds, locateEntryId, live, hasStreamingProcess: streaming,
     groupBoundaries: getMessageGroupBoundaries(messages, { openTail: live }),
-    completedAssistantParts: messages.map((message) => message.role === "assistant" ? partitionAssistantMessage(message) : null),
+    completedAssistantParts: messages.map((message, index) => message.role === "assistant"
+      ? partitionAssistantMessage(message, { waiting: isWaitingReply(messages, index, waiting) }) : null),
     writtenFilesByAssistantIndex: new Map(), routinesByAssistantIndex: new Map(),
     persistedToolResultsMap: new Map(messages.filter((message) => message.role === "toolResult").map((message) => [message.toolCallId, message])),
   });
@@ -229,6 +230,24 @@ test("in-run subagent reports stay with Steps before, during and after the next 
     assert.deepEqual(folds[0].processMessages.map(({ idx }) => idx), expected);
     assert.ok(!groups.some(({ idx }) => items[idx] === notice));
   }
+});
+
+test("replies that only wait for a command stay in Steps, in order, until the turn's real answer", () => {
+  const status = { role: "custom", customType: "pi-web:bash-status", display: false, content: "" };
+  const step = (id) => [batch(tool(id, "bash")), result(id)];
+  const steps = (messages, props) => {
+    const { groups } = plan(messages, props);
+    const folds = groups.filter((group) => group.kind === "process");
+    assert.equal(folds.length, 1);
+    return [folds[0].processMessages.map(({ idx }) => idx), groups.filter((group) => group !== folds[0]).map(({ idx }) => idx)];
+  };
+  const waited = [user, ...step("a"), answer];
+  assert.deepEqual(steps(waited, { live: true, waiting: true }), [[1, 3], [0]]);
+  // The browser gets the status message only on a reload.
+  assert.deepEqual(steps([...waited, ...step("b")], { live: true }), [[1, 3, 4], [0, 5]]);
+  assert.deepEqual(steps([...waited, status, ...step("b"), answer, status, answer]), [[1, 3, 5, 7], [0, 9]]);
+  // Stop while waiting: nothing follows, so the reply is the answer.
+  assert.deepEqual(steps([...waited, status]), [[1], [0, 3]]);
 });
 
 test("live turns pin their latest plan, settled turns keep only their last update in place", () => {

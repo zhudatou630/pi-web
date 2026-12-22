@@ -59,7 +59,7 @@ test("thinking-only truncation offers compaction, partial answers keep Continue"
   assert.doesNotMatch(render(MessageView, { message: assistant([]), isStreaming: true, ...recovery }), /Compact context/);
   assert.match(render(MessageView, { message: assistant([]), isCompacting: true, compactError: "compact failed", ...recovery }), /disabled=""/);
   assert.match(windowSource, /lastMessage\.stopReason === "length" && hasAssistantAnswer\(lastMessage\)/);
-  assert.match(windowSource, /onCompact=\{idx === messages.length - 1 && recoverTruncation \? handleCompact : undefined\}/);
+  assert.match(windowSource, /onCompact=\{idx === lastMessageIdx && recoverTruncation \? handleCompact : undefined\}/);
   assert.match(windowSource, /blocks.length === 0 && !hasError && message.stopReason !== "length"/);
   assert.match(windowSource, /parts\?\.processMessage\s*\?\? \(processMessage.stopReason === "length" && !parts\?\.answerMessage \? processMessage : null\)/);
 });

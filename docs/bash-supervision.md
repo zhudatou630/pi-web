@@ -47,4 +47,4 @@ model instead. Revisit when pi lets a tool return control while its call stays o
 `bash_command` events carry the live state, since the SDK considers the call finished after the hand-back. The card keeps its clock and
 output, says how long the command has been silent after 60 s, and has a button that stops only that command (`stop_command`, by tool call
 id); the run continues. A view that connects late gets running commands and undelivered endings replayed
-(`replay()`). On reload `collectToolResults()` puts the ending from the status message on the card.
+(`replay()`). A reply that only waited is a step, not the turn's answer (`isWaitingReply()`). On reload `collectToolResults()` puts the ending from the status message on the card.

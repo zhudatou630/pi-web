@@ -1,4 +1,4 @@
-import { partitionAssistantMessage } from "./message-display";
+import { isWaitingReply, partitionAssistantMessage, type MessageGroupMessage } from "./message-display";
 import { resolveEntryBranch } from "./session-reader";
 import { truncateText } from "./truncate-text";
 import type { AssistantMessage } from "./types";
@@ -11,8 +11,10 @@ export type SessionMarkdownExportEntry = {
   type: string;
   timestamp?: string;
   name?: string;
+  customType?: string;
   message?: {
     role?: string;
+    stopReason?: string;
     content?: unknown;
     model?: string;
     provider?: string;
@@ -183,8 +185,10 @@ function lastModelOf(entries: readonly SessionMarkdownExportEntry[]): string {
 function buildRounds(entries: readonly SessionMarkdownExportEntry[]): DialogueRound[] {
   const rounds: DialogueRound[] = [];
   let current: DialogueRound | null = null;
+  const messages = entries.filter((entry) => entry.type === "message" || entry.type === "custom_message");
+  const shapes = messages.map((entry) => (entry.message ?? { role: "custom", customType: entry.customType }) as MessageGroupMessage);
 
-  for (const entry of entries) {
+  for (const [index, entry] of messages.entries()) {
     if (entry.type !== "message") continue;
     const role = entry.message?.role;
     if (role === "user") {
@@ -198,7 +202,7 @@ function buildRounds(entries: readonly SessionMarkdownExportEntry[]): DialogueRo
     // short narration between tool calls that the UI folds away.
     const content = entry.message?.content;
     const answer = Array.isArray(content)
-      ? partitionAssistantMessage(entry.message as unknown as AssistantMessage).answerMessage?.content
+      ? partitionAssistantMessage(entry.message as unknown as AssistantMessage, { waiting: isWaitingReply(shapes, index) }).answerMessage?.content
       : content;
     const text = extractText(answer);
     if (!text.trim()) continue;

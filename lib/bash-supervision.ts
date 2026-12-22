@@ -38,7 +38,8 @@ interface Command {
   stopFile?: string;
   checkIns: number;
   nextCheckInAt: number;
-  stoppedBy?: "You" | "The user";
+  /** Read by the model and, on the card, by the user. */
+  stoppedBy?: "The agent" | "The user";
   ending?: BashEnding;
   controller: AbortController;
   /** Settles once `ending` is set. */
@@ -146,7 +147,7 @@ export class BashSupervisor {
     writeFileSync(path, "");
     command.stopFile = path.replaceAll("\\", "/"); // Both Git Bash and PowerShell take forward slashes.
     const poll = setInterval(() => {
-      if (!command.ending && !existsSync(path)) this.stop(command.toolCallId, "You");
+      if (!command.ending && !existsSync(path)) this.stop(command.toolCallId, "The agent");
     }, 250);
     void command.ended.then(() => {
       clearInterval(poll);
@@ -258,7 +259,7 @@ export class BashSupervisor {
   }
 
   /** Ends one command, by its card's button or its stop file. The run goes on with the partial output. */
-  stop(toolCallId: string, by: "You" | "The user" = "The user"): boolean {
+  stop(toolCallId: string, by: "The agent" | "The user" = "The user"): boolean {
     const command = this.commands.get(toolCallId);
     if (!command || command.ending) return false;
     command.stoppedBy = by;
