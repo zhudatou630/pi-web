@@ -41,6 +41,21 @@ export function selectionAnchor(range: Range): SelectionAnchor | null {
   return anchorFromRects(range.getClientRects(), range.getBoundingClientRect());
 }
 
+/** The selection if it started inside `root`, cut to `root` where the drag ran past its edge. */
+export function selectedRangeWithin(root: Element): Range | null {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed || !root.contains(selection.anchorNode)) return null;
+  const range = selection.getRangeAt(0).cloneRange();
+  if (!root.contains(range.startContainer)) range.setStart(root, 0);
+  if (!root.contains(range.endContainer)) range.setEnd(root, root.childNodes.length);
+  return range;
+}
+
+export function sameRange(a: Range, b: Range): boolean {
+  return a.startContainer === b.startContainer && a.startOffset === b.startOffset
+    && a.endContainer === b.endContainer && a.endOffset === b.endOffset;
+}
+
 /**
  * Places a toolbar of `size` inside `bounds` (the visible scroller, already clipped to the
  * viewport). `side` keeps an earlier choice, so a toolbar that grows (the inline composer)

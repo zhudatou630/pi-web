@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { isImeComposing } from "@/lib/ime";
 import { selectedTextWithTex } from "@/lib/quoted-selection";
-import { placeSelectionToolbar, prefersToolbarBelow, selectionAnchor, visibleBounds, type SelectionAnchor, type ToolbarSide } from "@/lib/selection-toolbar";
+import { placeSelectionToolbar, prefersToolbarBelow, sameRange, selectedRangeWithin, selectionAnchor, visibleBounds, type SelectionAnchor, type ToolbarSide } from "@/lib/selection-toolbar";
 import { ChatInput, type ChatInputHandle } from "./ChatInput";
 
 interface Props {
@@ -34,7 +34,8 @@ export function QuoteSelectionPopover({ messageContentRef, scrollContainerRef, o
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const quotePopoverRef = useRef<HTMLDivElement | null>(null);
   const quoteChatInputRef = useRef<ChatInputHandle | null>(null);
-  const dismissingGestureRef = useRef<{ x: number; y: number } | null>(null);
+  // The selection last looked at, so dismissing the toolbar sticks until the selection changes.
+  const handledRangeRef = useRef<Range | null>(null);
 
   const closeQuotedSelection = useCallback(() => {
     setQuotedSelection(null);
@@ -42,47 +43,52 @@ export function QuoteSelectionPopover({ messageContentRef, scrollContainerRef, o
     setQuoteError(null);
   }, []);
 
-  const captureQuotedSelection = useCallback((event?: { clientX: number; clientY: number }) => {
-    const down = dismissingGestureRef.current;
-    if (down) {
-      const dragged = event != null && Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4;
-      if (!dragged) return;
-    }
-    if (quoteInputOpen) return;
-    const selection = window.getSelection();
-    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    const root = messageContentRef.current;
-    if (!selection || selection.isCollapsed || !range || !root || !root.contains(range.commonAncestorContainer)) {
-      setQuotedSelection(null);
-      return;
-    }
-    const text = selectedTextWithTex(range);
-    if (!text) {
-      setQuotedSelection(null);
-      return;
-    }
-    const anchor = selectionAnchor(range);
-    if (!anchor) {
-      setQuotedSelection(null);
-      return;
-    }
-    const startElement = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
-    quoteSideRef.current = undefined;
-    quoteRangeRef.current = range.cloneRange();
-    setQuotedSelection({
-      text,
-      anchor,
-      source: startElement?.closest<HTMLElement>("[data-entry-id]")?.dataset.entryId,
-    });
-  }, [messageContentRef, quoteInputOpen]);
-
   useEffect(() => {
-    const onPointerUp = (event: PointerEvent) => {
-      if (messageContentRef.current && event.composedPath().includes(messageContentRef.current)) captureQuotedSelection(event);
+    let pointerDown = false;
+    const capture = () => {
+      const range = messageContentRef.current && selectedRangeWithin(messageContentRef.current);
+      const handled = handledRangeRef.current;
+      handledRangeRef.current = range;
+      if (quoteInputOpen) return;
+      // Shown already, or dismissed: only a changed selection brings the toolbar back.
+      if (range && handled && sameRange(range, handled)) return;
+      const text = range && selectedTextWithTex(range);
+      const anchor = range && selectionAnchor(range);
+      if (!text || !anchor) {
+        setQuotedSelection(null);
+        return;
+      }
+      const startElement = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+      quoteSideRef.current = undefined;
+      quoteRangeRef.current = range;
+      setQuotedSelection({
+        text,
+        anchor,
+        source: startElement?.closest<HTMLElement>("[data-entry-id]")?.dataset.entryId,
+      });
     };
-    document.addEventListener("pointerup", onPointerUp);
-    return () => document.removeEventListener("pointerup", onPointerUp);
-  }, [captureQuotedSelection, messageContentRef]);
+    const onPointerDown = () => { pointerDown = true; };
+    // Wherever the pointer is released: a drag often ends outside the messages.
+    const onPointerEnd = () => {
+      pointerDown = false;
+      capture();
+    };
+    // Keyboard selection, and changes the browser applies after the pointer is released. A drag shows
+    // nothing until it ends, but clearing the selection counts, so the same text can be selected again.
+    const onSelectionChange = () => {
+      if (!pointerDown || window.getSelection()?.isCollapsed) capture();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onPointerEnd, true);
+    window.addEventListener("pointercancel", onPointerEnd, true);
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerEnd, true);
+      window.removeEventListener("pointercancel", onPointerEnd, true);
+      document.removeEventListener("selectionchange", onSelectionChange);
+    };
+  }, [messageContentRef, quoteInputOpen]);
 
   useEffect(() => {
     if (!quoteInputOpen || !quotedSelection) return;
@@ -135,16 +141,6 @@ export function QuoteSelectionPopover({ messageContentRef, scrollContainerRef, o
     if (!quotedSelection) return;
     const onPointerDown = (event: PointerEvent) => {
       if (quoteInputOpen || quotePopoverRef.current?.contains(event.target as Node)) return;
-      dismissingGestureRef.current = { x: event.clientX, y: event.clientY };
-      const endDismiss = () => {
-        document.removeEventListener("pointerup", endDismiss);
-        document.removeEventListener("pointercancel", endDismiss);
-        queueMicrotask(() => {
-          dismissingGestureRef.current = null;
-        });
-      };
-      document.addEventListener("pointerup", endDismiss);
-      document.addEventListener("pointercancel", endDismiss);
       closeQuotedSelection();
     };
     const onKeyDown = (event: KeyboardEvent) => {

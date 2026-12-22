@@ -143,7 +143,7 @@ Use `SettingsScope`: “On by default” for global; project name for its row (f
 
 ## Selection toolbar
 
-- Chat Quote / Side chat and file-viewer Quote share `lib/selection-toolbar.ts`. Center above the selection's first line, flipping below the last if needed; touch prefers below to avoid the OS copy menu. The chat toolbar follows scroll and hides offscreen, with the inline composer growing away from the selected text. Disable unavailable buttons rather than removing them (fixed width).
+- Chat Quote / Side chat and file-viewer Quote share `lib/selection-toolbar.ts`. Center above the selection's first line, flipping below the last if needed; touch prefers below to avoid the OS copy menu. The chat toolbar follows scroll and hides offscreen, with the inline composer growing away from the selected text. Disable unavailable buttons rather than removing them (fixed width). The chat toolbar follows the actual selection, not where the pointer was released: a drag that ends outside the messages is cut to them, and a dismissed toolbar returns only when the selection changes.
 - Keep selection state in `QuoteSelectionPopover`, not the transcript. Keep mounted history laid out: stale intrinsic heights after a column resize break scroll restoration, search and outline offsets even with windowed history.
 
 ## Markdown, code and scroll edges
