@@ -85,6 +85,7 @@ import { executeImageGeneration, generatedImagePreview, parseImageGenerationRequ
 import { retryStreamDrops } from "./retry-stream-drops";
 import { ROUTINE_RUN_END_ENTRY_TYPE, ROUTINE_RUN_ENTRY_TYPE, type RoutineRunTag } from "./routine-run-entry";
 import { applyAnthropicCacheTtlToSession, loadRuntimeStreamMarker } from "./prompt-cache-settings";
+import { BashSupervisor } from "./bash-supervision";
 import type { CacheKeepalive } from "./cache-keepalive";
 import {
   appendClearedSessionToolSelection,
@@ -154,6 +155,7 @@ type AgentSessionWrapperOptions = {
   finishStartup?: () => Promise<void>;
   startupSelection?: StartupSelection;
   cacheKeepalive?: CacheKeepalive;
+  bash?: BashSupervisor;
 };
 
 const IDLE_RESET_EVENT_TYPES = new Set([
@@ -393,6 +395,7 @@ export class AgentSessionWrapper {
   private readonly onAgentRunComplete?: AgentRunCompleteListener;
   private readonly suppressCompletionNotifications: boolean;
   private readonly cacheKeepalive?: CacheKeepalive;
+  readonly bash?: BashSupervisor;
   private unsubscribe: (() => void) | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private onDestroyCallback: (() => void) | null = null;
@@ -427,6 +430,9 @@ export class AgentSessionWrapper {
     this.finishStartup = options.finishStartup;
     this.startupSelection = options.startupSelection;
     this.cacheKeepalive = options.cacheKeepalive;
+    this.bash = options.bash;
+    this.bash?.attach(inner);
+    if (this.bash) this.bash.onChange = (event) => this.emit(event);
     if (this.cacheKeepalive) this.cacheKeepalive.onRefreshed = () => this.emit({ type: "cache_keepalive_refreshed" });
   }
 
@@ -450,7 +456,8 @@ export class AgentSessionWrapper {
   get runningTools(): { id: string; name: string }[] {
     const state = this.inner.agent.state;
     const pending = state?.pendingToolCalls;
-    if (!pending || pending.size === 0) return [];
+    // Between replies the run may be waiting for a command whose call has returned.
+    if (!pending || pending.size === 0) return this.bash?.running().map(({ toolCallId }) => ({ id: toolCallId, name: "bash" })) ?? [];
     const names = new Map<string, string>();
     const issuer = this.inner.messages.findLast((message) => message.role === "assistant");
     if (issuer?.role === "assistant") {
@@ -602,6 +609,7 @@ export class AgentSessionWrapper {
         || (sdkEvent.type === "message_end" && sdkEvent.message.role === "custom"))) {
         this.onSubagentParentEvent(this, sdkEvent);
       }
+      if (sdkEvent.type === "queue_update") this.bash?.queueChanged(sdkEvent.steering.length, sdkEvent.followUp.length);
       let event: AgentEvent = sdkEvent;
       if (event.type === "agent_start") {
         this.agentRunNeedsCompletion = true;
@@ -1047,6 +1055,7 @@ export class AgentSessionWrapper {
       if (update) listener(update);
     }
     if (this.bashOutput) listener(this.bashOutput.event);
+    for (const event of this.bash?.running() ?? []) listener(event);
     this.resetIdleTimer();
     return () => {
       const i = this.subscriptions.indexOf(subscription);
@@ -1784,6 +1793,10 @@ export class AgentSessionWrapper {
         }
       }
 
+      case "stop_command": {
+        return { stopped: this.bash?.stop(command.toolCallId as string) ?? false };
+      }
+
       case "abort_bash": {
         this.bashStopGeneration += 1;
         this.markForcedIdleAfterStop();
@@ -2359,6 +2372,7 @@ const SUBAGENT_CONTROLLER = createSubagentController({
     const cacheKeepalive = applyAnthropicCacheTtlToSession(inner);
     const wrapper = new AgentSessionWrapper(inner, {
       cacheKeepalive,
+      bash: options?.bash,
       chatOnly: options?.chatOnly,
       suppressCompletionNotifications: true,
       ...(resources?.exactSystemPrompt !== undefined
@@ -3057,6 +3071,7 @@ export async function startRpcSession(
         ? subagentBuiltinExtensionOptions(subagentResources, configCwd, agentDir, settingsManager)
         : Promise.resolve(undefined),
     ]);
+    const bash = new BashSupervisor();
     const services = await createAgentSessionServices({
       cwd: configCwd,
       agentDir,
@@ -3079,6 +3094,7 @@ export async function startRpcSession(
             additionalExtensionPaths: subagentBuiltins!.additionalExtensionPaths,
             extensionFactories: [
               ...subagentBuiltins!.extensionFactories,
+              bash.handlers,
               ...(subagentResources.exactSystemPrompt !== undefined
                 ? [createExactSystemPromptExtension(subagentResources.exactSystemPrompt)]
                 : subagentResources.discoverContextFiles
@@ -3109,6 +3125,7 @@ export async function startRpcSession(
               createProjectCommandBashExtension({
                 cwd: sessionCwd,
                 settings: settingsManager,
+                supervisor: bash,
               }),
               createProjectCommandPowerShellExtension(sessionCwd),
               createImageGenerationExtension(agentDir, { projectRoot }),
@@ -3168,7 +3185,7 @@ export async function startRpcSession(
         ...subagentToolOptions(subagentBuiltins!.providerExtensions.length > 0
           ? { ...subagentResources, tools: [...subagentResources.tools, ...(subagentResources.providerExtensionTools ?? [])] }
           : subagentResources),
-        customTools: createSubagentShellTools(sessionCwd, settingsManager, services.resourceLoader.getExtensions().extensions),
+        customTools: createSubagentShellTools(sessionCwd, settingsManager, bash, services.resourceLoader.getExtensions().extensions),
       } : {}),
     });
     // The provider cache key (OpenAI's prompt_cache_key, relay affinity headers) is the session id:
@@ -3202,6 +3219,7 @@ export async function startRpcSession(
     const builtOnThinkingLevel = inner.thinkingLevel;
     const wrapper = new AgentSessionWrapper(inner, {
       cacheKeepalive,
+      bash,
       chatOnly,
       startupSelection: {
         ...(effectiveInitialModel ? { model: effectiveInitialModel } : {}),

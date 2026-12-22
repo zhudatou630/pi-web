@@ -37,6 +37,7 @@ import {
   buildAgentEventSourceUrl,
 } from "@/lib/agent-event-connection";
 import { applyToolClockEvent, endedToolClocks, NO_TOOL_CLOCKS, withoutToolClock, type ToolClocks } from "@/lib/tool-clock";
+import { applyBashCommandEvent, NO_BASH_COMMANDS, type BashCommandEvent, type BashCommandViews } from "@/lib/bash-status";
 import { isSystemMessageEvent } from "@/lib/agent-event-wire";
 import {
   CHAT_SCROLL_REATTACH_TOLERANCE,
@@ -378,6 +379,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [activeToolResults, setActiveToolResults] = useState<Map<string, ToolResultMessage>>(new Map());
   const [toolClocks, setToolClocks] = useState<ToolClocks>(NO_TOOL_CLOCKS);
+  const [bashCommands, setBashCommands] = useState<BashCommandViews>(NO_BASH_COMMANDS);
+  const bashCommandsRef = useRef(bashCommands);
+  bashCommandsRef.current = bashCommands;
   const [entryIds, setEntryIds] = useState<string[]>([]);
   const [liveUserEntryIds, setLiveUserEntryIds] = useState<ReadonlyMap<AgentMessage, string>>(() => new Map());
   const deliveredUserRef = useRef<{ message: AgentMessage; optimistic?: AgentMessage } | null>(null);
@@ -1262,6 +1266,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     pendingToolProgressRef.current.clear();
     setActiveToolResults(new Map());
     setToolClocks(NO_TOOL_CLOCKS);
+    setBashCommands(NO_BASH_COMMANDS);
     dispatch({ type: "end" });
     return wasRunning;
   }, [flushStreamDeltas]);
@@ -1538,6 +1543,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // server re-sends the in-flight message as `message_start` right after this.
         dispatch({ type: event.isStreaming === true ? "reconnect" : "end" });
         setToolClocks(endedToolClocks);
+        setBashCommands(NO_BASH_COMMANDS); // Running ones are replayed next.
         if (event.isStreaming === true) {
           cancelEventStreamGrace();
           sdkAgentActiveRef.current = true;
@@ -1561,12 +1567,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setRetryInfo(null);
         dispatch({ type: "start" });
         break;
-      case "agent_end":
+      case "agent_end": {
         // One logical prompt can emit multiple agent_end events before retrying,
         // compacting, or continuing messages queued by extension handlers.
         // Keep the stream open until prompt_done/agent_settled and the idle grace.
         if (!agentRunningRef.current) break;
-        setAgentPhase(null);
+        // The run goes on while a command the model left running does.
+        const waitingFor = [...bashCommandsRef.current].filter(([, command]) => command.running).map(([id]) => ({ id, name: "bash" }));
+        setAgentPhase(waitingFor.length ? { kind: "running_tools", tools: waitingFor } : null);
         setRetryInfo(null);
         dispatch({ type: "end" });
         if (sessionIdRef.current) {
@@ -1580,6 +1588,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           }).catch(() => {});
         }
         break;
+      }
       case "agent_settled": {
         const agentWasActive = sdkAgentActiveRef.current;
         sdkAgentActiveRef.current = false;
@@ -1795,6 +1804,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
             tools: [...tools.filter((tool) => tool.id !== id), { id, name: nextName }],
           };
         });
+        break;
+      }
+      case "bash_command": {
+        const now = performance.now();
+        setBashCommands((prev) => applyBashCommandEvent(prev, event as unknown as BashCommandEvent, now));
         break;
       }
       case "tool_execution_end": {
@@ -2592,6 +2606,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [sendAgentCommand]);
 
+  const handleStopCommand = useCallback((toolCallId: string) => {
+    const sid = sessionIdRef.current;
+    if (sid) void sendAgentCommand(sid, { type: "stop_command", toolCallId })
+      .catch((error) => addNotice({ type: "error", message: error instanceof Error ? error.message : String(error) }));
+  }, [addNotice, sendAgentCommand]);
+
   const handleRecallQueue = useCallback(async () => {
     const sid = sessionIdRef.current;
     if (!sid) return;
@@ -2857,7 +2877,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   return {
     // State
-    data, loading, error, activeLeafId, messages, activeToolResults, toolClocks, entryIds, liveUserEntryIds, messageKeys, historyCursor, hasEarlierMessages, streamState,
+    data, loading, error, activeLeafId, messages, activeToolResults, toolClocks, bashCommands, entryIds, liveUserEntryIds, messageKeys, historyCursor, hasEarlierMessages, streamState,
     agentRunning, sessionEnded, directImageRunning, modelNames, modelList, allModelList, providerNames, modelError, missingCwd: promptMissingCwd ?? modelsMissingCwd, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, thinkingLevelAfterSwitch, newSessionModel, toolPreset, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting,
@@ -2876,7 +2896,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleSend, handleDirectImageGeneration, abortDirectImageGeneration, handleAbort, handleFork, handleNavigate, handleModelChange,
     retryLoadSession,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior: sendStreamingPrompt, handleAbortCompaction, dismissCompactError,
-    handleRecallQueue,
+    handleRecallQueue, handleStopCommand,
     handleBuiltinSlashCommand,
     addNotice,
     setNoticePaused: setPausedNoticeId,

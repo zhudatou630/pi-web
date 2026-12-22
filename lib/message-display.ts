@@ -1,6 +1,7 @@
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, ThinkingContent } from "./types";
 import { AGY_TODO_TOOL } from "./agy-todo";
 import { stripAnsi } from "./ansi";
+import { BASH_STATUS_TYPE } from "./bash-status";
 
 interface DisplayOptions {
   isStreaming?: boolean;
@@ -118,7 +119,7 @@ export function getMessageGroupBoundaries(
     while (end < messages.length && !isConversation(messages[end])) {
       hasBoundary ||= boundaries.has(end);
       // An explicit in-run delivery is not evidence that an extension woke the parent.
-      if (messages[end].role === "custom" && !isInRunSubagentNotification(messages[end])) {
+      if (messages[end].role === "custom" && !isInRunSubagentNotification(messages[end]) && messages[end].customType !== BASH_STATUS_TYPE) {
         lastCustom = end;
         if (!isHiddenCustomMessage(messages[end])) lastVisibleCustom = end;
       }

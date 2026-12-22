@@ -788,6 +788,8 @@ button.question-card-option:not(:disabled):hover { background: var(--bg-hover); 
 .step-preview { flex: 1; min-width: 0; overflow: hidden; color: var(--text-muted); font-size: 11px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 [data-step-chevron] { display: block; flex-shrink: 0; opacity: 0.4; transition: transform var(--motion-fast), opacity var(--motion-fast); }
 .step-tail { display: flex; flex-shrink: 0; align-items: center; gap: 6px; padding-right: 8px; cursor: pointer; }
+.step-stop { display: grid; flex-shrink: 0; width: 30px; place-items: center; border: none; background: none; color: var(--text-muted); cursor: pointer; }
+.step-stop:is(:hover, :focus-visible) { color: var(--danger); }
 [data-step-card] [data-step-action] { opacity: 0; pointer-events: none; }
 [data-step-card] .step-head:is(:hover, :focus-within) [data-step-action] { opacity: 1; pointer-events: auto; }
 .step-body { border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent); background: var(--bg); }

@@ -874,6 +874,8 @@ export const enMessages = {
     "chat.decodeMinutes": "{minutes}m{seconds}s",
     "chat.decodeHours": "{hours}h{minutes}m",
     "chat.stepStartedAt": "Started {time}",
+    "chat.commandSilent": "No output for {time}",
+    "chat.stopCommand": "Stop this command",
     "chat.processDetails": "Process details",
     "chat.thinking": "Thinking...",
     "chat.message": "message",

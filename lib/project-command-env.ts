@@ -1,5 +1,4 @@
 import {
-  createBashToolDefinition,
   createLocalBashOperations,
   createLocalPowerShellOperations,
   createPowerShellToolDefinition,
@@ -9,6 +8,7 @@ import {
   type LoadExtensionsResult,
 } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
+import type { BashSupervisor } from "./bash-supervision";
 import { sanitizeProjectCommandEnvironment } from "./host-environment";
 
 export { sanitizeProjectCommandEnvironment };
@@ -111,28 +111,29 @@ export function createProjectCommandBashOperations(
   };
 }
 
+/** Pi Web's bash, for a main session and its subagents alike. */
+export function createProjectCommandBashToolDefinition(cwd: string, settings: ProjectShellSettings, supervisor: BashSupervisor) {
+  return supervisor.createTool(cwd, () => ({
+    commandPrefix: settings.getShellCommandPrefix(),
+    shellPath: settings.getShellPath(),
+    operations: createProjectCommandBashOperations({ shellPath: settings.getShellPath() }),
+  }));
+}
+
 export function createProjectCommandBashExtension(options: {
   cwd: string;
   settings: ProjectShellSettings;
+  supervisor: BashSupervisor;
 }): InlineExtension {
   return {
     name: HOST_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
-      const displayDefinition = createBashToolDefinition(options.cwd);
+      options.supervisor.register(pi);
       pi.registerTool({
-        ...displayDefinition,
+        ...createProjectCommandBashToolDefinition(options.cwd, options.settings, options.supervisor),
         // Active only when named (defaultTools / preset), like the built-in it replaces; also across ctx.reload().
         defaultActive: false,
-        execute(toolCallId, params, signal, onUpdate, context) {
-          const executionDefinition = createBashToolDefinition(options.cwd, {
-            commandPrefix: options.settings.getShellCommandPrefix(),
-            operations: createProjectCommandBashOperations({
-              shellPath: options.settings.getShellPath(),
-            }),
-          });
-          return executionDefinition.execute(toolCallId, params, signal, onUpdate, context);
-        },
       });
     },
   };

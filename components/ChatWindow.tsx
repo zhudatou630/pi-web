@@ -19,6 +19,7 @@ import { applyTerminalModifiers, terminalExtraKeySequence, type TerminalExtraKey
 import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } from "./TerminalExtraKeys";
 import { isImeComposing } from "@/lib/ime";
 import { countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, hasTrailingFinalAnswer, isAbortedAssistantError, getMessageGroupBoundaries, isHiddenCustomMessage, isInRunSubagentNotification, isSubagentNotificationMessage, partitionAssistantMessage } from "@/lib/message-display";
+import { BASH_STATUS_TYPE, collectToolResults, withBashCommands } from "@/lib/bash-status";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { truncateStatusReason } from "@/lib/session-status";
 import { TurnFilesContext } from "./TurnArtifacts";
@@ -1377,7 +1378,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   }, [onBranchDataChange, branchSessionId]);
 
   const {
-    data, loading, error, messages, activeToolResults, toolClocks, entryIds, liveUserEntryIds, messageKeys, historyCursor, hasEarlierMessages, streamState,
+    data, loading, error, messages, activeToolResults, toolClocks, bashCommands, entryIds, liveUserEntryIds, messageKeys, historyCursor, hasEarlierMessages, streamState,
     agentRunning, sessionEnded, directImageRunning, bashRunning, pendingBash, modelNames, modelList, allModelList, providerNames, modelError, missingCwd, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, thinkingLevelAfterSwitch, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
@@ -1390,7 +1391,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     handleSend, handleDirectImageGeneration, abortDirectImageGeneration, handleAbort, handleFork, handleModelChange,
     retryLoadSession,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction, dismissCompactError,
-    handleRecallQueue,
+    handleRecallQueue, handleStopCommand,
     handleBuiltinSlashCommand,
     handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands, loadArgumentCompletions,
     loadContext, isOlderPageRequested, activeLeafId, scrollToBottom, scrollToLatest, scrollToMessage, syncFollowAfterReflow,
@@ -2012,21 +2013,15 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     () => getMessageGroupBoundaries(messages, { openTail: openGroupTail }),
     [messages, openGroupTail],
   );
-  const persistedToolResultsMap = useMemo(() => {
-    const map = new Map<string, ToolResultMessage>();
-    for (const msg of messages) {
-      if (msg.role === "toolResult") map.set(msg.toolCallId, msg);
-    }
-    return map;
-  }, [messages]);
+  const persistedToolResultsMap = useMemo(() => collectToolResults(messages), [messages]);
   const liveToolResultsMap = useMemo(() => {
-    if (!activeToolResults.size) return persistedToolResultsMap;
-    const map = new Map(persistedToolResultsMap);
+    if (!activeToolResults.size && !bashCommands.size) return persistedToolResultsMap;
+    const map = withBashCommands(persistedToolResultsMap, bashCommands);
     for (const [id, partial] of activeToolResults) {
       if (!map.has(id)) map.set(id, partial);
     }
     return map;
-  }, [activeToolResults, persistedToolResultsMap]);
+  }, [activeToolResults, bashCommands, persistedToolResultsMap]);
   const questionState = useMemo(() => findAskUserAnswers(
     // While a history message is being edited, a send goes to that edit, not after the question.
     messages, persistedToolResultsMap, !sessionBusy && !isCompacting && !streamState.isStreaming && !loading && editEntryId === null,
@@ -2732,8 +2727,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     modelName={options.isTurnEnd && msg.role === "assistant"
                       ? getModelDisplayName(msg.provider ?? "", msg.model ?? "", modelNames)
                       : undefined}
-                    toolResults={idx > lastBoundaryIdx && msg.role === "assistant" && activeToolResults.size > 0
-                      && msg.content?.some((block) => block.type === "toolCall" && activeToolResults.has(block.toolCallId))
+                    toolResults={msg.role === "assistant"
+                      && msg.content?.some((block) => block.type === "toolCall"
+                        // A command goes on across a steer, which starts the next group.
+                        && (bashCommands.has(block.toolCallId) || (idx > lastBoundaryIdx && activeToolResults.has(block.toolCallId))))
                       ? liveToolResultsMap : persistedToolResultsMap}
                     questionAnswers={questionState.answers}
                     activeQuestionId={questionState.activeQuestionId}
@@ -2769,14 +2766,19 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     isCompacting={isCompacting}
                     compactError={idx === messages.length - 1 && recoverTruncation ? compactError : undefined}
                     toolClocks={toolClocks}
+                    bashCommands={bashCommands}
+                    onStopCommand={handleStopCommand}
                   />
                 );
                 if (!isVisible) return view;
+                const next = messages[idx + 1];
+                const waitedForCommand = msg.role === "assistant" && next?.role === "custom" && next.customType === BASH_STATUS_TYPE;
                 return (
                   <div
                     key={`${keyPrefix}-${messageKey}`}
                     data-entry-id={entryIds[idx]}
                     data-slot-index={`msg-${idx}`}
+                    className={waitedForCommand ? "opacity-60" : undefined}
                   >
                     {idx === sideChatStartIdx && (
                       <div role="separator" className="my-4 flex items-center gap-3 text-[11px] text-[var(--text-dim)]" style={{ fontFamily: "var(--font-ui)" }}>

@@ -878,6 +878,8 @@ export const zhCNLocale: LocalePlugin = {
     "chat.decodeMinutes": "{minutes}分{seconds}秒",
     "chat.decodeHours": "{hours}小时{minutes}分",
     "chat.stepStartedAt": "{time} 开始",
+    "chat.commandSilent": "{time}无新输出",
+    "chat.stopCommand": "停止此命令",
     "chat.processDetails": "处理详情",
     "chat.thinking": "正在思考...",
     "chat.message": "条消息",

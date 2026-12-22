@@ -5,7 +5,6 @@ import { THINKING_LEVELS as VALID_THINKING_LEVELS, THINKING_SUFFIX } from "./thi
 import {
   createAgentSessionFromServices,
   createAgentSessionServices,
-  createBashToolDefinition,
   defineTool,
   formatSkillsForPrompt,
   getAgentDir,
@@ -68,7 +67,8 @@ import {
 } from "./subagent-input";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
 import { resolveShellTools } from "./powershell-settings";
-import { createProjectCommandBashOperations, createProjectCommandPowerShellToolDefinition } from "./project-command-env";
+import { BashSupervisor } from "./bash-supervision";
+import { createProjectCommandBashToolDefinition, createProjectCommandPowerShellToolDefinition } from "./project-command-env";
 import { isSubagentsEnabledForProject, readSubagentSettings } from "./subagent-settings";
 import { resolveProject } from "./worktree";
 import { createExactSystemPromptExtension } from "./chat-only";
@@ -90,6 +90,7 @@ interface HostSession {
   isClosing(): boolean;
   isRunning(): boolean;
   canStartBackgroundFollowUp?(): boolean;
+  readonly bash?: BashSupervisor;
   waitUntilReady(): Promise<void>;
   shutdown(): Promise<void>;
 }
@@ -98,7 +99,7 @@ export interface SubagentRuntimeDependencies {
   getSession(sessionId: string): HostSession | undefined;
   registerSession(
     inner: AgentSessionLike,
-    options?: { chatOnly?: boolean },
+    options?: { chatOnly?: boolean; bash?: BashSupervisor },
   ): void;
   resolveSessionPath(sessionId: string): Promise<string | null>;
   openSessionForRead?(sessionPath: string): SessionManager;
@@ -922,7 +923,7 @@ async function promptSubagent(
   inner: AgentSessionLike,
   task: string,
   stored: StoredSubagentExecution,
-  options: { turnLimit?: number },
+  options: { turnLimit?: number; bash?: BashSupervisor },
 ): Promise<SubagentOutcome> {
   let turnLimitState: SubagentTurnLimitState = {
     turnCount: 0,
@@ -951,6 +952,7 @@ async function promptSubagent(
     // is given — a `turn_end` subscriber would observe the previous turn's state and
     // let the agent run one turn past its limit.
     inner.agent.finishTurn = async (turn, signal) => {
+      const waiting = options.bash?.waiting === true && turn.toolResults.length === 0;
       const previous = await previousFinishTurn?.(turn, signal);
       const toolsContinue = turn.toolResults.some((result) => !terminatingTools.has(result.toolCallId));
       terminatingTools.clear();
@@ -959,11 +961,14 @@ async function promptSubagent(
       if (signal?.aborted || (turn.message.role === "assistant" && (
         turn.message.stopReason === "error" || turn.message.stopReason === "aborted"
       ))) return previous;
+      // Waiting for a command is not work; after the wrap-up request a reply is final.
+      if (waiting && !turnLimitState.wrapUpRequested) return previous;
       const update = advanceSubagentTurnLimit(turnLimitState, turn.message, options.turnLimit!, needsAnotherTurn);
       turnLimitState = update.state;
       stored.turnBudgetUsed = turnLimitState.turnCount >= options.turnLimit!;
       if (turnLimitState.turnLimitReached) {
         stored.turnLimitReached = true;
+        await options.bash?.stopAll();
         // AgentSession can restart for queued work even after an end verdict.
         const { steering, followUp } = inner.clearQueue();
         undeliveredMessages.push(...steering, ...followUp);
@@ -1007,14 +1012,12 @@ async function promptSubagent(
 export function createSubagentShellTools(
   cwd: string,
   settings: Pick<SettingsManager, "getShellPath" | "getShellCommandPrefix">,
+  supervisor: BashSupervisor,
   extensions: Iterable<{ tools: Map<string, unknown> }> = [],
 ) {
   const userTools = new Set([...extensions].flatMap((extension) => [...extension.tools.keys()]));
   return [
-    createBashToolDefinition(cwd, {
-      commandPrefix: settings.getShellCommandPrefix(),
-      operations: createProjectCommandBashOperations({ shellPath: settings.getShellPath() }),
-    }),
+    createProjectCommandBashToolDefinition(cwd, settings, supervisor),
     createProjectCommandPowerShellToolDefinition(cwd),
   ].filter((tool) => !userTools.has(tool.name)).map((tool) => defineTool({ ...tool, defaultActive: false }));
 }
@@ -1085,7 +1088,7 @@ export function createSubagentController(
     dependencies.invalidateSessionList();
     const prepared = prepare?.();
     if (prepared) await prepared;
-    const outcome = await promptSubagent(inner, task, stored, { turnLimit });
+    const outcome = await promptSubagent(inner, task, stored, { turnLimit, bash: dependencies.getSession(stored.run.sessionId)?.bash });
     return { ...stored.run, ...outcome, completedAt: new Date().toISOString() };
   }
 
@@ -1253,6 +1256,7 @@ export function createSubagentController(
             agentDir,
             settingsManager,
           );
+          const bash = new BashSupervisor();
           const services = await createAgentSessionServices({
             cwd: configCwd,
             agentDir,
@@ -1267,6 +1271,7 @@ export function createSubagentController(
               additionalExtensionPaths: builtins.additionalExtensionPaths,
               extensionFactories: [
                 ...builtins.extensionFactories,
+                bash.handlers,
                 ...(promptPlan.exactSystemPrompt !== undefined
                   ? [createExactSystemPromptExtension(promptPlan.exactSystemPrompt)]
                   : [{ name: "frozen-project-context", factory: freezeProjectContext, hidden: true }]),
@@ -1312,9 +1317,9 @@ export function createSubagentController(
             model: childModel,
             ...(thinking ? { thinkingLevel: thinking as ThinkingLevel } : {}),
             ...subagentToolOptions({ tools: activeTools, allExtensionTools }),
-            customTools: createSubagentShellTools(childCwd, settingsManager, services.resourceLoader.getExtensions().extensions),
+            customTools: createSubagentShellTools(childCwd, settingsManager, bash, services.resourceLoader.getExtensions().extensions),
           });
-          dependencies.registerSession(inner, { chatOnly });
+          dependencies.registerSession(inner, { chatOnly, bash });
           childWrapper = dependencies.getSession(sessionId);
           await childWrapper?.waitUntilReady();
           if (stored.abortRequested) {

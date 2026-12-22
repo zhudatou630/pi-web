@@ -2,7 +2,7 @@
 
 **What belongs here:** commands, environment, safety rules, and traps a reader of the code would get wrong. Feature specs, UX details, and design rationale go to `docs/*.md` or `docs/adr/`; rules already enforced by a test get one line pointing at the test. Keep entries short.
 
-Design docs: `docs/subagents.md`, `docs/settings.md` (MCP, plugins, skills, project overrides, usage), `docs/ui.md` (typography, modals, panels, images), `docs/image-generation.md`, `docs/worktrees.md`, `docs/terminal.md`, `docs/files.md`, `docs/extensions.md`, `docs/preview.md` (browser tab / local-service proxy), `docs/html-preview.md` (file viewer HTML preview, token-served), `docs/chat-tabs.md`, `docs/i18n.md`, `docs/notes.md` (global notes/snippets with tags in the file panel), `docs/routines.md` (scheduled routines), `docs/adr/`.
+Design docs: `docs/subagents.md`, `docs/settings.md` (MCP, plugins, skills, project overrides, usage), `docs/ui.md` (typography, modals, panels, images), `docs/image-generation.md`, `docs/worktrees.md`, `docs/terminal.md`, `docs/files.md`, `docs/extensions.md`, `docs/preview.md` (browser tab / local-service proxy), `docs/html-preview.md` (file viewer HTML preview, token-served), `docs/chat-tabs.md`, `docs/i18n.md`, `docs/notes.md` (global notes/snippets with tags in the file panel), `docs/routines.md` (scheduled routines), `docs/bash-supervision.md` (long-running commands), `docs/adr/`.
 
 ## Quick Start
 
@@ -83,6 +83,11 @@ Pi stores `{type:"toolCall", id, name, arguments}`; our `ToolCallContent` is `{t
 ### Tool presets
 `toolNames[]` is passed at creation (`POST /api/agent/new`) and persisted as versioned `pi-web:tool-selection` custom entries. No entry = follows `defaultTools` (new default-preset sessions and legacy ones alike); empty array = Chat only, which loads no extensions/skills/prompts/themes and replaces Pi's base prompt with the context files. Crossing the Chat-only boundary rebuilds the wrapper. The browser-stored last preset only initializes fresh composers; existing sessions use live `get_tools`. See `docs/adr/0002-chat-only-tool-selection.md`.
 Active tool order is part of the cached prompt prefix. `withExtensionTools()` preserves the order carried from pi or a branch and appends newly selected built-ins; do not regroup them.
+
+### Long-running commands (`lib/bash-supervision.ts`)
+See `docs/bash-supervision.md`. A bash call returns after 60 s while its command goes on; the run cannot settle before the command ended.
+- After a hand-back `tool_execution_end` is not the command's end: use `bash_command` events and `pi-web:bash-status` endings.
+- Every path that ends a run must go through the session's `abort()` or `stopAll()`, or it leaves processes behind.
 
 ### Models
 - `defaultModel` comes from `~/.pi/agent/settings.json`. Explicit model/thinking choices are applied atomically at AgentSession construction and then persisted by `lib/startup-preferences.ts` (no `set_model` replay); implicit `enabledModels` fallbacks are not persisted. In-session `set_model` persists the model (`persist: true`); an explicit effort persists only as that model's level, never the global default. The composer shows the concrete effective thinking level, never `auto`.

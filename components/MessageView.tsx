@@ -29,6 +29,7 @@ import { markdownToPlainText } from "@/lib/markdown-plain-text";
 import type { MessageImageLayout } from "@/lib/message-image";
 import { formatDuration } from "@/lib/i18n/format";
 import { toolClockMs, type ToolClock, type ToolClocks } from "@/lib/tool-clock";
+import type { BashCommandView, BashCommandViews } from "@/lib/bash-status";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { getToolPreview } from "@/lib/tool-preview";
 import { readAgyTodoPlan, type AgyTodoPlan } from "@/lib/agy-todo";
@@ -224,6 +225,9 @@ interface Props {
   toolsNotRun?: boolean;
   /** Per-call monotonic clocks, including ended calls waiting for batch results. */
   toolClocks?: ToolClocks;
+  /** Commands under supervision: running ones can be stopped one by one. */
+  bashCommands?: BashCommandViews;
+  onStopCommand?: (toolCallId: string) => void;
   /** Set on the session's last message when its turn stopped unfinished; sent by the Continue action. */
   continuePrompt?: string;
   onContinue?: (prompt: string) => void;
@@ -315,7 +319,7 @@ const messageShallowKeys = [
   "onEditContent", "onCancelEdit", "isEditing", "isTurnEnd", "expandOutput", "modelName",
   "latestTurn", "activeQuestionId", "onAnswer", "turnDurationSeconds",
   "turnTiming", "sessionId", "isProcess", "steered", "continuePrompt", "onContinue",
-  "onCompact", "isCompacting", "compactError",
+  "onCompact", "isCompacting", "compactError", "onStopCommand",
 ] as const satisfies readonly (keyof Props)[];
 
 function sameArrayEntries<T>(previous?: readonly T[], next?: readonly T[]): boolean {
@@ -361,6 +365,7 @@ export const MessageView = memo(function MessageView(props: Props) {
     && sameArrayEntries(prev.createdRoutines, next.createdRoutines)
     && haveSameRelevantToolEntries(prev.message, prev.toolResults, next.toolResults)
     && haveSameRelevantToolEntries(prev.message, prev.toolClocks, next.toolClocks)
+    && haveSameRelevantToolEntries(prev.message, prev.bashCommands, next.bashCommands)
     && haveSameRelevantToolEntries(prev.message, prev.questionAnswers, next.questionAnswers, "ask_user");
 });
 
@@ -805,6 +810,8 @@ function AssistantMessageView({
   steered,
   toolsNotRun,
   toolClocks,
+  bashCommands,
+  onStopCommand,
   continuePrompt,
   onContinue,
   onCompact,
@@ -913,6 +920,8 @@ function AssistantMessageView({
               startTime={thinkingStart}
               live={isLiveThinking}
               toolClock={block.type === "toolCall" ? toolClocks?.get(block.toolCallId) : undefined}
+              bashCommand={block.type === "toolCall" ? bashCommands?.get(block.toolCallId) : undefined}
+              onStopCommand={onStopCommand}
               toolCallDurations={toolCallDurations}
               cwd={cwd}
               onOpenFile={onOpenFile}
@@ -1237,7 +1246,20 @@ function StepDuration({ seconds, startTime, live, clock }: { seconds?: number; s
   );
 }
 
-function BlockView({ block, searchTarget, toolResults, toolsNotRun, questionAnswer, questionActive, onAnswer, isStreaming, streamingDuration, startTime, live, toolClock, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; questionAnswer?: string | null; questionActive?: boolean; onAnswer?: (answer: string) => Promise<void>; isStreaming?: boolean; streamingDuration?: number; startTime?: number; live?: boolean; toolClock?: ToolClock; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
+/** A quiet command may be fine, so this only says so; stopping stays a decision. */
+function CommandSilence({ lastOutputAt }: { lastOutputAt: number }) {
+  const { t } = useI18n();
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(performance.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const silent = Math.floor((now - lastOutputAt) / 1000);
+  if (silent < 60) return null;
+  return <span style={{ alignSelf: "center", flexShrink: 0, fontSize: 11, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums" }}>{t("chat.commandSilent", { time: formatDuration(silent, t) })}</span>;
+}
+
+function BlockView({ block, searchTarget, toolResults, toolsNotRun, questionAnswer, questionActive, onAnswer, isStreaming, streamingDuration, startTime, live, toolClock, bashCommand, onStopCommand, toolCallDurations, cwd, onOpenFile, onOpenSession, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; searchTarget?: boolean; toolResults?: Map<string, ToolResultMessage>; toolsNotRun?: boolean; questionAnswer?: string | null; questionActive?: boolean; onAnswer?: (answer: string) => Promise<void>; isStreaming?: boolean; streamingDuration?: number; startTime?: number; live?: boolean; toolClock?: ToolClock; bashCommand?: BashCommandView; onStopCommand?: (toolCallId: string) => void; toolCallDurations?: Map<string, number>; cwd?: string; onOpenFile?: (filePath: string) => void; onOpenSession?: (sessionId: string) => void; sessionId?: string; entryId?: string; blockIndex: number }) {
   if (block.type === "text") {
     const text = (block as TextContent).text;
     if (!text?.trim()) return null;
@@ -1262,7 +1284,7 @@ function BlockView({ block, searchTarget, toolResults, toolsNotRun, questionAnsw
       return <QuestionCard key={tc.toolCallId} block={tc} result={result} answer={questionAnswer} active={questionActive} onAnswer={onAnswer} />;
     }
     const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} result={result} notRun={toolsNotRun} duration={duration} clock={toolClock} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} onOpenSession={onOpenSession} />;
+    return <ToolCallBlock block={tc} result={result} notRun={toolsNotRun} duration={duration} clock={bashCommand?.running ? { startedAt: bashCommand.startedAt } : toolClock} bashCommand={bashCommand?.running ? bashCommand : undefined} onStopCommand={onStopCommand} cwd={cwd} sessionId={sessionId} onOpenFile={onOpenFile} onOpenSession={onOpenSession} />;
   }
   return null;
 }
@@ -1435,7 +1457,7 @@ function isSubagentToolDetails(value: unknown): value is SubagentToolDetails {
   return details.kind === "pi-web-subagent" && typeof details.sessionId === "string";
 }
 
-export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun, duration, startTime, live, clock, cwd, sessionId, onOpenFile, onOpenSession, defaultExpanded = false, label, labelTitle, headerExtra, footer }: { block: ToolCallContent; result?: ToolResultMessage; notRun?: boolean; duration?: number; startTime?: number; live?: boolean; clock?: ToolClock; cwd?: string; sessionId?: string; onOpenFile?: (filePath: string) => void; onOpenSession?: (sessionId: string) => void; defaultExpanded?: boolean; label?: ReactNode; labelTitle?: string; headerExtra?: ReactNode; footer?: ReactNode }) {
+export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun, duration, startTime, live, clock, bashCommand, onStopCommand, cwd, sessionId, onOpenFile, onOpenSession, defaultExpanded = false, label, labelTitle, headerExtra, footer }: { block: ToolCallContent; result?: ToolResultMessage; notRun?: boolean; duration?: number; startTime?: number; live?: boolean; clock?: ToolClock; bashCommand?: BashCommandView; onStopCommand?: (toolCallId: string) => void; cwd?: string; sessionId?: string; onOpenFile?: (filePath: string) => void; onOpenSession?: (sessionId: string) => void; defaultExpanded?: boolean; label?: ReactNode; labelTitle?: string; headerExtra?: ReactNode; footer?: ReactNode }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [failedPreviewSrc, setFailedPreviewSrc] = useState<string | null>(null);
@@ -1563,6 +1585,12 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
           >
             <OpenStepGlyph />
           </StepActionButton>
+        )}
+        {bashCommand && <CommandSilence lastOutputAt={bashCommand.lastOutputAt} />}
+        {bashCommand && onStopCommand && (
+          <button type="button" className="step-stop" onClick={() => onStopCommand(block.toolCallId)} title={t("chat.stopCommand")} aria-label={t("chat.stopCommand")}>
+            <Icon size={12}><rect x="5" y="5" width="14" height="14" rx="2" /></Icon>
+          </button>
         )}
         {/* After the actions so every row's duration lines up at the right edge; the trigger stays the focusable control. */}
         <div className="step-tail" aria-hidden="true" onClick={() => setExpanded((v) => !v)}>
