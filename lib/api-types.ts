@@ -133,6 +133,8 @@ export interface AppUpdateResponse {
   updateAvailable: boolean;
   releaseUrl: string;
   canUpdate?: boolean;
+  /** True until the process that accepted the update exits; its replacement reports false. */
+  updating?: boolean;
   manualCommand?: string;
 }
 

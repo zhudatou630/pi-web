@@ -88,6 +88,15 @@ test("accepts only one update and defers shutdown until the response has been se
   assert.equal(api.messages[0].type, "pi-web:update");
 });
 
+test("restart status tells the process being replaced from its replacement", async () => {
+  const updating = async (api) => (await (await api.GET(new Request("http://localhost/api/app-update?status=1"))).json()).updating;
+  const api = route();
+  assert.equal(await updating(api), false);
+  await api.POST();
+  assert.equal(await updating(api), true);
+  assert.equal(await updating(route()), false);
+});
+
 test("read-only installs expose the manual update command", async () => {
   const response = await route({ enabled: false, blocked: "readonly" }).GET(new Request("http://localhost/api/app-update"));
   const data = await response.json();

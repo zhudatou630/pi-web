@@ -24,6 +24,7 @@ function updateResponse(value: AppUpdateResponse) {
   return NextResponse.json({
     ...value,
     canUpdate: CAN_UPDATE,
+    updating: globalThis.__piWebUpdating === true,
     ...(manualCommand ? { manualCommand } : {}),
   }, {
     headers: { "Cache-Control": "no-store" },

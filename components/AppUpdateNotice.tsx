@@ -12,34 +12,33 @@ export function AppUpdateNotice({ showCurrentVersion = false }: { showCurrentVer
   const [update, setUpdate] = useState<AppUpdateResponse | null>(null);
   const [checkFailed, setCheckFailed] = useState(false);
   const [manualChecking, setManualChecking] = useState(false);
-  const [status, setStatus] = useState<"idle" | "requesting" | "waiting" | "timeout">("idle");
+  const [status, setStatus] = useState<"idle" | "requesting" | "waiting">("idle");
   const [error, setError] = useState<string | null>(null);
   const requesting = useRef(false);
-  const currentVersion = update?.currentVersion;
 
+  // The launcher always brings a server back, updated or not, so its return is the result.
   useEffect(() => {
-    if (status !== "waiting" || !currentVersion) return;
-    const controller = new AbortController();
+    if (status !== "waiting") return;
     let stopped = false;
     let pollTimer: ReturnType<typeof setTimeout>;
-    const deadline = setTimeout(() => {
-      stopped = true;
-      controller.abort();
-      clearTimeout(pollTimer);
-      setStatus("timeout");
-    }, 180_000);
     const poll = async () => {
       try {
         const response = await fetch("/api/app-update?status=1", {
           cache: "no-store",
-          signal: controller.signal,
+          signal: AbortSignal.timeout(10_000),
         });
         if (response.ok) {
           const result = await response.json() as AppUpdateResponse;
-          if (!stopped && result.currentVersion && result.currentVersion !== currentVersion) {
-            stopped = true;
-            clearTimeout(deadline);
-            window.location.reload();
+          if (stopped) return;
+          if (!result.updating) {
+            // Compare with this page's build: `update` may already come from the new server.
+            if (result.currentVersion !== process.env.NEXT_PUBLIC_APP_VERSION) {
+              window.location.reload();
+              return;
+            }
+            requesting.current = false;
+            setError(t("appUpdate.notUpdated"));
+            setStatus("idle");
             return;
           }
         }
@@ -51,11 +50,9 @@ export function AppUpdateNotice({ showCurrentVersion = false }: { showCurrentVer
     void poll();
     return () => {
       stopped = true;
-      controller.abort();
-      clearTimeout(deadline);
       clearTimeout(pollTimer);
     };
-  }, [status, currentVersion]);
+  }, [status, t]);
 
   const startUpdate = async () => {
     if (requesting.current || !(await confirm(t("appUpdate.confirm"), { confirmLabel: t("i18n.update") }))) return;
@@ -140,7 +137,7 @@ export function AppUpdateNotice({ showCurrentVersion = false }: { showCurrentVer
     </button>
   ) : null;
 
-  const showDetail = (showCurrentVersion && available && !update?.canUpdate) || !!error || status === "timeout";
+  const showDetail = (showCurrentVersion && available && !update?.canUpdate) || !!error || status === "waiting";
   const detailPanel = showDetail ? (
     <div className="app-update-detail popover-surface">
       {showCurrentVersion && available && !update?.canUpdate && (
@@ -151,13 +148,7 @@ export function AppUpdateNotice({ showCurrentVersion = false }: { showCurrentVer
         )
       )}
       {error && <p role="alert">{error}</p>}
-      {status === "timeout" && (
-        <div role="alert">
-          <p>{t("appUpdate.timeout")}</p>
-          <p><code>npm install -g @calmabacus/pi-web@latest</code></p>
-          <p>{t("appUpdate.thenStart")} <code>pi-web</code></p>
-        </div>
-      )}
+      {status === "waiting" && <p role="status">{t("appUpdate.waiting")}</p>}
     </div>
   ) : null;
 
