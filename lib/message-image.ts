@@ -178,6 +178,8 @@ async function withStagedElement<T>(
   clone.style.boxSizing = "border-box";
   // Off-screen clones never enter the viewport, so eager-load any lazy images before decoding.
   for (const img of clone.querySelectorAll("img")) img.loading = "eager";
+  // Unfold before html-to-image freezes heights, or a tall diagram paints over the text below it.
+  for (const node of clone.querySelectorAll<HTMLElement>(V_SCROLLERS)) node.style.maxHeight = "none";
   host.appendChild(clone);
 
   const mountParent = el.closest<HTMLElement>(".chat-content") ?? document.body;
