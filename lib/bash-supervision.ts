@@ -129,9 +129,10 @@ export class BashSupervisor {
     this.schedule(command);
     this.emitRunning(command);
     return {
-      content: [{ type: "text", text: `${this.runningText(command)}\n\nThe command keeps running. Silence alone does not mean it is stuck; judge it against what you expected. `
-        + "To wait, just end your reply: you are told when it ends, and at intervals until then. You can also do other work meanwhile. "
-        + "It is stopped when the run ends, so it cannot serve anything after that." }],
+      content: [{ type: "text", text: `${this.runningText(command)}\n\n`
+        + "To wait, end your reply instead of sleeping or polling: the command keeps running and you are told when it ends, with check-ins until then.\n"
+        + "Silence alone does not mean it is stuck.\n"
+        + "Stop servers and watchers when done with them, or this run never finishes." }],
       details: undefined,
     };
   }
@@ -157,7 +158,7 @@ export class BashSupervisor {
     command.ending = { toolCallId: command.toolCallId, text, isError, durationMs: Math.round(performance.now() - command.startedAt) };
     // The bash call returns the result itself, or stopAll() already took the command over.
     if (!command.stopFile) this.commands.delete(command.toolCallId);
-    this.onChange?.({ type: "bash_command", toolCallId: command.toolCallId, state: "ended", ...(command.stopFile ? { ending: command.ending } : {}) });
+    this.onChange?.(this.endedEvent(command));
     if (command.stopFile) this.wakeRun();
   }
 
@@ -297,8 +298,16 @@ export class BashSupervisor {
     };
   }
 
-  /** Current commands, for a view that connects late. */
+  private endedEvent(command: Command): BashCommandEvent {
+    return { type: "bash_command", toolCallId: command.toolCallId, state: "ended", ...(command.stopFile ? { ending: command.ending } : {}) };
+  }
+
   running() {
     return [...this.commands.values()].filter((command) => !command.ending).map((command) => this.runningEvent(command));
+  }
+
+  /** For a view that connects late: an ending is not in the transcript until the model is told. */
+  replay(): BashCommandEvent[] {
+    return [...this.commands.values()].map((command) => command.ending ? this.endedEvent(command) : this.runningEvent(command));
   }
 }

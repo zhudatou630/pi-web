@@ -1055,7 +1055,7 @@ export class AgentSessionWrapper {
       if (update) listener(update);
     }
     if (this.bashOutput) listener(this.bashOutput.event);
-    for (const event of this.bash?.running() ?? []) listener(event);
+    for (const event of this.bash?.replay() ?? []) listener(event);
     this.resetIdleTimer();
     return () => {
       const i = this.subscriptions.indexOf(subscription);
