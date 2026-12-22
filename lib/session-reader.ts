@@ -634,7 +634,8 @@ export function buildSessionContext(
   const fullChain = resolved?.chain ?? [];
   const pageChain = excludeLeaf ? fullChain.slice(0, -1) : fullChain;
   const sliced = sliceBranchTail(pageChain, tail && tail > 0 ? tail : 0);
-  const hasMore = Boolean(tail && tail > 0 && sliced[0]?.parentId);
+  // Settings and system entries before the first prompt never render: a page of only those is not "more".
+  const hasMore = pageChain.slice(0, pageChain.length - sliced.length).some((entry) => sessionGroupMessage(entry).role);
 
   // Convert messages and their IDs together to keep fork/navigation targets aligned.
   const messages: AgentMessage[] = [];
@@ -643,7 +644,7 @@ export function buildSessionContext(
   const timingByAt = timingCallsByAt(entries);
   // A routine run appends its marker right before its prompt: label that user message. Any other
   // message first means the run sent none (e.g. a command). A page can start at the prompt itself.
-  let routineRun = hasMore && resolved ? routineRunBefore(resolved.byId, sliced[0]!, options, timingByAt) : undefined;
+  let routineRun = resolved && sliced[0] ? routineRunBefore(resolved.byId, sliced[0], options, timingByAt) : undefined;
   for (const entry of sliced) {
     if (entry.type === "usage" && entry.kind === CACHE_KEEPALIVE_USAGE_KIND) {
       const { message, merged } = foldCacheWarm(messages.at(-1), entry);
