@@ -1573,7 +1573,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         // Keep the stream open until prompt_done/agent_settled and the idle grace.
         if (!agentRunningRef.current) break;
         // The run goes on while a command the model left running does.
-        const waitingFor = [...bashCommandsRef.current].filter(([, command]) => command.running).map(([id]) => ({ id, name: "bash" }));
+        const waitingFor = [...bashCommandsRef.current].filter(([, command]) => command.running).map(([id, { toolName }]) => ({ id, name: toolName ?? "bash" }));
         setAgentPhase(waitingFor.length ? { kind: "running_tools", tools: waitingFor } : null);
         setRetryInfo(null);
         dispatch({ type: "end" });

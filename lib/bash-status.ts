@@ -13,13 +13,14 @@ export interface BashEnding {
 
 /** Live state of one supervised command for the browser. */
 export type BashCommandEvent = { type: "bash_command"; toolCallId: string } & (
-  | { state: "running"; elapsedMs: number; silentMs: number; /** Set once the bash call has returned. */ output?: string }
+  | { state: "running"; toolName: string; elapsedMs: number; silentMs: number; /** Set once the bash call has returned. */ output?: string }
   | { state: "ended"; /** Set when the bash call had returned; otherwise its own result says it. */ ending?: BashEnding }
 );
 
 /** The browser's view of it, on its own monotonic clock. */
 export interface BashCommandView {
   running: boolean;
+  toolName?: string;
   startedAt: number;
   lastOutputAt: number;
   /** Replaces the hand-back text the bash call returned. */
@@ -32,7 +33,7 @@ export function applyBashCommandEvent(views: BashCommandViews, event: BashComman
   const next = new Map(views);
   if (event.state === "running") {
     next.set(event.toolCallId, {
-      running: true, startedAt: now - event.elapsedMs, lastOutputAt: now - event.silentMs,
+      running: true, toolName: event.toolName, startedAt: now - event.elapsedMs, lastOutputAt: now - event.silentMs,
       ...(event.output === undefined ? {} : { shown: { text: event.output, isError: false } }),
     });
   } else if (event.ending) {

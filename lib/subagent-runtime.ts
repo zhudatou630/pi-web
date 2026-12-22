@@ -1018,7 +1018,7 @@ export function createSubagentShellTools(
   const userTools = new Set([...extensions].flatMap((extension) => [...extension.tools.keys()]));
   return [
     createProjectCommandBashToolDefinition(cwd, settings, supervisor),
-    createProjectCommandPowerShellToolDefinition(cwd),
+    createProjectCommandPowerShellToolDefinition(cwd, supervisor),
   ].filter((tool) => !userTools.has(tool.name)).map((tool) => defineTool({ ...tool, defaultActive: false }));
 }
 

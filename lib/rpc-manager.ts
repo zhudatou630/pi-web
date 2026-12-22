@@ -457,7 +457,7 @@ export class AgentSessionWrapper {
     const state = this.inner.agent.state;
     const pending = state?.pendingToolCalls;
     // Between replies the run may be waiting for a command whose call has returned.
-    if (!pending || pending.size === 0) return this.bash?.running().map(({ toolCallId }) => ({ id: toolCallId, name: "bash" })) ?? [];
+    if (!pending || pending.size === 0) return this.bash?.running().map(({ toolCallId, toolName }) => ({ id: toolCallId, name: toolName })) ?? [];
     const names = new Map<string, string>();
     const issuer = this.inner.messages.findLast((message) => message.role === "assistant");
     if (issuer?.role === "assistant") {
@@ -3122,12 +3122,13 @@ export async function startRpcSession(
               { name: "read-only-guard", factory: readOnlyToolGuard, hidden: true },
               { name: "side-chat-guard", factory: sideChatToolGuard, hidden: true },
               { name: "frozen-project-context", factory: freezeProjectContext, hidden: true },
+              bash.handlers,
               createProjectCommandBashExtension({
                 cwd: sessionCwd,
                 settings: settingsManager,
                 supervisor: bash,
               }),
-              createProjectCommandPowerShellExtension(sessionCwd),
+              createProjectCommandPowerShellExtension(sessionCwd, bash),
               createImageGenerationExtension(agentDir, { projectRoot }),
               createRoutineToolExtension(undefined, projectRoot),
               createSubagentExtension(

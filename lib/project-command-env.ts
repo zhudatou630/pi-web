@@ -1,4 +1,5 @@
 import {
+  createBashToolDefinition,
   createLocalBashOperations,
   createLocalPowerShellOperations,
   createPowerShellToolDefinition,
@@ -113,9 +114,8 @@ export function createProjectCommandBashOperations(
 
 /** Pi Web's bash, for a main session and its subagents alike. */
 export function createProjectCommandBashToolDefinition(cwd: string, settings: ProjectShellSettings, supervisor: BashSupervisor) {
-  return supervisor.createTool(cwd, () => ({
+  return supervisor.createTool(createBashToolDefinition, cwd, () => ({
     commandPrefix: settings.getShellCommandPrefix(),
-    shellPath: settings.getShellPath(),
     operations: createProjectCommandBashOperations({ shellPath: settings.getShellPath() }),
   }));
 }
@@ -129,7 +129,6 @@ export function createProjectCommandBashExtension(options: {
     name: HOST_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
-      options.supervisor.register(pi);
       pi.registerTool({
         ...createProjectCommandBashToolDefinition(options.cwd, options.settings, options.supervisor),
         // Active only when named (defaultTools / preset), like the built-in it replaces; also across ctx.reload().
@@ -139,16 +138,17 @@ export function createProjectCommandBashExtension(options: {
   };
 }
 
-export function createProjectCommandPowerShellToolDefinition(cwd: string, localOperations = createLocalPowerShellOperations()) {
-  return createPowerShellToolDefinition(cwd, { operations: createProjectCommandBashOperations({ localOperations }) });
+export function createProjectCommandPowerShellToolDefinition(cwd: string, supervisor: BashSupervisor, localOperations = createLocalPowerShellOperations()) {
+  const operations = createProjectCommandBashOperations({ localOperations });
+  return supervisor.createTool(createPowerShellToolDefinition, cwd, () => ({ operations }));
 }
 
-export function createProjectCommandPowerShellExtension(cwd: string, localOperations?: BashOperations): InlineExtension {
+export function createProjectCommandPowerShellExtension(cwd: string, supervisor: BashSupervisor, localOperations?: BashOperations): InlineExtension {
   return {
     name: `${HOST_EXTENSION_NAME}-powershell`,
     hidden: true,
     factory: (pi) => {
-      pi.registerTool({ ...createProjectCommandPowerShellToolDefinition(cwd, localOperations), defaultActive: false });
+      pi.registerTool({ ...createProjectCommandPowerShellToolDefinition(cwd, supervisor, localOperations), defaultActive: false });
     },
   };
 }
