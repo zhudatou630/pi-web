@@ -327,6 +327,8 @@ export function ChatTabBar({
         const tabId = draggedTabId;
         draggedTabId = null;
         setDropIndex(null);
+        // Moving to the other pane unmounts the dragged tab, so its onDragEnd never fires.
+        onTabDragChange?.(null);
         onMoveTab?.(tabId, pane, before);
       }}
       style={{
