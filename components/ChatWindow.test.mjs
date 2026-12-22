@@ -176,6 +176,16 @@ test("ask_user and its lead-in stay outside Steps", () => {
   assert.deepEqual(final.options.messageOverride.content, [clarification, question]);
 });
 
+test("a stopped turn names the model that did the work, not the one selected when it stopped", () => {
+  const worked = { ...batch(tool("bash", "bash", { command: "sleep 99" })), provider: "p", model: "worker" };
+  const stopped = { role: "assistant", provider: "p", model: "selected-later", stopReason: "aborted", content: [] };
+  const answeredBy = (...messages) => plan([user, ...messages]).groups.at(-1).options.answeredBy.model;
+  assert.equal(answeredBy(worked, result("bash"), stopped), "worker");
+  assert.equal(answeredBy(worked, result("bash"), { ...stopped, content: [{ type: "text", text: "PARTIAL" }] }), "selected-later");
+  assert.equal(answeredBy(stopped), "selected-later");
+  assert.equal(answeredBy(worked, result("bash"), { ...answer, provider: "p", model: "selected-later" }), "selected-later");
+});
+
 test("extension wakeups keep completion and shell outside Steps and time only the new turn", () => {
   const oldAnswer = { ...answer, timestamp: 1000, completedAt: 2000 };
   const completion = { role: "custom", customType: "completion", display: true, content: "COMPLETION", timestamp: 3000 };

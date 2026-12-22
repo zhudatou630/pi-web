@@ -186,6 +186,16 @@ export function isAssistantAborted(message: AssistantMessage, options: DisplayOp
 }
 
 /**
+ * The reply whose model a turn's footer names. Stopping during a tool call makes pi record an empty
+ * reply under the model selected by then, which may not have done any of the work.
+ */
+export function answeringMessage(replies: readonly AssistantMessage[]): AssistantMessage | undefined {
+  const last = replies.at(-1);
+  if (!last || !isAssistantAborted(last)) return last;
+  return replies.findLast((reply) => getDisplayableAssistantBlocks(reply).length > 0) ?? last;
+}
+
+/**
  * A response cut off by the model's output limit ends with `stopReason: "length"`.
  * Without a notice it looks exactly like a normally finished reply.
  */
