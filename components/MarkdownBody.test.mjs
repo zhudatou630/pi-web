@@ -6,8 +6,23 @@ import ReactMarkdown from "react-markdown";
 import { jitiJsx as jiti } from "../lib/__fixtures__/test-helpers.mjs";
 
 const { MarkdownBody, MarkdownSessionContext, tableSource, scrollMarkdownFragment } = await jiti.import("@/components/MarkdownBody.tsx");
-const { normalizeDisplayMath, markdownRemarkPlugins, markdownRehypePlugins, markdownPreviewRehypePlugins } = await jiti.import("@/lib/markdown.ts");
+const { loadKatex, normalizeDisplayMath, markdownRemarkPlugins, markdownRehypePlugins, markdownPreviewRehypePlugins } = await jiti.import("@/lib/markdown.ts");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+const { typesetPendingMath } = await jiti.import("@/lib/message-image.ts");
+
+test("a formula shows its LaTeX until KaTeX loads, then replaces the earlier parse", async () => {
+  const markdown = "Energy $E = mc^2$\n\n$$\n\\frac{a}{b} < c\n$$\n\n```math\na^2\n```";
+  const before = renderMarkdown(markdown);
+  assert.doesNotMatch(before, /katex|language-math/);
+  assert.match(before, /<span dir="ltr" data-math-pending="">E = mc\^2<\/span>/);
+  assert.equal(before.match(/markdown-math-copy/g).length, 2);
+  // An image export waits for the formulas it still shows as LaTeX.
+  await typesetPendingMath({ querySelector: (selector) => (selector === "[data-math-pending]" ? {} : null) });
+  const after = renderMarkdown(markdown);
+  assert.equal(after.match(/class="katex"/g).length, 3);
+  assert.doesNotMatch(after, /data-math-pending/);
+  await loadKatex();
+});
 
 function renderMarkdown(markdown, { sessionId = null, ...props } = {}) {
   return renderToStaticMarkup(React.createElement(I18nProvider, null,

@@ -606,7 +606,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const uploadBlocked = uploadBusy || pendingConflict !== null;
   const hasSearchQuery = searchQuery.trim().length > 0;
 
-  // Reuse the cached, bounded file index used by @ mentions.
+  // Reuse the cached, bounded file index used by the @ menu.
   // Only a manual refresh forces a rebuild: run-time refreshKey bumps (up to 1/s)
   // would re-walk large repos; the index's 10 s TTL covers agent edits.
   useEffect(() => {

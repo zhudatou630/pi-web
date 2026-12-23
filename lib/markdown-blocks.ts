@@ -1,7 +1,17 @@
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+// A backtick after the marker makes it a code span, not a fence: "```npm test``` runs it".
+// `(?!`)` keeps the whole run: giving backticks back would rescan the line for each one.
+export const FENCE = /^ {0,3}(`{3,}(?!`)(?!.*`)|~{3,})/;
+// A fence on a list marker's own line ("- ```js"). Only the first marker may be indented,
+// so a line of spaced markers ("*   *   *") is read in linear time.
+export const LIST_ITEM_FENCE = /^( {0,3}(?:(?:[-+*]|\d{1,9}[.)]) {1,4})+)(`{3,}(?!`)(?!.*`)|~{3,})/;
 const LIST_ITEM = /^(?:[*+-]|\d{1,9}[.)])(?:[ \t]|$)/;
 const HTML_TAG = /<[A-Za-z!/?]/;
 const INLINE_CODE = /`[^`]*`/g;
+
+/** Whether a line is indented less than a list item's text, which ends the item and a fence in it. */
+export function leavesListItem(line: string, indent: number): boolean {
+  return line.trim() !== "" && !/^ *\t/.test(line) && line.search(/[^ ]/) < indent;
+}
 
 /**
  * Splits markdown before top-level blocks that cannot belong to the block
@@ -22,13 +32,14 @@ export function splitMarkdownBlocks(markdown: string): string[] {
   const lines = markdown.split("\n");
   const blocks: string[] = [];
   let current: string[] = [];
-  let fence: { marker: string; size: number } | null = null;
+  let fence: { marker: string; size: number; indent: number } | null = null;
   let inMath = false;
   let rawHtml = false;
   let afterBlank = false;
 
   for (const line of lines) {
     const blank = line.trim() === "";
+    if (fence && leavesListItem(line, fence.indent)) fence = null;
     if (afterBlank && !blank && !fence && !inMath && !rawHtml && current.length > 0
       && !/^[ \t]/.test(line) && !LIST_ITEM.test(line)) {
       blocks.push(current.join("\n") + "\n");
@@ -36,12 +47,14 @@ export function splitMarkdownBlocks(markdown: string): string[] {
     }
     current.push(line);
 
-    const fenceMatch = line.match(FENCE);
+    const listItemFence: RegExpMatchArray | null = fence ? null : line.match(LIST_ITEM_FENCE);
+    const fenceLine: string = line.slice(listItemFence?.[1].length ?? fence?.indent ?? 0);
+    const fenceMatch = fenceLine.match(FENCE);
     if (fenceMatch) {
       const marker = fenceMatch[1][0];
       const size = fenceMatch[1].length;
-      if (!fence) fence = { marker, size };
-      else if (marker === fence.marker && size >= fence.size && /^[ \t\r]*$/.test(line.slice(fenceMatch[0].length))) fence = null;
+      if (!fence) fence = { marker, size, indent: listItemFence?.[1].length ?? 0 };
+      else if (marker === fence.marker && size >= fence.size && /^[ \t\r]*$/.test(fenceLine.slice(fenceMatch[0].length))) fence = null;
     } else if (!fence) {
       // Definitions are document-scoped, so references must share one parse.
       if (/^ {0,3}\[(?:\\.|[^\]\\\r\n])+\]:/.test(line)) return [markdown];

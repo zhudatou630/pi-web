@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { Script } from "node:vm";
 import xterm from "@xterm/xterm";
 import ts from "typescript";
+import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import { createTerminalWriter, terminalRequest } from "../lib/terminal-client.ts";
 
 const source = ts.createSourceFile("TerminalPanel.tsx", readFileSync(new URL("./TerminalPanel.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
@@ -142,4 +143,9 @@ test("failed or stopped delivery discards queued input without retrying commands
   writer.write("third");
   await setImmediate();
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("screen-reader mode stays off so an IME can commit punctuation (xtermjs/xterm.js#3679)", async () => {
+  const { TERMINAL_OPTIONS } = await jitiJsx.import("@/components/TerminalPanel.tsx");
+  assert.equal(TERMINAL_OPTIONS.screenReaderMode, false);
 });

@@ -2,7 +2,7 @@
 
 import { useMemo } from "react";
 import { AnsiUp } from "ansi_up";
-import { TUI_CURSOR_MARKER_RE } from "@/lib/ansi";
+import { resolveTuiCursorMarkers, splitReverseVideo, wrapTerminalCells } from "@/lib/ansi";
 
 /**
  * Renders ANSI SGR escape sequences as colored/styled HTML.
@@ -11,15 +11,25 @@ import { TUI_CURSOR_MARKER_RE } from "@/lib/ansi";
  * set (16/256/24-bit colors, bold/italic/underline/strikethrough, links,
  * reset codes). `ansi_up` escapes HTML entities by default, so ANSI text
  * cannot inject markup.
+ *
+ * `ansi_up` ignores reverse video (SGR 7), how a terminal input draws its cursor:
+ * `splitReverseVideo()` swaps a run's own colors, `.ansi-reverse` the default ones.
+ *
+ * `cells` is for text laid out in terminal columns: wide characters and symbols
+ * then take exactly their columns.
  */
 
-export function AnsiText({ text }: { text: string }) {
+export function AnsiText({ text, cells = false }: { text: string; cells?: boolean }) {
   const html = useMemo(() => {
     const ansi = new AnsiUp();
     // Palette indices follow the app theme; explicit 256/truecolor values stay exact.
     ansi.use_classes = true;
-    return ansi.ansi_to_html(text.replace(TUI_CURSOR_MARKER_RE, ""))
-      .replaceAll("<a ", '<a target="_blank" rel="noopener noreferrer" ');
-  }, [text]);
+    // One AnsiUp for every run: it carries colors and styles from one run to the next.
+    const html = splitReverseVideo(resolveTuiCursorMarkers(text)).map((run) => {
+      const part = ansi.ansi_to_html(run.text);
+      return run.reverse && part ? `<span class="ansi-reverse">${part}</span>` : part;
+    }).join("").replaceAll("<a ", '<a target="_blank" rel="noopener noreferrer" ');
+    return cells ? wrapTerminalCells(html) : html;
+  }, [text, cells]);
   return <span dangerouslySetInnerHTML={{ __html: html }} />;
 }

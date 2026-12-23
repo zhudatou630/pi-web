@@ -56,7 +56,7 @@ test("the attach button sends picked files down the chat drop path", async () =>
   // Images attach to the prompt; the rest are uploaded never replacing a file, then mentioned.
   assert.deepEqual(calls.images, [photo]);
   assert.deepEqual(calls.uploads, [["/project", ["report.pdf", "server.log"], "skip"]]);
-  assert.deepEqual(calls.mentions, ["@report.pdf @server.log "]);
+  assert.deepEqual(calls.mentions, ["report.pdf server.log "]);
   assert.deepEqual(calls.notices, [
     ["success", 'chat.dropUploaded {"count":1,"dir":"/project"}'],
     ["warning", 'chat.dropAlreadyExists {"names":"server.log","dir":"/project"}'],
@@ -75,7 +75,7 @@ test("a failed file is reported and left out of the mentions", async () => {
     (scope) => scope.onDrop([{ kind: "file", file: report }, { kind: "file", file: log }]),
     { response: { status: 207, data: { uploaded: ["server.log"], errors: [{ name: "report.pdf", error: "disk full" }] } } },
   );
-  assert.deepEqual(calls.mentions, ["@server.log "]);
+  assert.deepEqual(calls.mentions, ["server.log "]);
   assert.deepEqual(calls.notices, [
     ["success", 'chat.dropUploaded {"count":1,"dir":"/project"}'],
     ["error", 'chat.dropFailed {"message":"report.pdf: disk full"}'],
@@ -89,7 +89,7 @@ test("folder contents upload and yield one folder mention", async () => {
     response: { status: 200, data: { uploaded: ["src/report.pdf", "src/server.log"] } },
   });
   assert.deepEqual(calls.uploads, [["/project", ["src/report.pdf", "src/server.log"], "skip"]]);
-  assert.deepEqual(calls.mentions, ["@src/ "]);
+  assert.deepEqual(calls.mentions, ["src/ "]);
 });
 
 for (const target of [

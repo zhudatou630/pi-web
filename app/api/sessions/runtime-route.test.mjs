@@ -3,6 +3,7 @@ import { makeJiti, makeTempDir, jsonReq, readJson, withAgentDir, writeJsonl } fr
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after } from "node:test";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 
 // Every deletion keeps transcripts and sidebar/usage writes in temp storage.
 const suiteAgentDir = makeTempDir(after, "pi-web-runtime-agent-");
@@ -17,11 +18,12 @@ after(() => {
 
 const jiti = makeJiti(import.meta.url, { moduleCache: false });
 const { DELETE: deleteSession, GET: getSessionDetail, PATCH: renameSession } = await jiti.import("./[id]/route.ts");
+const { POST: autoName } = await jiti.import("./[id]/auto-name/route.ts");
 const { GET: getSessionList } = await jiti.import("./route.ts");
 const { GET: getSessionContext } = await jiti.import("./[id]/context/route.ts");
 const { GET: getRunningSessions } = await jiti.import("../agent/running/route.ts");
 const { GET: getSessionState } = await jiti.import("./[id]/state/route.ts");
-const { GET: getAgentState } = await jiti.import("../agent/[id]/route.ts");
+const { GET: getAgentState, POST: postAgent } = await jiti.import("../agent/[id]/route.ts");
 const { cacheSessionPath, openSessionForRead, invalidateSessionPathCache, invalidateSessionListCache } = await jiti.import("@/lib/session-reader.ts");
 const { SessionManager } = await jiti.import("@earendil-works/pi-coding-agent");
 const params = (id) => ({ params: Promise.resolve({ id }) });
@@ -100,6 +102,127 @@ test("forced cold detail reuses an unchanged parse and sees external appends", a
   assert.equal(openSessionForRead(path), parsed);
   manager.appendMessage({ role: "user", content: "external", timestamp: Date.now() });
   assert.equal((await (await get()).json()).context.messages.at(-1).content, "external");
+});
+
+test("a write command rebuilds an idle runtime another process wrote past; reads and huge own tails keep it", async (t) => {
+  const manager = SessionManager.create(suiteAgentDir, suiteSessionsDir);
+  manager.appendMessage({ role: "user", content: "question", timestamp: Date.now() });
+  manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "answer" }], timestamp: Date.now() });
+  const id = manager.getSessionId();
+  const path = manager.getSessionFile();
+  cacheSessionPath(id, path);
+  t.after(async () => {
+    await globalThis.__piSessions?.get(id)?.shutdown();
+    invalidateSessionPathCache(id);
+    invalidateSessionListCache();
+  });
+  const send = async (body) => {
+    const response = await postAgent(jsonReq(`/api/agent/${id}`, "POST", body), params(id));
+    assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
+    return globalThis.__piSessions.get(id);
+  };
+  const entries = async () => (await readFile(path, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+
+  const first = await send({ type: "set_session_name", name: "one" });
+  // Its own newest entry outgrows the 64 KB tail probe: nothing external happened.
+  first.inner.sessionManager.appendMessage({ role: "user", content: "x".repeat(200_000), timestamp: Date.now() });
+  assert.equal(await send({ type: "set_auto_retry", enabled: true }), first);
+
+  const external = SessionManager.open(path);
+  for (const text of ["from the CLI", "y".repeat(200_000)]) {
+    const live = globalThis.__piSessions.get(id);
+    const cli = external.getEntries().length ? SessionManager.open(path) : external;
+    const cliEntry = cli.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+    assert.equal(await send({ type: "get_tools" }), live, "a read keeps the runtime");
+    const rebuilt = await send({ type: "set_session_name", name: `after ${text.length}` });
+    assert.notEqual(rebuilt, live);
+    assert.equal(live.isAlive(), false);
+    const written = await entries();
+    const parents = new Map(written.map((entry) => [entry.id, entry.parentId]));
+    let cursor = written.at(-1).id;
+    while (cursor && cursor !== cliEntry) cursor = parents.get(cursor);
+    assert.equal(cursor, cliEntry, "the write continues from the CLI's entry");
+  }
+});
+
+test("renaming a session another process appended to keeps that entry on the branch", async (t) => {
+  const manager = SessionManager.create(suiteAgentDir, suiteSessionsDir);
+  manager.appendMessage({ role: "user", content: "question", timestamp: Date.now() });
+  manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "answer" }], timestamp: Date.now() });
+  const id = manager.getSessionId();
+  const path = manager.getSessionFile();
+  cacheSessionPath(id, path);
+  t.after(async () => {
+    await globalThis.__piSessions?.get(id)?.shutdown();
+    invalidateSessionPathCache(id);
+    invalidateSessionListCache();
+  });
+  const rename = async (name) => {
+    const response = await renameSession(jsonReq(`/api/sessions/${id}`, "PATCH", { name }), params(id));
+    assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
+  };
+
+  await postAgent(jsonReq(`/api/agent/${id}`, "POST", { type: "set_session_name", name: "live" }), params(id));
+  const live = globalThis.__piSessions.get(id);
+  await rename("unchanged file");
+  assert.equal(live.isAlive(), true, "an up-to-date runtime is renamed in place");
+
+  const cliEntry = SessionManager.open(path).appendMessage({ role: "user", content: "from the CLI", timestamp: Date.now() });
+  await rename("after CLI");
+  assert.equal(live.isAlive(), false);
+  const reopened = SessionManager.open(path);
+  assert.equal(reopened.getSessionName(), "after CLI");
+  assert.ok(reopened.getBranch().some((entry) => entry.id === cliEntry), "the CLI's entry stays on the active branch");
+});
+
+test("probing past a long newest entry widens the tail window instead of reading the whole file", async (t) => {
+  const manager = SessionManager.create(suiteAgentDir, suiteSessionsDir);
+  manager.appendMessage({ role: "user", content: "x".repeat(8 * 1024 * 1024), timestamp: Date.now() });
+  manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "y".repeat(200_000) }], timestamp: Date.now() });
+  const id = manager.getSessionId();
+  const runtime = {
+    sessionFile: manager.getSessionFile(), isAlive: () => true, isRunning: () => false,
+    isBusyForFileMutation: () => false, destroy: () => assert.fail("nothing external was written"),
+    inner: { sessionManager: manager }, send: async () => null,
+  };
+  installRuntime(t, id, runtime);
+  // Each probe allocates exactly the window it reads.
+  const windows = t.mock.method(Buffer, "allocUnsafe");
+  assert.equal((await postAgent(jsonReq(`/api/agent/${id}`, "POST", { type: "set_auto_retry", enabled: true }), params(id))).status, 200);
+  const sizes = windows.mock.calls.map((call) => call.arguments[0]).filter((size) => size >= 64 * 1024);
+  assert.deepEqual(sizes, [64 * 1024, 256 * 1024]);
+});
+
+test("auto-name keeps a title the CLI set while the model was working", async (t) => {
+  for (const cliTitle of [undefined, "Named in the CLI"]) {
+    const manager = SessionManager.create(suiteAgentDir, suiteSessionsDir);
+    manager.appendMessage({ role: "user", content: "question", timestamp: Date.now() });
+    manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "answer" }], timestamp: Date.now() });
+    const id = manager.getSessionId();
+    const path = manager.getSessionFile();
+    cacheSessionPath(id, path);
+    t.after(async () => {
+      await globalThis.__piSessions?.get(id)?.shutdown();
+      invalidateSessionPathCache(id);
+      invalidateSessionListCache();
+    });
+    await postAgent(jsonReq(`/api/agent/${id}`, "POST", { type: "set_auto_retry", enabled: true }), params(id));
+    const { agent } = globalThis.__piSessions.get(id).inner;
+    agent.streamFunction = () => {
+      if (cliTitle) SessionManager.open(path).appendSessionInfo(cliTitle);
+      const stream = createAssistantMessageEventStream();
+      queueMicrotask(() => stream.push({ type: "done", reason: "stop", message: {
+        role: "assistant", content: [{ type: "text", text: "Generated title" }], stopReason: "stop", timestamp: Date.now(),
+      } }));
+      return stream;
+    };
+
+    const response = await autoName(new Request("http://localhost", { method: "POST" }), params(id));
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal(body.title, cliTitle ?? "Generated title");
+    assert.equal(SessionManager.open(path).getSessionName(), cliTitle ?? "Generated title");
+  }
 });
 
 test("large session reads leave compression to Next even when the client accepts gzip", async (t) => {

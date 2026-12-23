@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { toNativePath } from "./paths";
 import { allowFileRoot } from "./allowed-roots";
+import { isExistingPathWithinRoots } from "./path-security";
 import { projectGitEnvironment } from "./host-environment";
 
 const execFileAsync = promisify(execFile);
@@ -58,10 +59,17 @@ export async function createIsolatedWorktree(
     try { await removeWorktree(cwd, worktreePath); } catch { /* preserve the original failure */ }
     throw error;
   }
-  allowFileRoot(worktreePath);
+  const workPath = subdir ? join(worktreePath, subdir) : worktreePath;
+  // HEAD may hold a link here that leaves the checkout, whatever the folder is in the working tree.
+  if (!isExistingPathWithinRoots(workPath, new Set([worktreePath]))) {
+    try { await removeWorktree(cwd, worktreePath); } catch { /* preserve the refusal */ }
+    throw new Error(`Cannot isolate ${cwd}: at HEAD it is missing or links outside the repository`);
+  }
+  // Only the session's own folder: a subfolder run must not expose the rest of the checkout.
+  allowFileRoot(workPath);
   return {
     path: worktreePath,
-    workPath: subdir ? join(worktreePath, subdir) : worktreePath,
+    workPath,
     branch,
     baseSha,
   };

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { makeJiti, makeTempDir, jsonReq } from "../../../lib/__fixtures__/test-helpers.mjs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { after } from "node:test";
+import { pathToFileURL } from "node:url";
 
 const root = makeTempDir(after, "pi-web-plugin-route-");
 const agentDir = join(root, "agent");
@@ -58,4 +59,27 @@ test("switches a single package skill globally without touching the rest of the 
 
   // Only the four resource kinds map to a settings key.
   assert.equal((await post({ action: "enable-resource", kind: "constructor", path: dropped })).status, 400);
+});
+
+test("removes and updates local packages by the relative path their settings store", async () => {
+  const settingsPath = (scope) => join(scope === "project" ? join(cwd, ".pi") : agentDir, "settings.json");
+  await mkdir(join(cwd, ".pi"), { recursive: true });
+  const { trustProject } = await jiti.import("../../../lib/project-trust.ts");
+  await writeFile(settingsPath("project"), "{}");
+  trustProject(cwd, agentDir);
+  await mkdir(join(root, "local-pkg"));
+  // Settings resolve against <agentDir> or <cwd>/.pi, never the cwd pi resolves its input from.
+  for (const [scope, source] of [["global", "../local-pkg"], ["project", "../../local-pkg"], ["global", pathToFileURL(join(root, "local-pkg")).href]]) {
+    await writeFile(settingsPath("global"), "{}");
+    await writeFile(settingsPath("project"), "{}");
+    await writeFile(settingsPath(scope), JSON.stringify({ packages: [source] }));
+
+    const updated = await post({ action: "update", source, scope });
+    assert.equal(updated.status, 200, JSON.stringify(await updated.clone().json()));
+    const removed = await post({ action: "remove", source, scope });
+    assert.equal(removed.status, 200, source);
+    assert.deepEqual((await removed.json()).packages, []);
+    assert.deepEqual(JSON.parse(await readFile(settingsPath(scope), "utf8")).packages, []);
+    assert.equal((await post({ action: "remove", source, scope })).status, 404, source);
+  }
 });

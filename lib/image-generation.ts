@@ -130,11 +130,13 @@ export function xaiAspectRatio(size?: string): string | undefined {
   throw new Error(`Unsupported image size: ${size}`);
 }
 
-const MENTIONED_IMAGE = /@"([^"]+)"|@([^\s"]+)/g;
+// Older messages hold `@path`; since pi 1.11.0 the composer writes the plain path. Without the
+// `@`, only generated images count, so a file name in ordinary text stays text.
+const MENTIONED_IMAGE = /(?<!\S)(?:@"([^"]+)"|@([^\s"]+)|"(\.pi\/generated-images\/[^"\n]+)"|(\.pi\/generated-images\/[^\s"]+))/g;
 const IMAGE_FILE = /\.(?:png|jpe?g|webp)$/i;
 
 function mentionedImagePathFromMatch(match: RegExpMatchArray): string | undefined {
-  const raw = (match[1] ?? match[2] ?? "").replace(/[),.;]+$/, "");
+  const raw = (match[1] ?? match[2] ?? match[3] ?? match[4] ?? "").replace(/[),.;]+$/, "");
   if (!IMAGE_FILE.test(raw) || raw.split(/[\\/]/).includes("..")) return undefined;
   return raw;
 }

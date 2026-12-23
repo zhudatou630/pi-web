@@ -9,6 +9,7 @@ import { iconStroke } from "./Icons";
 import { CopyGlyph } from "./CopyGlyph";
 import { MarkdownWrapToggle } from "./MermaidBlock";
 import { useMarkdownLayout } from "@/hooks/useMarkdownLayout";
+import { useMathReady } from "@/hooks/useMathPlugins";
 import { ExportImageIcon, useExportImage } from "./ExportImage";
 import type { Components } from "react-markdown";
 import { lineRangeFromHref, pdfPageFromHref, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
@@ -62,9 +63,13 @@ interface MarkdownBlockProps {
 
 /** One parse; skipped while its text and renderers stay the same. */
 const MarkdownBlock = memo(function MarkdownBlock({ markdown, streaming, cache = true, variant, urlMode, components }: MarkdownBlockProps) {
+  const mathReady = useMathReady(markdown);
   const tree = useMemo(
-    () => parseCachedMarkdownHast(streaming ? normalizeLocalFileLinks(markdown) : markdown, variant, urlMode, cache),
-    [cache, markdown, streaming, urlMode, variant],
+    () => {
+      void mathReady; // Parse again once KaTeX has loaded.
+      return parseCachedMarkdownHast(streaming ? normalizeLocalFileLinks(markdown) : markdown, variant, urlMode, cache);
+    },
+    [cache, markdown, mathReady, streaming, urlMode, variant],
   );
   return useMemo(
     () => toJsxRuntime(tree, {

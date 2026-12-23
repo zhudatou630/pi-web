@@ -1,7 +1,6 @@
 import { getGlobalSingleton } from "./server-singleton";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
-import { createInterface } from "node:readline";
 import type { SessionInfo } from "./types";
 import { stripAnsi } from "./ansi";
 import { getFileName } from "./file-paths";
@@ -12,11 +11,14 @@ import { skillExpansionToCommand } from "./slash-display";
 import { truncateText, truncateTextStart } from "./truncate-text";
 import { workspaceKeyOf } from "./workspace-key";
 
-const MAX_FILES = 500;
 const MAX_RESULTS = 30;
-const MAX_FILE_BYTES = 16 * 1024 * 1024;
-const MAX_LINE_CHARS = 1024 * 1024;
-const TIME_BUDGET_MS = 3000;
+// Also what bounds a single line: a pasted image is megabytes of base64.
+const MAX_FILE_BYTES = 64 * 1024 * 1024;
+// Only a cold cache comes near this: the first search after a start.
+const TIME_BUDGET_MS = 10_000;
+// The newest sessions are searched whether or not the cache can hold them. Past these, a full
+// cache ends the search: what it cannot keep would be read from disk again on every keystroke.
+const ALWAYS_SEARCHED = 500;
 const CACHE_UNITS = 32 * 1024 * 1024;
 
 interface SearchMessage {
@@ -85,10 +87,11 @@ function dropCached(path: string) {
   cache.units -= entry.units;
 }
 
-function rememberTranscript(path: string, entry: CachedTranscript) {
+/** Returns false when newer sessions leave no room for this one: the cache is full. */
+function rememberTranscript(path: string, entry: CachedTranscript): boolean {
   // A newer listing can prune this path while its read is in flight.
   const rank = cache.ranks.get(path);
-  if (rank === undefined) return;
+  if (rank === undefined) return true;
   let excess = cache.units - (cache.entries.get(path)?.units ?? 0) + entry.units - CACHE_UNITS;
   if (excess > 0) {
     // Evict oldest first, and only if older entries alone can make enough room.
@@ -101,20 +104,31 @@ function rememberTranscript(path: string, entry: CachedTranscript) {
       excess -= cached.units;
       if (excess <= 0) break;
     }
-    if (excess > 0) return;
+    if (excess > 0) return false;
     for (const victim of victims) dropCached(victim);
   }
   dropCached(path);
   cache.entries.set(path, entry);
   cache.units += entry.units;
+  return true;
+}
+
+// Not readline: it also splits on U+2028/U+2029, which JSON strings hold unescaped.
+async function* readLines(stream: AsyncIterable<string>): AsyncGenerator<string> {
+  let pending = "";
+  for await (const chunk of stream) {
+    let start = 0;
+    for (let end = chunk.indexOf("\n"); end !== -1; end = chunk.indexOf("\n", start)) {
+      yield pending + chunk.slice(start, end);
+      pending = "";
+      start = end + 1;
+    }
+    pending += chunk.slice(start);
+  }
+  if (pending) yield pending;
 }
 
 const LINE_LINK_RE = /^\{[^\n]{0,220}?"id":"([^"]+)","parentId":(?:"([^"]+)"|(null))/;
-
-function isNonDialogOversizedLine(line: string): boolean {
-  const head = line.slice(0, 320);
-  return !head.includes('"role":"user"') && !head.includes('"role":"assistant"');
-}
 
 function stripForkTitleEnvelope(title: string): string {
   return title.replace(/^(?:Fork: |分叉：)/, "").replace(/ · [0-9a-f]{4}$/, "");
@@ -221,14 +235,12 @@ export async function searchSessionContents(
     .sort((a, b) => b.modified.localeCompare(a.modified));
   const candidateById = new Map(candidates.map((s) => [s.id, s]));
 
-  const scoped = candidates.slice(0, MAX_FILES);
   if (!signal.aborted) {
     const ranks = new Map<string, number>();
-    for (const { path } of scoped) if (!ranks.has(path)) ranks.set(path, ranks.size);
+    for (const { path } of candidates) if (!ranks.has(path)) ranks.set(path, ranks.size);
     cache.ranks = ranks;
     for (const path of cache.entries.keys()) if (!ranks.has(path)) dropCached(path);
   }
-  if (candidates.length > scoped.length) response.truncated = true;
   if (signal.aborted) {
     response.truncated = true;
     return response;
@@ -299,11 +311,12 @@ export async function searchSessionContents(
   let earlierTier3 = 0;
   let earlierTier2Plus = 0;
 
-  for (let index = 0; index < scoped.length; index++) {
+  let cacheFull = false;
+  for (let index = 0; index < metas.length; index++) {
     const meta = metas[index];
     const { session, side, dedupeFork, displayTitle, titleHitCount, basePending, contentMatchers, fullTitleMatch } = meta;
 
-    if (isExpired()) {
+    if (cacheFull || isExpired()) {
       response.truncated = true;
       break;
     }
@@ -341,7 +354,6 @@ export async function searchSessionContents(
       messages = cached.messages;
     } else {
       const stream = createReadStream(session.path, { encoding: "utf8", end: MAX_FILE_BYTES - 1, signal });
-      const lines = createInterface({ input: stream, crlfDelay: Infinity });
       const baseUnits = 64 + session.path.length;
       let canCache = Boolean(stamp && stamp.size < MAX_FILE_BYTES);
       let units = baseUnits;
@@ -362,7 +374,7 @@ export async function searchSessionContents(
       };
 
       try {
-        for await (const line of lines) {
+        for await (const line of readLines(stream)) {
           if (isExpired()) {
             canCache = false;
             abortedOrTimedOut = true;
@@ -370,28 +382,12 @@ export async function searchSessionContents(
             break;
           }
           if (!ownText && !line.includes(SIDE_CHAT_TYPE)) {
-            if (line.length > MAX_LINE_CHARS) continue;
             const m = LINE_LINK_RE.exec(line);
             if (m) trackLink(m[1], m[3] === "null" ? null : m[2]);
             continue;
           }
-          let parseTarget = line;
-          if (parseTarget.length > MAX_LINE_CHARS) {
-            const m = LINE_LINK_RE.exec(parseTarget);
-            if (m) trackLink(m[1], m[3] === "null" ? null : m[2]);
-            if (isNonDialogOversizedLine(parseTarget) && (!side || !parseTarget.includes(SIDE_CHAT_TYPE))) continue;
-            // Use `+` (not a large `{N,}` quantifier, which overflows V8's regex stack on multi-MiB base64).
-            if (parseTarget.length <= MAX_FILE_BYTES && parseTarget.includes('"type":"image"')) {
-              parseTarget = parseTarget.replace(/"data":"[A-Za-z0-9+/=\r\n]+"/g, '"data":""');
-            }
-            if (parseTarget.length > MAX_LINE_CHARS) {
-              canCache = false;
-              response.truncated = true;
-              continue;
-            }
-          }
           let entry;
-          try { entry = JSON.parse(parseTarget); } catch { canCache = false; continue; }
+          try { entry = JSON.parse(line); } catch { canCache = false; continue; }
           if (!sawHeader && entry?.type === "session") {
             sawHeader = true;
             if (typeof entry.timestamp === "string") forkHeaderTs = entry.timestamp;
@@ -437,7 +433,6 @@ export async function searchSessionContents(
       } finally {
         capped = stream.bytesRead >= MAX_FILE_BYTES;
         if (!stream.readableEnded || (stamp && stream.bytesRead !== stamp.size) || capped) canCache = false;
-        lines.close();
         stream.destroy();
       }
 
@@ -447,7 +442,9 @@ export async function searchSessionContents(
       if (canCache && stamp && !signal.aborted) {
         const after = await fileStamp(session.path);
         if (!signal.aborted && sameStamp(stamp, after)) {
-          rememberTranscript(session.path, { stamp, side, ownText, messages, units });
+          const stored = rememberTranscript(session.path, { stamp, side, ownText, messages, units });
+          // One of the newest is read every time anyway, and smaller, older sessions may still fit.
+          if (!stored && index >= ALWAYS_SEARCHED) cacheFull = true;
         }
       }
     }
@@ -501,7 +498,7 @@ export async function searchSessionContents(
     }
 
     if (capped) response.truncated = true;
-    // If the file hit the 16 MiB cap, trailing branch switches are unread: do not
+    // If the file hit the MAX_FILE_BYTES cap, trailing branch switches are unread: do not
     // combine terms across messages or emit an unverified branch entryId.
     let found = false;
     if (!capped && ownText && activeOwnHit && activePending.length === 0 && bestActive) {

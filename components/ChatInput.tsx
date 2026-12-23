@@ -26,7 +26,7 @@ import {
   type Base64ImageAttachment,
 } from "@/lib/image-attachments";
 import {
-  AT_RESULT_LIMIT, buildEntriesFromFiles, buildAtInsertText, buildAtMentionText, extractAtQuery, filterFileEntries, narrowPathListing,
+  AT_RESULT_LIMIT, atReplaceEnd, buildEntriesFromFiles, buildAtInsertText, buildFileAtMentionsText, filterFileEntries, narrowPathListing, nextAtQuery,
   type AtQueryMatch, type FileIndexEntry, type PathListingResponse,
 } from "@/lib/file-fuzzy";
 import { isOutsideCwdPathQuery, lastPathSeparator, splitAtPath } from "@/lib/at-path";
@@ -349,7 +349,7 @@ export function canClearBuiltinCommandInput(message: string, imageCount: number,
 }
 
 export function prependImageMentions(message: string, paths: string[]): string {
-  return `${paths.map((path) => buildAtMentionText(path, false)).join("")}${message.trim()}`.trim();
+  return `${buildFileAtMentionsText(paths)}${message.trim()}`.trim();
 }
 
 const SLASH_SOURCES: SlashCommandSource[] = ["builtin", "extension", "prompt", "skill"];
@@ -729,7 +729,7 @@ export async function getUserMessageDraftImages(message: UserMessage): Promise<C
     // History defers user images to a URL (deferMedia); fetch the original bytes back.
     if (block.source?.type === "url" && block.source.url) {
       try {
-        const response = await fetch(block.source.url);
+        const response = await fetch(block.source.url, { mode: "same-origin", redirect: "error" });
         if (!response.ok) return [];
         const blob = await response.blob();
         const image = await readImageFile(blob, block.source.media_type || blob.type);
@@ -975,6 +975,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const [composing, setComposing] = useState(false);
   const [argumentResult, setArgumentResult] = useState<{ snapshot: ArgumentSnapshot; items: AutocompleteItem[] } | null>(null);
   const [atQuery, setAtQuery] = useState<AtQueryMatch | null>(null);
+  /** The file the @ menu just inserted, until the next edit: a backspace over its space reopens the menu. */
+  const pickedFileRef = useRef<AtQueryMatch["folder"]>(undefined);
   const [atMenuOpen, setAtMenuOpen] = useState(false);
   const [builtinCommandPending, setBuiltinCommandPending] = useState(false);
   const [imageWarningDismissed, setImageWarningDismissed] = useState(false);
@@ -1462,7 +1464,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (window.matchMedia("(hover: none)").matches) (document.activeElement as HTMLElement | null)?.blur();
   }, [disabled, value, attachedSkills, quotes, attachedImages, mentionedImages, isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
 
-  const slashQuery = !compact && value.startsWith("/") && !/\s/.test(value.slice(1))
+  // `/Users/` from the @ menu starts the draft with a slash while that menu goes on inside it.
+  const slashQuery = !compact && !atQuery?.folder && value.startsWith("/") && !/\s/.test(value.slice(1))
     ? value.slice(1).toLowerCase()
     : null;
 
@@ -1579,7 +1582,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       return;
     }
     const pos = cursor ?? text.length;
-    setAtQuery(extractAtQuery(text.slice(0, pos)));
+    const picked = pickedFileRef.current;
+    if (picked && text.slice(0, pos) === `${picked.before}${picked.inserted} `) {
+      setAtQuery(null);
+      return;
+    }
+    pickedFileRef.current = undefined;
+    setAtQuery((previous) => nextAtQuery(
+      picked ? { start: picked.before.length, query: "", quoted: false, folder: picked } : previous, text, pos,
+    ));
   }, [cwd]);
 
   const atQueryText = atQuery?.query ?? null;
@@ -1698,13 +1709,16 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     const ta = textareaRef.current;
     if (!ta) return;
     const cursor = ta.selectionStart;
-    const replaceEnd = cursor + (atQuery.quoted && ta.value[cursor] === '"' ? 1 : 0);
+    const replaceEnd = atReplaceEnd(atQuery, ta.value, cursor);
     const insert = buildAtInsertText(entry.path, entry.isDir, atQuery.quoted);
     const newPos = atQuery.start + insert.cursorOffset;
     replaceTextareaRange(ta, atQuery.start, replaceEnd, insert.text, insert.cursorOffset);
     syncText(ta.value, newPos);
     // Quoted directories put the caret before their closing quote for drill-down.
-    setAtQuery(extractAtQuery(ta.value.slice(0, newPos)));
+    const before = ta.value.slice(0, atQuery.start);
+    pickedFileRef.current = entry.isDir ? undefined : { before, inserted: insert.text.trimEnd() };
+    const folder = entry.isDir ? { before, inserted: insert.text.slice(0, insert.cursorOffset) } : undefined;
+    setAtQuery(nextAtQuery(folder ? { ...atQuery, folder } : null, ta.value, newPos));
   }, [atQuery, syncText]);
 
   const dismissHistoryMenu = useCallback(() => {

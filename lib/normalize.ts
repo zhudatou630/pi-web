@@ -1,4 +1,5 @@
 import type { AgentMessage, AssistantMessage, ToolCallContent } from "./types";
+import { withoutRepeatedToolDetails } from "./tool-result-display";
 
 function isObject(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
@@ -16,6 +17,7 @@ export function projectContentBlockForBrowser<T>(block: T): T {
 
 /** Never strip continuation data from SDK state or persisted session records. */
 export function projectMessageForBrowser<T>(message: T): T {
+  if (isObject(message) && message.role === "toolResult") return withoutRepeatedToolDetails(message.toolName, message);
   if (!isObject(message) || message.role !== "assistant" || !Array.isArray(message.content)) return message;
   const originalContent = message.content;
   const content = originalContent.map(projectContentBlockForBrowser);

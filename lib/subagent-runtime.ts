@@ -404,6 +404,9 @@ function isReadOnlyParent(context: StartSubagentRequest["parentContext"], parent
   return active !== undefined && !hasWriteCapableTool(active);
 }
 
+// `git worktree add` writes .git and can run hooks, whatever tools the child has.
+const READ_ONLY_WORKTREE_REFUSAL = "This read-only session cannot run a subagent in an isolated worktree, because creating one writes to the repository.";
+
 function hasUnsafeReadOnlyDelegation(options: {
   tools?: readonly string[];
   mcpServers?: readonly string[];
@@ -1102,15 +1105,15 @@ export function createSubagentController(
     const profile = resolveSubagentProfile(parent.cwd, request.profile);
     if (!profile) throw refusal(`Unknown or disabled subagent profile: ${request.profile}`, 400);
     const mcpServers = profile.mcpServers ?? [];
-    if (
-      isReadOnlyParent(request.parentContext, parent)
-      && hasUnsafeReadOnlyDelegation({ tools: profile.tools, mcpServers, loadExtensions: profile.loadExtensions })
-    ) {
-      throw refusal(`This read-only session cannot start the write-capable subagent "${profile.name}". Use a read-only profile such as "explore".`, 409);
+    const isolation = profile.isolation === "off" ? undefined : request.isolation ?? profile.isolation;
+    if (isReadOnlyParent(request.parentContext, parent)) {
+      if (hasUnsafeReadOnlyDelegation({ tools: profile.tools, mcpServers, loadExtensions: profile.loadExtensions })) {
+        throw refusal(`This read-only session cannot start the write-capable subagent "${profile.name}". Use a read-only profile such as "explore".`, 409);
+      }
+      if (isolation === "worktree") throw refusal(READ_ONLY_WORKTREE_REFUSAL, 409);
     }
 
     const runInBackground = request.runInBackground ?? profile.runInBackground;
-    const isolation = profile.isolation === "off" ? undefined : request.isolation ?? profile.isolation;
     const inheritContext = profile.inheritContext;
     const maxTurns = profile.maxTurns;
     // Deny rules need the name allowlist: without it a denied extension's late tools would be admitted.
@@ -1419,6 +1422,7 @@ export function createSubagentController(
       const readOnlyParent = isReadOnlyParent(request.parentContext, parent);
       const readOnlyRefusal = 'This read-only session cannot resume a write-capable subagent. Start a read-only profile such as "explore" instead.';
       if (readOnlyParent) {
+        if (isolation === "worktree") throw refusal(READ_ONLY_WORKTREE_REFUSAL, 409);
         const resources = readSubagentSessionResources(entries);
         const liveWrapper = wrapper?.isAlive() && !wrapper.isClosing() ? wrapper : undefined;
         if (liveWrapper && hasUnsafeReadOnlyDelegation({ tools: liveWrapper.inner.getActiveToolNames() })) {

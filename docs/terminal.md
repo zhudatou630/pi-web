@@ -53,6 +53,12 @@ active and a few recent file viewers stay mounted via `mountedFileTabIds`.
   Windows always uses node-pty's no-argument `kill()` with no escalation timer:
   it already closes the console processes and rejects any signal (even asynchronously).
 
+## Input
+
+Keep xterm's `screenReaderMode` off: with it on, xterm drops text an IME commits
+as `insertText` (xtermjs/xterm.js#3679), which is how Chinese IMEs type `，。！？`.
+The cost is that screen readers cannot read terminal output.
+
 ## Transport
 
 Output events carry a monotonically increasing UTF-16 offset in SSE `id`.

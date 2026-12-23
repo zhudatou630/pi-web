@@ -26,7 +26,7 @@ import {
   createProjectCommandPowerShellExtension,
   preferUserShellExtensions,
 } from "./project-command-env";
-import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, invalidateSessionPathCache, openSessionForRead, resolveSessionPath, takeCachedSessionForRpc } from "./session-reader";
+import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, invalidateSessionPathCache, openSessionForRead, probeLatestEntryId, resolveSessionPath, takeCachedSessionForRpc } from "./session-reader";
 import { forkLeafWithSettings, forkSessionBefore, forkSessionBranch, getForkLeafId, SessionForkError, writeSessionCopy } from "./session-fork";
 import { getSessionFirstMessagePreview } from "./session-display-title";
 import { computeSessionStats } from "./session-stats";
@@ -38,7 +38,7 @@ import { notifySessionComplete } from "./web-push";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
 import { expandMultiSkillCommand } from "./skill-expansion";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
-import type { AgentSessionLike, ExtensionUiContextLike } from "./pi-types";
+import type { AgentSessionLike, ExtensionUiContextLike, NavigateTreeOptions } from "./pi-types";
 import { getModelToolEntries } from "./tool-declarations";
 import type {
   ExtensionUiRequest,
@@ -140,7 +140,7 @@ type ExtensionCommandContextActionsLike = {
   waitForIdle: () => Promise<void>;
   newSession: () => Promise<{ cancelled: boolean }>;
   fork: () => Promise<{ cancelled: boolean }>;
-  navigateTree: (targetId: string, options?: { summarize?: boolean }) => Promise<{ cancelled: boolean }>;
+  navigateTree: (targetId: string, options?: NavigateTreeOptions) => Promise<{ cancelled: boolean }>;
   switchSession: () => Promise<{ cancelled: boolean }>;
   reload: () => Promise<void>;
 };
@@ -851,17 +851,17 @@ export class AgentSessionWrapper {
 
   private async navigateTree(
     targetId: string,
-    options: { summarize?: boolean; allowSameLeaf?: boolean },
+    { allowSameLeaf, ...options }: NavigateTreeOptions & { allowSameLeaf?: boolean },
   ): Promise<{ cancelled: boolean }> {
     if (this.isRunning()) throw refusal("Cannot navigate while the session is running", 409);
     // Since pi 1.8, navigating to the current user/custom leaf moves to its parent; UI navigation
     // checks the live server leaf so multi-tab edits never skip an actual branch switch.
-    if (!options.allowSameLeaf && targetId === this.inner.sessionManager.getLeafId?.()) {
+    if (!allowSameLeaf && targetId === this.inner.sessionManager.getLeafId?.()) {
       return { cancelled: false };
     }
     this.renewExtensionUiStop();
     const activeBefore = this.inner.getActiveToolNames();
-    const result = await this.inner.navigateTree(targetId, options.summarize === undefined ? {} : { summarize: options.summarize });
+    const result = await this.inner.navigateTree(targetId, options);
     if (!result.cancelled) {
       const activeAfter = this.inner.getActiveToolNames();
       // Pins belong to the session (all entries), other extension tools to the target branch.
@@ -2238,7 +2238,7 @@ export class AgentSessionWrapper {
       },
       newSession: async () => ({ cancelled: true }),
       fork: async () => ({ cancelled: true }),
-      navigateTree: (targetId, options) => this.navigateTree(targetId, { summarize: options?.summarize, allowSameLeaf: true }),
+      navigateTree: (targetId, options) => this.navigateTree(targetId, { ...options, allowSameLeaf: true }),
       switchSession: async () => ({ cancelled: true }),
       reload: async () => {
         // As pi's TUI: a command runs inside its own prompt, so the pending prompt
@@ -2445,14 +2445,25 @@ function closingRpcSessionWait(sessionId: string): Promise<void> | null {
   return wait.done ? null : wait.promise;
 }
 
-export async function renameRpcSession(sessionId: string, sessionFile: string, name: string): Promise<void> {
+/** Returns the title in effect: with `onlyIfUnnamed`, one set meanwhile (also by another process) wins. */
+export async function renameRpcSession(
+  sessionId: string,
+  sessionFile: string,
+  name: string,
+  { onlyIfUnnamed = false }: { onlyIfUnnamed?: boolean } = {},
+): Promise<string> {
+  const keptName = (manager: Pick<SessionManager, "getSessionName">) => (onlyIfUnnamed && manager.getSessionName()?.trim()) || undefined;
   let observedStart: SessionStartLock | undefined;
   for (;;) {
+    // Naming a stale wrapper would append beside another process's entries and hide them from later probes.
+    evictRpcSessionIfDiskAhead(sessionId);
     const wrapper = getRpcSession(sessionId);
     if (wrapper?.isAlive()) {
+      const kept = keptName(wrapper.inner.sessionManager);
+      if (kept) return kept;
       // setSessionName emits to already-loaded extensions without awaiting session_start dialogs.
       wrapper.inner.setSessionName(name);
-      return;
+      return name;
     }
     const closing = closingRpcSessionWait(sessionId);
     if (closing) {
@@ -2467,8 +2478,11 @@ export async function renameRpcSession(sessionId: string, sessionFile: string, n
     }
     assertSessionFileExists(sessionId, sessionFile);
     // No await between checking ownership and appending to the file.
-    SessionManager.open(sessionFile).appendSessionInfo(name);
-    return;
+    const manager = SessionManager.open(sessionFile);
+    const kept = keptName(manager);
+    if (kept) return kept;
+    manager.appendSessionInfo(name);
+    return name;
   }
 }
 
@@ -2524,6 +2538,33 @@ export function releaseRpcSessionForExternalWrite(sessionId: string): boolean {
   if (getSessionFileMutations().has(sessionId)) return false;
   wrapper.destroy();
   return true;
+}
+
+/**
+ * A live wrapper only reflects appends Pi Web itself made. When another pi process
+ * (e.g. the TUI) appended to the same file, its newest entry is unknown to the wrapper:
+ * drop the idle wrapper so the request rebuilds from the file. Returns whether it did;
+ * a wrapper that is or became busy keeps serving.
+ */
+export function evictRpcSessionIfDiskAhead(sessionId: string): boolean {
+  const rpc = getRpcSession(sessionId);
+  if (!rpc?.isAlive()) return false;
+  const filePath = rpc.sessionFile;
+  if (!filePath || rpc.isRunning()) return false;
+
+  let latest = probeLatestEntryId(filePath);
+  // The newest entry outgrows the default 64 KiB window (an image result): widen it. The probe caps
+  // the window at the file size, where no line is cut, so this ends.
+  for (let window = 256 * 1024; latest.overlongLine; window *= 4) latest = probeLatestEntryId(filePath, window);
+  if (!latest.entryId || rpc.inner.sessionManager.getEntry(latest.entryId)) return false;
+  if (!releaseRpcSessionForExternalWrite(sessionId)) return false;
+  console.log(`[pi-web] session ${sessionId} changed on disk; rebuilding from the file`);
+  return true;
+}
+
+/** Before a command that may write: never append to a branch another process has moved past. */
+export function evictStaleRpcSession(sessionId: string, commandType: string): boolean {
+  return !COMMANDS_BEFORE_READY.has(commandType) && evictRpcSessionIfDiskAhead(sessionId);
 }
 
 function getSessionFileMutations(): Set<string> {

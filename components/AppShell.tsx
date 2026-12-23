@@ -1190,9 +1190,11 @@ export function AppShell() {
     };
     document.addEventListener("pointerdown", handlePointerDown, true);
     document.addEventListener("keydown", handleKeyDown, true);
+    const stopWatching = watchCloseRequest(() => closeTopPanel(true));
     return () => {
       document.removeEventListener("pointerdown", handlePointerDown, true);
       document.removeEventListener("keydown", handleKeyDown, true);
+      stopWatching();
     };
   }, [activeTopPanel, closeTopPanel]);
 
@@ -1344,8 +1346,7 @@ export function AppShell() {
     return selectedSession?.cwd ?? newSessionCwd ?? activeCwd;
   }, [activeCwd, newSessionCwd, selectedSession?.cwd]);
 
-  // Same @mention format as the chat input's @ autocomplete, so the agent's
-  // read tool resolves it the same way (it strips the @ prefix).
+  // Same path format as the chat input's @ autocomplete.
   const handleAtMention = useCallback((relativePath: string, isDir: boolean, sourceCwd?: string) => {
     const path = pathForChatMention(relativePath, sourceCwd, getFocusedChatCwd());
     chatInputRef.current?.insertText(buildAtMentionText(path, isDir));

@@ -34,7 +34,7 @@ Media/document URLs use page-wide increasing versions on reopen or file change, 
 
 ## Uploads
 
-Drop files or folders on the tree root, a folder row or chat, or use the Files toolbar pickers. Chat drops and the attachment button share one path: loose images remain attachments; other entries upload to the cwd with `conflict=skip`, and each uploaded folder gets one `@` mention. Folder uploads retain nested files but skip internal dot-entries and empty folders. The explorer highlights the uploaded top-level entries.
+Drop files or folders on the tree root, a folder row or chat, or use the Files toolbar pickers. Chat drops and the attachment button share one path: loose images remain attachments; other entries upload to the cwd with `conflict=skip`, and each uploaded folder gets one path mention (`folder/`). Folder uploads retain nested files but skip internal dot-entries and empty folders. The explorer highlights the uploaded top-level entries.
 
 `POST ?type=upload` takes multipart `files` and parallel `paths`; `POST ?type=upload-check` takes `{ paths }`. Paths are relative to the destination and intermediate symlinks are refused. Conflicts are per file. The browser and server enforce 100 MiB combined (101 MiB multipart body), with no separate per-file cap. Writes are asynchronous; replacements preserve mode via chmod, use an exclusive same-directory temp file and recheck that the target is regular just before rename.
 

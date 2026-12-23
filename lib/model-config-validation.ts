@@ -8,9 +8,19 @@ export class InvalidProviderEntryError extends Error {
   constructor(readonly provider: string, readonly reason: "empty" | "oauthBaseUrl") {
     super(reason === "oauthBaseUrl"
       ? `Provider ${provider}: baseUrl is required when oauth is set`
-      : `Provider ${provider}: specify baseUrl, models, headers, compat, apiKey, authHeader or non-empty modelOverrides`);
+      : `Provider ${provider}: specify baseUrl, models, headers, compat, apiKey, authHeader or non-empty modelOverrides, imageModelOverrides or classifierModelOverrides`);
     this.name = "InvalidProviderEntryError";
   }
+}
+
+const OVERRIDE_FIELDS = ["modelOverrides", "imageModelOverrides", "classifierModelOverrides"] as const;
+
+/** Whether the entry overrides any built-in model; an empty map overrides nothing. */
+function hasModelOverrides(entry: Record<string, unknown>): boolean {
+  return OVERRIDE_FIELDS.some((field) => {
+    const overrides = entry[field];
+    return isRecord(overrides) && Object.keys(overrides).length > 0;
+  });
 }
 
 /** Catalog-independent rules from the SDK's provider composer. */
@@ -23,8 +33,7 @@ export function validateProviderEntries(providers: unknown): void {
     const hasModels = Array.isArray(provider.models) && provider.models.some((model) => (
       !isRecord(model) || typeof model.id !== "string" || model.id.trim().length > 0
     ));
-    const hasOverrides = isRecord(provider.modelOverrides) && Object.keys(provider.modelOverrides).length > 0;
-    if (!hasModels && !hasOverrides && !provider.baseUrl && !provider.headers && !provider.compat
+    if (!hasModels && !hasModelOverrides(provider) && !provider.baseUrl && !provider.headers && !provider.compat
       && !provider.apiKey && !provider.oauth && provider.authHeader === undefined) {
       throw new InvalidProviderEntryError(id, "empty");
     }

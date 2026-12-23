@@ -1,6 +1,7 @@
 "use client";
 
-import katex from "katex";
+import { useEffect, useState } from "react";
+import type Katex from "katex";
 import { useI18n } from "@/hooks/useI18n";
 import { getFileName } from "@/lib/file-paths";
 import type { Quote } from "@/lib/quoted-selection";
@@ -9,8 +10,16 @@ import { getFileIcon } from "./FileIcons";
 // `$$...$$` or `$...$` (no space just inside the dollars, so "$5 and $10" stays text).
 const MATH = /\$\$([\s\S]+?)\$\$|\$(?!\s)([^$\n]+?)(?<!\s)\$/g;
 
+type KatexModule = typeof Katex;
+let loadedKatex: KatexModule | null = null;
+
+/** Its own chunk: only a quote with a formula needs KaTeX. */
+export async function loadQuoteKatex(): Promise<KatexModule> {
+  return loadedKatex ??= (await import("katex")).default;
+}
+
 /** Chip preview with formulas typeset inline: a one/two-line chip has no room for display math. */
-function renderQuoteMath(text: string) {
+function renderQuoteMath(text: string, katex: KatexModule) {
   const parts: React.ReactNode[] = [];
   let last = 0;
   for (const match of text.matchAll(MATH)) {
@@ -43,6 +52,15 @@ export function QuoteCard({ quote, onRemove }: { quote: Quote; onRemove?: () => 
   const { t } = useI18n();
   const lines = quote.lines?.replace("-", "–");
   const fileLabel = quote.file ? `${getFileName(quote.file)}${lines ? ` · L${lines}` : ""}` : null;
+  const hasMath = !quote.file && quote.text.search(MATH) !== -1;
+  const [katex, setKatex] = useState(loadedKatex);
+  useEffect(() => {
+    if (!hasMath || katex) return;
+    let active = true;
+    // On failure the chip keeps the LaTeX.
+    loadQuoteKatex().then((loaded) => { if (active) setKatex(() => loaded); }, () => {});
+    return () => { active = false; };
+  }, [hasMath, katex]);
   const canJump = Boolean(quote.source || quote.file);
   const label = fileLabel ? `${fileLabel}: ${quote.text}` : quote.text;
   return (
@@ -73,7 +91,7 @@ export function QuoteCard({ quote, onRemove }: { quote: Quote; onRemove?: () => 
             <span className="quote-chip-text is-code">{quote.text.trim()}</span>
           </span>
         ) : (
-          <span className="quote-chip-text">{renderQuoteMath(quote.text)}</span>
+          <span className="quote-chip-text">{hasMath && katex ? renderQuoteMath(quote.text, katex) : quote.text}</span>
         )}
       </button>
       {onRemove ? (

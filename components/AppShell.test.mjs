@@ -272,6 +272,22 @@ test("Android Back closes the phone drawer and the full-screen file panel first,
   assert.doesNotThrow(() => watchCloseRequest(() => {}, {})());
 });
 
+test("Android Back closes an open top panel", (t) => {
+  const view = renderShell(t, { mobile: true });
+  const watchers = new Set();
+  view.window.CloseWatcher = class { constructor() { watchers.add(this); } destroy() { watchers.delete(this); } };
+  view.select(session("a"));
+  assert.equal(watchers.size, 0);
+  view.chat().onSessionStatsPanelOpen();
+  view.flush();
+  assert.equal(view.chat().sessionStatsOpen, true);
+  assert.equal(watchers.size, 1);
+  [...watchers][0].onclose();
+  view.flush();
+  assert.equal(view.chat().sessionStatsOpen, false);
+  assert.equal(watchers.size, 0);
+});
+
 test("restored workspace tabs retain terminal identity and never request a new shell", () => {
   const first = newTerminalTab("/repo/worktree-a");
   const second = newTerminalTab("/repo/worktree-b");

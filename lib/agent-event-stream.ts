@@ -3,6 +3,7 @@ import {
   toClientAgentEvent,
   type AgentEventLike,
 } from "./agent-event-wire";
+import { ToolOutputEncoder } from "./tool-output-delta";
 
 export interface RunningToolCall {
   id: string;
@@ -105,17 +106,20 @@ function errorMessage(error: unknown): string {
 /**
  * Open the SSE transport immediately, then publish the session snapshot only
  * after the agent is ready and its event listener has been installed.
+ * `outputDeltas`: send a running tool's output as its changes (lib/tool-output-delta.ts).
  */
 export function createAgentEventStream(
   req: Request,
   sessionId: string,
   sessionPromise: Promise<AgentEventStreamSession>,
+  { outputDeltas = false }: { outputDeltas?: boolean } = {},
 ): ReadableStream<Uint8Array> {
   let cancelStream: (closeController: boolean) => void = () => {};
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
       const encoder = new TextEncoder();
+      const toolOutputs = outputDeltas ? new ToolOutputEncoder() : null;
       const registry = liveStreams();
       let closed = false;
       let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -149,17 +153,18 @@ export function createAgentEventStream(
       registry.add(closeFromRegistry);
 
       const backlogLimitBytes = resolveBacklogLimitBytes();
-      const enqueueText = (text: string, droppable = false) => {
-        if (closed) return;
+      /** Whether the text was queued: false when it was dropped or the stream is over. */
+      const enqueueText = (text: string, droppable = false): boolean => {
+        if (closed) return false;
         const desiredSize = controller.desiredSize;
         if (desiredSize === null) {
           cleanup(false);
-          return;
+          return false;
         }
         const chunk = encoder.encode(text);
         const queuedBytes = STREAM_HIGH_WATER_MARK_BYTES - desiredSize;
         const overLimit = queuedBytes + chunk.byteLength > backlogLimitBytes;
-        if (droppable && (queuedBytes > STREAM_HIGH_WATER_MARK_BYTES || overLimit)) return;
+        if (droppable && (queuedBytes > STREAM_HIGH_WATER_MARK_BYTES || overLimit)) return false;
         if (overLimit) {
           if (Date.now() - lastBackpressureLogAt >= 60_000) {
             lastBackpressureLogAt = Date.now();
@@ -167,25 +172,31 @@ export function createAgentEventStream(
           }
           // close() retains the queue; error() releases it and triggers EventSource retry.
           cleanup("error", new Error("pi-web agent event stream client backlog exceeded"));
-          return;
+          return false;
         }
         try {
           controller.enqueue(chunk);
+          return true;
         } catch {
           cleanup(false);
+          return false;
         }
       };
-      const encode = (data: unknown, droppable = false) => {
-        // A droppable event is dropped anyway past the high-water mark: decide that
-        // before serializing a large tool update for a congested client.
-        // (queued bytes > high-water mark, i.e. desiredSize < 0, as enqueueText checks).
-        if (droppable && !closed && (controller.desiredSize ?? 0) < 0) return;
-        enqueueText(`data: ${JSON.stringify(data)}\n\n`, droppable);
+      const encode = (data: unknown, droppable = false): boolean => {
+        return enqueueText(`data: ${JSON.stringify(data)}\n\n`, droppable);
       };
       const forwardEvent = (event: AgentEventLike, snapshot: unknown) => {
         if (isEventIncludedInSnapshot(event, snapshot)) return;
         const clientEvent = toClientAgentEvent(event);
-        if (clientEvent) encode(clientEvent, isDroppableEvent(clientEvent));
+        if (!clientEvent) return;
+        const droppable = isDroppableEvent(clientEvent);
+        // A droppable event is dropped anyway past the high-water mark: decide that
+        // before diffing and serializing a large tool update for a congested client.
+        // (queued bytes > high-water mark, i.e. desiredSize < 0, as enqueueText checks).
+        if (droppable && (controller.desiredSize ?? 0) < 0) return;
+        const sent = encode(toolOutputs?.encode(clientEvent) ?? clientEvent, droppable);
+        // The page never saw a dropped update, so the next change is told against the last one it got.
+        if (sent) toolOutputs?.note(clientEvent);
       };
 
       const publishSession = async () => {

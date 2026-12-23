@@ -1,6 +1,7 @@
 // Renders a chat answer to PNG in the browser (html-to-image snapshots the live DOM).
 import { downloadBlob, prefersShareSheet, shareProducedFile } from "./save-file";
 import { createBooleanPreference } from "./boolean-preference";
+import { loadKatex } from "./markdown";
 
 export type MessageImageResult = "copied" | "shared" | "downloaded" | "canceled" | "retry";
 export type MessageImageLayout = "mobile" | "desktop";
@@ -202,8 +203,17 @@ async function withStagedElement<T>(
   }
 }
 
+/** A formula still showing its LaTeX is typeset first; if KaTeX cannot load, the picture keeps the LaTeX. */
+export async function typesetPendingMath(el: HTMLElement): Promise<void> {
+  if (!el.querySelector("[data-math-pending]")) return;
+  await loadKatex().catch(() => {});
+  // Let React commit the typeset formulas.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 async function renderPng(el: HTMLElement, layout?: MessageImageLayout): Promise<Blob> {
   const { toBlob } = await import("html-to-image");
+  await typesetPendingMath(el);
   return withStagedElement(el, layout, async (target) => {
     const footer = isExportImageFooterEnabled() ? null : target.querySelector<HTMLElement>("[data-answer-footer]");
     // The export padding replaces the element's own (a diagram's), so only its content box is kept.

@@ -10,13 +10,13 @@ import { visit } from "unist-util-visit";
 import { VFile } from "vfile";
 import type { Extension } from "micromark-util-types";
 import { defaultUrlTransform, type Options as ReactMarkdownOptions } from "react-markdown";
-import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { isImagePath } from "./file-types";
+import { FENCE, LIST_ITEM_FENCE, leavesListItem } from "./markdown-blocks";
 import { isProseMathText } from "./markdown-prose-math";
 
 // Link schemes of desktop apps that open a note, a file or a meeting (#1108).
@@ -169,7 +169,7 @@ export function normalizeDisplayMath(markdown: string): string {
   const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
   const normalized: string[] = [];
-  let fence: { marker: string; size: number; depth: number } | null = null;
+  let fence: { marker: string; size: number; depth: number; indent: number } | null = null;
   let inlineCodeMarkerSize = 0;
   let rawCodeTag: string | null = null;
   const unmatchedDisplayMathUntil = new Map<string, number>();
@@ -185,14 +185,21 @@ export function normalizeDisplayMath(markdown: string): string {
     }
 
     const { quote, depth, body } = splitBlockquote(line);
-    // Leaving a blockquote also ends a code fence opened inside it.
-    if (fence && depth < fence.depth) fence = null;
-    const fenceMatch = body.match(/^ {0,3}(`{3,}|~{3,})/);
+    // Inside a fence only its own `>` markers are the container's; deeper ones are code.
+    let fenceBody: string = fence ? splitBlockquote(line, fence.depth).body : body;
+    // Leaving a blockquote or a list item also ends a code fence opened inside it.
+    if (fence && (depth < fence.depth || leavesListItem(fenceBody, fence.indent))) {
+      fence = null;
+      fenceBody = body;
+    }
+    const listItemFence: RegExpMatchArray | null = fence ? null : fenceBody.match(LIST_ITEM_FENCE);
+    const fenceLine: string = fenceBody.slice(listItemFence?.[1].length ?? fence?.indent ?? 0);
+    const fenceMatch = fenceLine.match(FENCE);
     if (fenceMatch) {
       const marker = fenceMatch[1][0];
       const size = fenceMatch[1].length;
-      if (!fence) fence = { marker, size, depth };
-      else if (depth === fence.depth && marker === fence.marker && size >= fence.size && /^[ \t]*$/.test(body.slice(fenceMatch[0].length))) fence = null;
+      if (!fence) fence = { marker, size, depth, indent: listItemFence?.[1].length ?? 0 };
+      else if (marker === fence.marker && size >= fence.size && /^[ \t]*$/.test(fenceLine.slice(fenceMatch[0].length))) fence = null;
       inlineCodeMarkerSize = 0;
       normalized.push(line);
       continue;
@@ -300,11 +307,11 @@ function pushDisplayMath(output: string[], indent: string, content: string[], qu
   output.push(fence);
 }
 
-function splitBlockquote(line: string) {
+function splitBlockquote(line: string, maxDepth = Infinity) {
   const marker = / {0,3}>[ \t]?/y;
   let depth = 0;
   let end = 0;
-  while (marker.test(line)) {
+  while (depth < maxDepth && marker.test(line)) {
     depth++;
     end = marker.lastIndex;
   }
@@ -807,12 +814,43 @@ function mathClassesOf(node: HastContent): string[] | null {
 const KATEX_HAST_CACHE_LIMIT = 256;
 const KATEX_HAST_MAX_FORMULA_CHARS = 4096;
 const katexHastCache = new Map<string, HastContent[]>();
-const katexInnerTransformer = (rehypeKatex as unknown as (options: { throwOnError: boolean; strict: boolean }) => (tree: HastRoot, file: VFile) => void)({
-  throwOnError: false,
-  strict: false,
-});
 
-function renderCachedMathScope(scope: HastElement, key: string, latexLength: number, file: VFile): HastContent[] {
+// KaTeX is a large chunk and most chats hold no formula, so it loads when the first one renders.
+type RenderMath = (tree: HastRoot, file: VFile) => void;
+let renderMath: RenderMath | null = null;
+let katexLoading: Promise<void> | null = null;
+const katexListeners = new Set<() => void>();
+
+export function isKatexLoaded(): boolean {
+  return renderMath !== null;
+}
+
+/** Loads KaTeX once; a failed load may be retried. */
+export function loadKatex(): Promise<void> {
+  katexLoading ??= import("rehype-katex").then(
+    ({ default: rehypeKatex }) => {
+      renderMath = (rehypeKatex as unknown as (options: { throwOnError: boolean; strict: boolean }) => RenderMath)({ throwOnError: false, strict: false });
+      for (const listener of katexListeners) listener();
+    },
+    (error: unknown) => {
+      katexLoading = null;
+      throw error;
+    },
+  );
+  return katexLoading;
+}
+
+export function subscribeKatex(listener: () => void): () => void {
+  katexListeners.add(listener);
+  return () => { katexListeners.delete(listener); };
+}
+
+/** Cheap superset of normalized Markdown that can hold a formula: `$`, a math fence, or its HTML classes. */
+export function mayContainMath(markdown: string): boolean {
+  return /\$|math/i.test(markdown);
+}
+
+function renderCachedMathScope(render: RenderMath, scope: HastElement, key: string, latexLength: number, file: VFile): HastContent[] {
   const cacheable = latexLength <= KATEX_HAST_MAX_FORMULA_CHARS;
   if (cacheable) {
     const cached = katexHastCache.get(key);
@@ -823,7 +861,7 @@ function renderCachedMathScope(scope: HastElement, key: string, latexLength: num
     }
   }
   const miniRoot: HastRoot = { type: "root", children: [cloneHastNode(scope)] };
-  katexInnerTransformer(miniRoot, file ?? new VFile());
+  render(miniRoot, file ?? new VFile());
   if (cacheable) {
     const stored = miniRoot.children.map(cloneHastNode);
     katexHastCache.set(key, stored);
@@ -834,8 +872,10 @@ function renderCachedMathScope(scope: HastElement, key: string, latexLength: num
   return miniRoot.children;
 }
 
-function rehypeCachedKatex() {
+/** rehype-katex; until it has loaded, a formula shows its LaTeX. */
+export function rehypeMath() {
   return (tree: HastRoot, file: VFile): void => {
+    let pending = false;
     const walk = (parent: HastRoot | HastElement): void => {
       for (let index = 0; index < parent.children.length; index++) {
         const child = parent.children[index];
@@ -847,7 +887,12 @@ function rehypeCachedKatex() {
           ? codeClasses : mathClassesOf(child);
         if (classes) {
           const text = hastText(child);
-          const replacement = renderCachedMathScope(child, `${child.tagName}\0${classes.join(" ")}\0${text}`, text.length, file);
+          if (!renderMath) {
+            pending = true;
+            parent.children[index] = { type: "element", tagName: "span", properties: { dir: "ltr", dataMathPending: "" }, children: [{ type: "text", value: text }] };
+            continue;
+          }
+          const replacement = renderCachedMathScope(renderMath, child, `${child.tagName}\0${classes.join(" ")}\0${text}`, text.length, file);
           parent.children.splice(index, 1, ...replacement);
           index += replacement.length - 1;
           continue;
@@ -856,12 +901,16 @@ function rehypeCachedKatex() {
       }
     };
     walk(tree);
+    if (pending) {
+      file.data.mathPending = true;
+      loadKatex().catch(() => { /* Stays LaTeX; the next parse with a formula retries. */ });
+    }
   };
 }
 
 const sanitizeMarkdown: NonNullable<ReactMarkdownOptions["rehypePlugins"]> = [rehypeRawIfNeeded, [rehypeSanitize, markdownSanitizeSchema]];
-export const markdownRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [...sanitizeMarkdown, rehypeDisplayMathSource, rehypeCachedKatex];
-export const markdownPreviewRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [...sanitizeMarkdown, rehypeCachedKatex];
+export const markdownRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [...sanitizeMarkdown, rehypeDisplayMathSource, rehypeMath];
+export const markdownPreviewRehypePlugins: ReactMarkdownOptions["rehypePlugins"] = [...sanitizeMarkdown, rehypeMath];
 
 export type MarkdownPluginVariant = "default" | "user" | "custom";
 export type MarkdownUrlMode = "file" | "app";
@@ -923,7 +972,8 @@ export function parseCachedMarkdownHast(
   cache = true,
 ): HastRoot {
   const cacheable = cache && markdown.length <= MARKDOWN_HAST_SINGLE_MAX_CHARS;
-  const cacheKey = cacheable ? `${variant}:${urlMode}:${markdown}` : "";
+  const mathState = isKatexLoaded() && mayContainMath(markdown) ? "katex" : "";
+  const cacheKey = cacheable ? `${variant}:${urlMode}:${mathState}:${markdown}` : "";
   if (cacheable) {
     const hit = markdownHastCache.get(cacheKey);
     if (hit) {
@@ -936,7 +986,8 @@ export function parseCachedMarkdownHast(
   const file = new VFile(markdown);
   const tree = processor.runSync(processor.parse(file), file);
   applyMarkdownUrlTransform(tree, urlMode === "file" ? markdownUrlTransform : markdownAppUrlTransform);
-  if (cacheable) {
+  // A formula still waiting for KaTeX is not cached, so a remount retries a failed load.
+  if (cacheable && !file.data.mathPending) {
     markdownHastCache.set(cacheKey, { tree, chars: markdown.length });
     markdownHastCachedChars += markdown.length;
     while (markdownHastCache.size > MARKDOWN_HAST_CACHE_MAX_ENTRIES || markdownHastCachedChars > MARKDOWN_HAST_CACHE_MAX_CHARS) {

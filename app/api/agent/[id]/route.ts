@@ -5,7 +5,7 @@ import { errorCode, errorMessage, httpErrorStatus, refusal } from "@/lib/errors"
 import { NextResponse } from "next/server";
 import { getSessionEntries, resolveSessionPath } from "@/lib/session-reader";
 import { readCacheKeepalive } from "@/lib/cache-keepalive";
-import { abortSubagent, getSubagentRun, sendSubagentUiMessage, startRpcSession, getRpcSession, isSubagentQueued, setRpcSessionTools } from "@/lib/rpc-manager";
+import { abortSubagent, evictStaleRpcSession, getSubagentRun, sendSubagentUiMessage, startRpcSession, getRpcSession, isSubagentQueued, setRpcSessionTools } from "@/lib/rpc-manager";
 
 // POST /api/agent/[id] - Send a command to an existing session
 export async function POST(
@@ -52,6 +52,7 @@ export async function POST(
       }
     }
 
+    evictStaleRpcSession(id, body.type);
     // Fast path: already-running session
     const existing = getRpcSession(id);
     if (body.type === "set_tools") {

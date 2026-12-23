@@ -113,24 +113,35 @@ export function createProjectCommandBashOperations(
 }
 
 /** Pi Web's bash, for a main session and its subagents alike. */
-export function createProjectCommandBashToolDefinition(cwd: string, settings: ProjectShellSettings, supervisor: BashSupervisor) {
-  return supervisor.createTool(createBashToolDefinition, cwd, () => ({
-    commandPrefix: settings.getShellCommandPrefix(),
-    operations: createProjectCommandBashOperations({ shellPath: settings.getShellPath() }),
-  }));
+export function createProjectCommandBashToolDefinition(
+  cwd: string,
+  settings: ProjectShellSettings,
+  supervisor: BashSupervisor,
+  createOperations = createProjectCommandBashOperations,
+) {
+  // Kept across commands: on Windows pi remembers the shell it found per operations object.
+  let shell: { path: string | undefined; operations: BashOperations } | undefined;
+  return supervisor.createTool(createBashToolDefinition, cwd, () => {
+    const path = settings.getShellPath();
+    if (!shell || shell.path !== path) shell = { path, operations: createOperations({ shellPath: path }) };
+    return {
+      commandPrefix: settings.getShellCommandPrefix(),
+      operations: shell.operations,
+    };
+  });
 }
 
 export function createProjectCommandBashExtension(options: {
   cwd: string;
   settings: ProjectShellSettings;
   supervisor: BashSupervisor;
-}): InlineExtension {
+}, createOperations = createProjectCommandBashOperations): InlineExtension {
   return {
     name: HOST_EXTENSION_NAME,
     hidden: true,
     factory: (pi) => {
       pi.registerTool({
-        ...createProjectCommandBashToolDefinition(options.cwd, options.settings, options.supervisor),
+        ...createProjectCommandBashToolDefinition(options.cwd, options.settings, options.supervisor, createOperations),
         // Active only when named (defaultTools / preset), like the built-in it replaces; also across ctx.reload().
         defaultActive: false,
       });

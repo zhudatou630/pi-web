@@ -223,6 +223,13 @@ html.dark {
 .ansi-bright-magenta-bg { background-color: var(--ansi-bright-magenta); }
 .ansi-bright-cyan-bg { background-color: var(--ansi-bright-cyan); }
 .ansi-bright-white-bg { background-color: var(--ansi-bright-white-bg); }
+/* Reverse video: the default colors swapped; a run's own colors are swapped by splitReverseVideo().
+   Neutral foregrounds would vanish on the --text background, so they take --bg too. */
+.ansi-reverse { --ansi-black: var(--bg); --ansi-white: var(--bg); --ansi-bright-black: var(--bg); --ansi-bright-white: var(--bg); color: var(--bg); background-color: var(--text); }
+/* A character boxed to its terminal columns (wrapTerminalCells()). */
+.ansi-cell-1, .ansi-cell-2 { display: inline-block; text-align: center; text-decoration: inherit; }
+.ansi-cell-1 { width: 1ch; }
+.ansi-cell-2 { width: 2ch; }
 .workspace-header { display: flex; align-items: center; flex-shrink: 0; height: calc(var(--workspace-header-height) + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); box-shadow: inset 0 -1px 0 var(--border); }
 .workspace-header-action { position: relative; display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 30px; height: 100%; padding: 0; border: none; background: none; color: var(--text-dim); cursor: pointer; transition: color var(--motion-fast); isolation: isolate; }
 .workspace-header-action::before { content: ""; position: absolute; z-index: -1; top: 50%; left: 50%; width: 26px; height: 26px; border-radius: var(--ui-radius-md); transform: translate(-50%, -50%); transition: background var(--motion-fast); }

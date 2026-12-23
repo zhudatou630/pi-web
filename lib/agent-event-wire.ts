@@ -1,5 +1,6 @@
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { projectContentBlockForBrowser, projectMessageForBrowser } from "./normalize";
+import { withoutRepeatedToolDetails } from "./tool-result-display";
 
 export interface AgentEventLike {
   type: string;
@@ -136,8 +137,13 @@ export function toClientAgentEvent(
       type: "tool_execution_update",
       toolCallId: event.toolCallId,
       toolName: event.toolName,
-      partialResult: event.partialResult,
+      partialResult: withoutRepeatedToolDetails(event.toolName, event.partialResult),
     };
+  }
+
+  if (event.type === "tool_execution_end") {
+    const result = withoutRepeatedToolDetails(event.toolName, event.result);
+    return result === event.result ? event : { ...event, result };
   }
 
   if (event.type === "agent_end") return { type: "agent_end" };

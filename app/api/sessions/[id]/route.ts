@@ -10,10 +10,9 @@ import {
   mergeSessionLists,
   listAllSessions,
   buildSessionContext,
-  probeLatestEntryId,
   openSessionForRead,
 } from "@/lib/session-reader";
-import { getRpcSession, getSubagentRun, getRunningRpcSessionIds, getRpcSessionInfos, releaseRpcSessionForExternalWrite, renameRpcSession } from "@/lib/rpc-manager";
+import { getRpcSession, getSubagentRun, getRunningRpcSessionIds, getRpcSessionInfos, evictRpcSessionIfDiskAhead, renameRpcSession } from "@/lib/rpc-manager";
 import { projectTreeForResponse } from "@/lib/project-tree";
 import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { computeSessionStats } from "@/lib/session-stats";
@@ -26,46 +25,6 @@ import { getSessionFamily, familyHasMemberIn } from "@/lib/session-family";
 import { sideChatParentId } from "@/lib/side-chat";
 import { routineNameLookup } from "@/lib/routines";
 
-/**
- * A live wrapper only reflects appends Pi Web itself made. When another pi process
- * (e.g. the TUI) wrote the same session file, the wrapper serves a stale snapshot
- * and the refresh button cannot help — it re-reads the same shadowed endpoint.
- *
- * Detect that case by checking whether the newest on-disk entry is unknown to the
- * wrapper, then drop the wrapper so the request rebuilds from the file. Restricted
- * to idle wrappers: mid-run the wrapper owns the write path, so an external write
- * then is the genuinely unsupported concurrent-write case rather than a stale read.
- *
- * Only a forced read (session mount / page refresh) probes the file. Two processes
- * writing one JSONL is unsupported anyway, so ordinary reads keep serving the live
- * snapshot instead of paying for a stat + tail read on every poll.
- */
-function getEvictableWrapperForExternalWrite(sessionId: string, force: boolean) {
-  const rpc = getRpcSession(sessionId);
-  if (!rpc?.isAlive()) return undefined;
-  if (!force) return rpc;
-  const filePath = rpc.sessionFile;
-  if (!filePath || rpc.isRunning()) return rpc;
-
-  const latestOnDisk = probeLatestEntryId(filePath);
-  if (!latestOnDisk.overlongLine) {
-    if (!latestOnDisk.entryId) return rpc;
-    const known = rpc.inner.sessionManager.getEntries() as unknown as Array<{ id?: unknown }>;
-    if (known.some((entry) => entry?.id === latestOnDisk.entryId)) return rpc;
-  } else {
-    // An entry larger than the probe window: the newest id cannot be read, so the
-    // safe direction is to treat the file as changed and rebuild from it.
-    console.log(`[pi-web] session ${sessionId} tail exceeds the probe window; rebuilding from the file`);
-    return releaseRpcSessionForExternalWrite(sessionId) ? undefined : rpc;
-  }
-
-  console.log(`[pi-web] session ${sessionId} changed on disk; rebuilding from the file`);
-  // The release rechecks its own guards, so a wrapper that became busy between the
-  // probe and here must keep serving: falling through to the disk snapshot would
-  // leave two sources of truth for the same request.
-  return releaseRpcSessionForExternalWrite(sessionId) ? undefined : rpc;
-}
-
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -73,7 +32,11 @@ export async function GET(
   const { id } = await params;
   try {
     const force = new URL(req.url).searchParams.get("force") === "1";
-    const liveRpc = getEvictableWrapperForExternalWrite(id, force);
+    // Only a forced read (session mount / page refresh) probes the file; ordinary
+    // reads keep serving the live snapshot instead of paying for a tail read on every poll.
+    if (force) evictRpcSessionIfDiskAhead(id);
+    const rpc = getRpcSession(id);
+    const liveRpc = rpc?.isAlive() ? rpc : undefined;
     const resolvedPath = liveRpc ? null : await resolveSessionPath(id);
     if (!liveRpc && (!resolvedPath || !existsSync(resolvedPath))) return jsonError("Session not found", 404);
 

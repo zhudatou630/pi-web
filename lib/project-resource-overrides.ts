@@ -68,13 +68,13 @@ const keyOf = (type: ResourceType, path: string) => `${type}:${realPathOrSelf(pa
 const target = (entry: string) => (/^[!+-]/.test(entry) ? entry.slice(1) : entry);
 const sourceOf = (pkg: PackageSource) => (typeof pkg === "string" ? pkg : pkg.source);
 const scopeOf = (item: Item): SettingsScope => (item.metadata.scope === "project" ? "project" : "user");
-const isLocal = (source: string) => !/^(npm|git|github|http|https|ssh):/.test(source.trim());
-const resolveFrom = (base: string, input: string) =>
+export const isLocal = (source: string) => !/^(npm|git|github|http|https|ssh):/.test(source.trim());
+export const resolveFrom = (base: string, input: string) =>
   resolve(base, input.trim().replace(/^~(?=$|[/\\])/, homedir()));
 
 type Location = Pick<Ctx, "cwd" | "agentDir">;
 
-function baseDirFor(ctx: Location, scope: SettingsScope): string {
+export function baseDirFor(ctx: Location, scope: SettingsScope): string {
   return scope === "project" ? join(ctx.cwd, CONFIG_DIR_NAME) : ctx.agentDir;
 }
 

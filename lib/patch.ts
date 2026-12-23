@@ -63,7 +63,8 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
     changeNotes = [];
   };
 
-  for (const line of text.split(/\r?\n/)) {
+  // Without the final line break, so the empty string after it is no line.
+  for (const line of text.replace(/\r?\n$/, "").split(/\r?\n/)) {
     const insideHunk = hunkOldRemaining > 0 || hunkNewRemaining > 0;
 
     // File headers only appear between hunks, never inside a hunk body.
@@ -76,7 +77,7 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
 
       if (line.startsWith("+++ ")) {
         flushChanges();
-        current = { oldPath: pendingOldPath, newPath: cleanPatchPath(line.slice(4)), rows: [] };
+        current = { ...patchPaths(pendingOldPath, cleanPatchPath(line.slice(4))), rows: [] };
         files.push(current);
         previousEnd = null;
         continue;
@@ -115,7 +116,10 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
     const prefix = line[0];
     const content = line.slice(1);
 
-    if (prefix === " ") {
+    // Git omits a blank context line's leading space under `diff.suppressBlankEmpty`.
+    const blankContext = line === "" && hunkOldRemaining > 0 && hunkNewRemaining > 0;
+
+    if (prefix === " " || blankContext) {
       flushChanges();
       current.rows.push({
         type: "line",
@@ -189,6 +193,16 @@ export function unifiedDiffRows(rows: SplitDiffRow[]): UnifiedDiffRow[] {
   }
   flush();
   return result;
+}
+
+/**
+ * `/dev/null` is no path. Git's `a/` and `b/` go only when both sides fit that form: pi's own
+ * `edit` patches carry real paths, where `a/foo.ts` on both sides is a folder named `a`.
+ */
+function patchPaths(oldPath: string | undefined, newPath: string): Pick<SplitDiffFile, "oldPath" | "newPath"> {
+  const isGit = (oldPath === "/dev/null" || oldPath?.startsWith("a/")) && (newPath === "/dev/null" || newPath.startsWith("b/"));
+  const clean = (path: string | undefined) => (path === "/dev/null" ? undefined : isGit ? path?.slice(2) : path);
+  return { oldPath: clean(oldPath), newPath: clean(newPath) };
 }
 
 function cleanPatchPath(path: string): string {

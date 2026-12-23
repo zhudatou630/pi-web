@@ -9,7 +9,7 @@ import {
   SettingsManager,
   type PackageSource,
 } from "@earendil-works/pi-coding-agent";
-import { dropRemovedPackageDeltas, resolveScopedResources, setGlobalResourceEnabled, type ResourceType, type ScopedResource } from "@/lib/project-resource-overrides";
+import { baseDirFor, dropRemovedPackageDeltas, isLocal, resolveFrom, resolveScopedResources, setGlobalResourceEnabled, type ResourceType, type ScopedResource } from "@/lib/project-resource-overrides";
 import { getOverrideSyncTargets } from "@/lib/project-override-sync";
 import { getAllowedFileRoots, requireAllowedCwd } from "@/lib/file-access";
 import { createHostPackageManager } from "@/lib/host-package-manager";
@@ -357,17 +357,26 @@ export async function POST(req: Request) {
     });
     const source = body.source?.trim();
     const local = scope === "project";
+    // pi resolves an input path against the cwd, but settings store it relative to their own folder.
+    // A file: URL is already absolute, and pi parses it itself.
+    const configuredSource = source && isLocal(source) && !source.startsWith("file:")
+      ? resolveFrom(baseDirFor({ cwd: body.cwd, agentDir }, local ? "project" : "user"), source)
+      : source;
 
     if (body.action === "install") {
       if (!source) return jsonError("source required", 400);
       await packageManager.installAndPersist(source, { local });
     } else if (body.action === "remove") {
-      if (!source) return jsonError("source required", 400);
-      const removed = await packageManager.removeAndPersist(source, { local });
-      if (removed && !local) await dropProjectDeltas(body.cwd, agentDir, source);
+      if (!source || !configuredSource) return jsonError("source required", 400);
+      const removed = await packageManager.removeAndPersist(configuredSource, { local });
+      if (!removed) {
+        invalidateModelsCache();
+        return jsonError(`Plugin not found in ${scope} settings: ${source}`, 404);
+      }
+      if (!local) await dropProjectDeltas(body.cwd, agentDir, source);
     } else if (body.action === "update") {
       if (!source && !projectTrust.trusted && packageManager.listConfiguredPackages().some((pkg) => pkg.scope === "project")) return jsonError("Project resources must be trusted before updating project plugins", 403);
-      await packageManager.update(source);
+      await packageManager.update(configuredSource);
     } else if (body.action === "enable" || body.action === "disable") {
       if (!source) return jsonError("source required", 400);
       setPackageDisabled(settingsManager, source, scope, body.action === "disable");

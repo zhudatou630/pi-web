@@ -1843,9 +1843,7 @@ const ChatDiffLineCode = memo(function ChatDiffLineCode({ text, language, isDark
 });
 
 function diffFileLanguage(file: SplitDiffFile, fallbackPath?: string): string {
-  const path = (file.newPath && file.newPath !== "/dev/null" ? file.newPath : undefined)
-    ?? (file.oldPath && file.oldPath !== "/dev/null" ? file.oldPath : undefined)
-    ?? fallbackPath;
+  const path = file.newPath || file.oldPath || fallbackPath;
   return path ? getFileLanguage(path) : "text";
 }
 
@@ -1992,9 +1990,9 @@ export function SplitDiffFiles({ files, hideLineNumbers, fallbackPath, defaultSp
                 borderBottom: "1px solid var(--border)",
               }}
             >
-               {!split ? <SplitDiffHeader title={(file.newPath !== "/dev/null" && file.newPath) || file.oldPath || t("i18n.after")} side="right" /> : <>
-                 <SplitDiffHeader title={file.oldPath || t("i18n.before")} side="left" />
-                 <SplitDiffHeader title={file.newPath || t("i18n.after")} side="right" />
+               {!split ? <SplitDiffHeader title={file.newPath || file.oldPath || t("i18n.after")} side="right" /> : <>
+                 <SplitDiffHeader title={file.oldPath || t(file.newPath ? "i18n.newFile" : "i18n.before")} side="left" />
+                 <SplitDiffHeader title={file.newPath || t(file.oldPath ? "i18n.deletedFile" : "i18n.after")} side="right" />
                </>}
             </div>
           )}

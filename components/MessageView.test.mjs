@@ -188,6 +188,20 @@ test("renders generated image mentions as chips in user messages", () => {
   assert.doesNotMatch(html, /@&quot;\.pi\/generated-images/);
 });
 
+test("renders plain generated image paths as chips and leaves other file names as text", () => {
+  for (const path of [".pi/generated-images/old.jpg", '".pi/generated-images/old image.jpg"']) {
+    const html = renderMsg({ role: "user", content: `${path} make the light warmer` }, { cwd: "/project" });
+    assert.match(html, /<img/);
+    assert.match(html, /make the light warmer/);
+    assert.doesNotMatch(html, /&quot;/);
+  }
+  for (const content of ["compare photo.png with docs/a.png", "x/.pi/generated-images/a.png", ".pi/generated-images/../../a.png", "assets/icon@2x.png compare"]) {
+    const html = renderMsg({ role: "user", content }, { cwd: "/project" });
+    assert.doesNotMatch(html, /<img/);
+    assert.ok(html.includes(content), content);
+  }
+});
+
 test("streams the same step rows the settled message keeps", () => {
   // GPT/Grok encrypted reasoning: thinking_start with no summary, then a tool call.
   const content = [
@@ -1046,4 +1060,19 @@ test("assistant answer footer renders export-excluded menu triggers for copy and
   );
   assert.match(html, /data-export-exclude=""[^>]*><button[^>]*aria-haspopup="menu"[^>]*title="Copy message"/);
   assert.match(html, /data-export-exclude=""[^>]*><button[^>]*aria-haspopup="menu"[^>]*title="Export as image"/);
+});
+
+test("a missing diff side is named as a new or deleted file", () => {
+  const rows = [{ type: "line", left: { lineNo: 1, text: "x", type: "context" }, right: { lineNo: 1, text: "x", type: "context" } }];
+  const html = (...files) => renderComponent(SplitDiffFiles, { files: files.map((file) => ({ ...file, rows })), defaultSplit: true });
+  const both = html({ newPath: "added.ts" }, { oldPath: "gone.ts" });
+  assert.match(both, /New file/);
+  assert.match(both, /added\.ts/);
+  assert.match(both, /Deleted file/);
+  assert.match(both, /gone\.ts/);
+  assert.doesNotMatch(both, /Before|After/);
+  const unnamed = html({}, {});
+  assert.match(unnamed, /Before/);
+  assert.match(unnamed, /After/);
+  assert.doesNotMatch(unnamed, /New file|Deleted file/);
 });

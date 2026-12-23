@@ -12,13 +12,26 @@ const jiti = createJiti(import.meta.url, {
 });
 const { AnsiText } = await jiti.import("./AnsiText.tsx");
 
-function toHtml(text) {
-  return renderToStaticMarkup(React.createElement(AnsiText, { text }));
+function toHtml(text, props) {
+  return renderToStaticMarkup(React.createElement(AnsiText, { text, ...props }));
 }
 
-test("pi APC markers are removed before ANSI rendering without consuming later lines", () => {
-  assert.equal(toHtml("> \x1b_pi:c\x07\x1b_pi:fc\x07中\x1b_pi:/fc\x07"), "<span>&gt; 中</span>");
+test("pi fake cursors render reversed, their markers removed without consuming later lines", () => {
+  assert.equal(toHtml("> \x1b_pi:c\x07\x1b_pi:fc\x07中\x1b_pi:/fc\x07"), '<span>&gt; <span class="ansi-reverse">中</span></span>');
   assert.match(toHtml("cut\x1b_pi:fc\nnext line\x07 end"), /next line/);
+});
+
+test("reverse video swaps explicit colors and wraps default ones", () => {
+  assert.equal(toHtml("hel\x1b[7ml\x1b[27mo"), '<span>hel<span class="ansi-reverse">l</span>o</span>');
+  assert.equal(
+    toHtml("\x1b[31;44mA\x1b[7mB\x1b[27mC"),
+    '<span><span class="ansi-red-fg ansi-blue-bg">A</span><span class="ansi-reverse"><span class="ansi-blue-fg ansi-red-bg">B</span></span><span class="ansi-red-fg ansi-blue-bg">C</span></span>',
+  );
+});
+
+test("cells boxes wide characters and narrow symbols only when asked", () => {
+  assert.equal(toHtml("中√a"), "<span>中√a</span>");
+  assert.equal(toHtml("中√a", { cells: true }), '<span><span class="ansi-cell-2">中</span><span class="ansi-cell-1">√</span>a</span>');
 });
 
 test("plain text without escapes passes through unchanged", () => {

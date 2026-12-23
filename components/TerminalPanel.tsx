@@ -4,7 +4,7 @@ import type { MessageKey } from "@/lib/i18n/types";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { useI18n } from "@/hooks/useI18n";
 import { createSilenceWatchdog } from "@/lib/sse-watchdog";
 import { createTerminalWriter, terminalRequest } from "@/lib/terminal-client";
@@ -39,6 +39,22 @@ interface Props {
   onClosed: () => void;
   onCloseError: () => void;
 }
+
+export const TERMINAL_OPTIONS = {
+  // Neutral 2px bar (theme cursor = foreground); programs like vim still switch shapes themselves.
+  cursorBlink: true,
+  cursorStyle: "bar",
+  cursorWidth: 2,
+  cursorInactiveStyle: "bar",
+  fontSize: 13,
+  lineHeight: 1.25,
+  scrollback: 8000,
+  // On, xterm drops text an IME commits as `insertText`, how Chinese IMEs type punctuation (xtermjs/xterm.js#3679).
+  screenReaderMode: false,
+  // Programs can send their own colors; keep their text readable on our backgrounds.
+  minimumContrastRatio: 4.5,
+  disableStdin: true,
+} satisfies ITerminalOptions;
 
 function shouldAutofocusTerminal() {
   // Let a tap open the software keyboard on touch devices.
@@ -122,19 +138,8 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
     setExitCode(null);
 
     const terminal = new Terminal({
-      // Neutral 2px bar (theme cursor = foreground); programs like vim still switch shapes themselves.
-      cursorBlink: true,
-      cursorStyle: "bar",
-      cursorWidth: 2,
-      cursorInactiveStyle: "bar",
+      ...TERMINAL_OPTIONS,
       fontFamily: getComputedStyle(container).getPropertyValue("--font-mono").trim() || "monospace",
-      fontSize: 13,
-      lineHeight: 1.25,
-      scrollback: 8000,
-      screenReaderMode: true,
-      // Programs can send their own colors; keep their text readable on our backgrounds.
-      minimumContrastRatio: 4.5,
-      disableStdin: true,
     });
     terminalRef.current = terminal;
     const fit = new FitAddon();

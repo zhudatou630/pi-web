@@ -15,7 +15,11 @@ export function isValidSessionId(sessionId: string | null): sessionId is string 
   return !!sessionId && SESSION_ID_RE.test(sessionId);
 }
 
+// Most text with a "%" is not URL-encoded; a stray one would make decodeURIComponent throw.
+const STRAY_PERCENT_RE = /%(?![0-9A-Fa-f]{2})/;
+
 function safeDecode(value: string): string {
+  if (!value.includes("%") || STRAY_PERCENT_RE.test(value)) return value;
   try {
     return decodeURIComponent(value);
   } catch {
@@ -24,7 +28,7 @@ function safeDecode(value: string): string {
 }
 
 function normalizeSlashes(value: string): string {
-  return value.replace(/\\/g, "/");
+  return value.includes("\\") ? value.replace(/\\/g, "/") : value;
 }
 
 function isPathChar(ch: string): boolean {
@@ -41,7 +45,8 @@ function hasReferenceBoundaryAfter(text: string, index: number): boolean {
 function containsExactPathReference(text: string, filePath: string): boolean {
   const target = normalizeSlashes(filePath);
   const targets = target.startsWith("/") ? [target, `file://${target}`, `sandbox:${target}`] : [target];
-  const haystacks = new Set([normalizeSlashes(text), normalizeSlashes(safeDecode(text))]);
+  const decoded = safeDecode(text);
+  const haystacks = decoded === text ? [normalizeSlashes(text)] : [normalizeSlashes(text), normalizeSlashes(decoded)];
 
   for (const haystack of haystacks) {
     for (const t of targets) {

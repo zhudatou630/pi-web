@@ -1,5 +1,6 @@
 import { createSilenceWatchdog } from "./sse-watchdog";
 import type { AgentEventLike } from "./agent-event-wire";
+import { ToolOutputDecoder } from "./tool-output-delta";
 
 export interface AgentEventSourceLike {
   readonly readyState: number;
@@ -11,7 +12,7 @@ export interface AgentEventSourceLike {
 export type AgentEventConnectionStatus = "ready_timeout" | "startup_error" | "closed";
 
 export function buildAgentEventSourceUrl(sessionId: string): string {
-  return `/api/agent/${encodeURIComponent(sessionId)}/events`;
+  return `/api/agent/${encodeURIComponent(sessionId)}/events?outputDeltas=1`;
 }
 
 export class AgentEventConnectionError extends Error {
@@ -165,6 +166,8 @@ export class AgentEventConnection {
     }, this.options.staleAfterMs);
     const connection: Connection = { sessionId, source, attempt, watchdog };
     this.current = connection;
+    // One per connection, as on the server: a new stream starts with whole outputs again.
+    const toolOutputs = new ToolOutputDecoder();
 
     source.onmessage = (message) => {
       if (this.current !== connection) return;
@@ -193,7 +196,8 @@ export class AgentEventConnection {
         this.fail(connection, new AgentEventConnectionError("startup_error", message));
         return;
       }
-      this.options.onEvent(event);
+      const decoded = toolOutputs.decode(event);
+      if (decoded) this.options.onEvent(decoded);
     };
     source.onerror = () => {
       this.fail(connection, new AgentEventConnectionError("closed"));

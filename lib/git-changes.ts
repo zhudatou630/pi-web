@@ -110,6 +110,10 @@ async function readStatusEntries(repositoryRoot: string, pathspec?: string, sign
   return parseGitPorcelainV1(output);
 }
 
+// Built into git, so it resolves without existing in the repository.
+// shortcut: SHA-1 repositories only, others show no counts before their first commit; ask `git hash-object` if needed.
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 type LineStats = { additions: number; deletions: number; paired?: boolean };
 
 /** Tracked +/− per repo-relative path (a numstat-paired rename counts on its new path only, `paired`). */
@@ -117,17 +121,24 @@ async function readTrackedLineStats(repositoryRoot: string, cwd: string, signal:
   const relativeCwd = toGitPath(path.relative(repositoryRoot, cwd));
   const pathspec = relativeCwd || ".";
   const stats = new Map<string, LineStats>();
+  const numstat = (...revision: string[]) => git(repositoryRoot, [
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--numstat",
+    "-z",
+    ...revision,
+    "--",
+    pathspec,
+  ], { signal });
   try {
-    const output = await git(repositoryRoot, [
-      "diff",
-      "--no-color",
-      "--no-ext-diff",
-      "--numstat",
-      "-z",
-      "HEAD",
-      "--",
-      pathspec,
-    ], { signal });
+    const output = await numstat("HEAD").catch(async (error: unknown) => {
+      signal.throwIfAborted();
+      const unborn = await git(repositoryRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], { signal })
+        .then(() => false, (reason: { code?: unknown }) => reason.code === 1);
+      if (!unborn) throw error;
+      return numstat(EMPTY_TREE);
+    });
     // `-z`: "add\tdel\tpath\0", or "add\tdel\t\0old\0new\0" for a rename.
     const fields = output.split("\0");
     for (let i = 0; i < fields.length; i++) {
@@ -146,7 +157,7 @@ async function readTrackedLineStats(repositoryRoot: string, cwd: string, signal:
     }
   } catch {
     signal.throwIfAborted();
-    // No HEAD yet, or git failed: no line counts.
+    // git failed: no line counts.
   }
   return stats;
 }

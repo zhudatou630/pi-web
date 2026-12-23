@@ -103,9 +103,9 @@ test("programmatic caret-at-end edits reveal overflowing text without moving mid
 test("prepends quoted image paths to outgoing messages", () => {
   assert.equal(
     prependImageMentions("make the light warmer", [".pi/generated-images/old image.jpg"]),
-    '@".pi/generated-images/old image.jpg" make the light warmer',
+    '".pi/generated-images/old image.jpg" make the light warmer',
   );
-  assert.equal(prependImageMentions("", [".pi/generated-images/old.jpg"]), "@.pi/generated-images/old.jpg");
+  assert.equal(prependImageMentions("", [".pi/generated-images/old.jpg"]), ".pi/generated-images/old.jpg");
 });
 
 test("renders multiple attached skills from a saved draft as removable chips", () => {
@@ -589,8 +589,9 @@ test("restores deferred URL images when editing a user message", async () => {
       this.onload();
     }
   };
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init) => {
     assert.equal(url, "/api/sessions/s/entries/u1/tool-result-image?blockIndex=0");
+    assert.deepEqual(init, { mode: "same-origin", redirect: "error" });
     return new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "image/png" } });
   };
   try {

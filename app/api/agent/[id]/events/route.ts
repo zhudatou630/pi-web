@@ -5,7 +5,8 @@ import { getRpcSession, startRpcSession } from "@/lib/rpc-manager";
 
 export const dynamic = "force-dynamic";
 
-// GET /api/agent/[id]/events - SSE stream of agent events
+// GET /api/agent/[id]/events - SSE stream of agent events.
+// ?outputDeltas=1: a running tool's output comes as its changes (lib/tool-output-delta.ts).
 export async function GET(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -25,7 +26,9 @@ export async function GET(
     sessionPromise = startRpcSession(id, filePath, undefined).then((result) => result.session);
   }
 
-  const stream = createAgentEventStream(req, id, sessionPromise);
+  const stream = createAgentEventStream(req, id, sessionPromise, {
+    outputDeltas: new URL(req.url).searchParams.get("outputDeltas") === "1",
+  });
 
   return new Response(stream, { headers: UNBUFFERED_SSE_HEADERS });
 }

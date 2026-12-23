@@ -38,6 +38,13 @@ export interface ToolInfo {
   sourceInfo?: unknown;
 }
 
+export interface NavigateTreeOptions {
+  summarize?: boolean;
+  customInstructions?: string;
+  replaceInstructions?: boolean;
+  label?: string;
+}
+
 export interface NavigateTreeResult {
   editorText?: string;
   cancelled: boolean;
@@ -208,7 +215,7 @@ export interface AgentSessionLike {
   abortBash(): void;
   readonly isBashRunning: boolean;
   setModel(model: ModelLike, options?: { persist?: boolean }): Promise<void>;
-  navigateTree(targetId: string, options?: { summarize?: boolean }): Promise<NavigateTreeResult>;
+  navigateTree(targetId: string, options?: NavigateTreeOptions): Promise<NavigateTreeResult>;
   setThinkingLevel(level: string, options?: { persist?: boolean }): void;
   compact(customInstructions?: string): Promise<unknown>;
   setSessionName(name: string): void;

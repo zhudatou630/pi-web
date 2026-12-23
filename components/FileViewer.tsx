@@ -12,6 +12,7 @@ import { lightCodeTheme } from "@/lib/code-theme";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { createPortal } from "react-dom";
 import { findQuoteInSegments, selectedTextWithTex } from "@/lib/quoted-selection";
+import { useMathReady } from "@/hooks/useMathPlugins";
 import { useTheme } from "@/hooks/useTheme";
 import { usePrismLanguage } from "@/hooks/usePrismLanguages";
 import {
@@ -87,7 +88,7 @@ interface Props {
   /** Scroll to and mark these source lines, or this preview text, once; then call onRevealed. */
   reveal?: FileReveal;
   onRevealed?: () => void;
-  /** Insert this file's relative path into the chat input (@ mention). */
+  /** Insert this file's relative path into the chat input (a mention). */
   onAtMention?: (relativePath: string, isDir: boolean, sourceCwd?: string) => void;
   gitRefreshKey?: number;
   initialDisplayMode?: DisplayMode;
@@ -796,6 +797,7 @@ const MarkdownFilePreview = memo(function MarkdownFilePreview({
   sourceSessionId?: string | null;
 }) {
   const { t } = useI18n();
+  useMathReady(markdownPreview); // Renders again once KaTeX has loaded.
   const previewRef = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState<{ items: { src: string; alt: string }[]; index: number } | null>(null);
   const openZoom = (image: HTMLImageElement) => {
@@ -1826,7 +1828,7 @@ function TextFileViewer({
               onClick={() => {
                 // Mention selected lines when a range is active (and line
                 // mention is wired up); otherwise fall back to a whole-file
-                // @mention. Same button, behavior follows the selection.
+                // mention. Same button, behavior follows the selection.
                 if (selectionAttachment) {
                   attachSelection(selectionAttachment);
                 } else {

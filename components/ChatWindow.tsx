@@ -1997,7 +1997,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
 
   // Images attach to the prompt. Other files go through the file explorer's
   // upload into the working directory, never replacing a file already there,
-  // and come back as @mentions. The composer's attach button takes the same
+  // and come back as path mentions. The composer's attach button takes the same
   // path, for phones that cannot drop files.
   const uploadTargetRef = useRef({ cwd: session?.cwd ?? newSessionCwd, draftKey: session?.id ?? newSessionDraftKey });
   uploadTargetRef.current = { cwd: session?.cwd ?? newSessionCwd, draftKey: session?.id ?? newSessionDraftKey };
@@ -3536,7 +3536,7 @@ export function ExtensionCustomPanel({
         </div>
         <pre className="extension-custom-output"
         >
-          <AnsiText text={displayLines.join("\n")} />
+          <AnsiText text={displayLines.join("\n")} cells />
         </pre>
         {showExtraKeys && <TerminalExtraKeys modifiers={modifiers} onKey={sendExtraKey} onToggleModifier={toggleModifier} />}
       </div>

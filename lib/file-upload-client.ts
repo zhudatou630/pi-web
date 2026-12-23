@@ -1,4 +1,4 @@
-import { buildAtMentionText } from "./file-fuzzy";
+import { buildFileAtMentionsText } from "./file-fuzzy";
 import { encodeFilePathForApi } from "./file-paths";
 
 export interface UploadFile { file: File; path: string }
@@ -121,10 +121,10 @@ export async function splitDroppedItems(items: DroppedItem[], attachImages = tru
   return { images, files, failedFolders };
 }
 
+/** Path mentions for what a drop put in the cwd: a file, or a dropped folder (`folder/`) rather than each of its files. */
 export function dropMentionText(files: UploadFile[], present: string[]): string {
   const names = new Set(present);
-  return uploadTopEntries(files.map(({ path }) => path).filter((path) => names.has(path)))
-    .map((entry) => buildAtMentionText(entry, false)).join("");
+  return buildFileAtMentionsText(uploadTopEntries(files.map(({ path }) => path).filter((path) => names.has(path))));
 }
 
 /**
