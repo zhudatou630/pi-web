@@ -7,6 +7,7 @@
 // tool paths, and pi's file tools take a path as given since 1.11.0.
 
 import { splitAtPath } from "./at-path";
+import { compareFileNames } from "./file-tree-sort";
 
 export interface AtQueryMatch {
   /** Index of the token in the text: its "@", or the path once a picked row removed it */
@@ -360,15 +361,15 @@ export function filterPathEntries(
   segment: string,
 ): FileIndexEntry[] {
   const token = prepareToken(segment.toLowerCase());
-  const hits: Array<{ entry: FileIndexEntry; score: number }> = [];
+  const hits: Array<{ entry: FileIndexEntry; name: string; score: number }> = [];
   for (const entry of entries) {
     const name = entry.path.slice(displayBase.length);
     const score = token.text ? scoreSingleToken({ path: name, isDir: false }, name.toLowerCase(), token) : 1;
-    if (score > 0) hits.push({ entry, score });
+    if (score > 0) hits.push({ entry, name, score });
   }
   hits.sort((a, b) => Number(b.entry.isDir) - Number(a.entry.isDir)
     || b.score - a.score
-    || PATH_COLLATOR.compare(a.entry.path, b.entry.path));
+    || compareFileNames(a.name, b.name));
   return hits.map((hit) => hit.entry);
 }
 

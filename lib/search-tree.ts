@@ -1,3 +1,5 @@
+import { compareFileNames } from "./file-tree-sort";
+
 export interface SearchTreeNode {
   name: string;
   /** Full relative path of this node, e.g. "components/App.tsx" or "components". */
@@ -43,7 +45,7 @@ export function buildSearchTree(
   }
   if (!options?.preserveOrder) {
     const sort = (nodes: SearchTreeNode[]) => {
-      nodes.sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name)));
+      nodes.sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : compareFileNames(a.name, b.name)));
       nodes.forEach((n) => sort(n.children));
     };
     sort(roots);

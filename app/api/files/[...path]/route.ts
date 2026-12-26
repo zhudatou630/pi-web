@@ -21,6 +21,7 @@ import {
   getVideoMime,
 } from "@/lib/file-types";
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
+import { compareFileNames } from "@/lib/file-tree-sort";
 import { isIgnoredEntryName } from "@/lib/file-ignore";
 import { isFilePathReferencedBySession } from "@/lib/session-file-references";
 import { hasJsonContentType } from "@/lib/request-security";
@@ -459,9 +460,9 @@ export async function GET(
           : [{ name: d.name, isDir, size: 0, modified: "" }];
       })
       .sort((a, b) => {
-        // Dirs first, then files, both alphabetically
+        // Dirs first, then files, both by locale-independent natural/pinyin name order
         if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-        return a.name.localeCompare(b.name);
+        return compareFileNames(a.name, b.name);
       });
 
     return NextResponse.json({ entries, path: filePath });

@@ -1,6 +1,7 @@
 import { readdir, realpath, stat } from "fs/promises";
 import { homedir } from "os";
 import path from "path";
+import { compareFileNames } from "./file-tree-sort";
 
 export interface BrowsableDirectory {
   name: string;
@@ -84,5 +85,5 @@ export async function listDirectories(directory: string): Promise<BrowsableDirec
 
   return candidates
     .filter((entry): entry is BrowsableDirectory => entry !== null)
-    .sort((left, right) => left.name.localeCompare(right.name));
+    .sort((left, right) => compareFileNames(left.name, right.name));
 }

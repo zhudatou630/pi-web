@@ -182,7 +182,7 @@ test("tab-less selected session is retained only while actually rendered", () =>
 
 const { panelChangesScope, panelDockFor, panelViewCwd, panelDockToggleWidth, panelWorktreeFetchCwd, panelWorktreeInfo } = await jiti.import("@/lib/panel-dock.ts");
 
-const { sortFileTreeSiblings } = await jiti.import("@/lib/file-tree-sort.ts");
+const { compareFileNames, sortFileTreeSiblings } = await jiti.import("@/lib/file-tree-sort.ts");
 
 test("file tree sorts each sibling group naturally with directories first in both directions", () => {
   const entries = [
@@ -192,6 +192,55 @@ test("file tree sorts each sibling group naturally with directories first in bot
   assert.deepEqual(sortFileTreeSiblings(entries, false).map(({ name }) => name), ["dir2", "dir10", "file2", "file10"]);
   assert.deepEqual(sortFileTreeSiblings(entries, true).map(({ name }) => name), ["dir10", "dir2", "file10", "file2"]);
   assert.equal(entries[0].name, "file10");
+});
+
+test("file name sorting groups symbols/numbers/Latin before Han and sorts Han by pinyin regardless of host locale", () => {
+  const names = [
+    "周报", "上海电气", "us-electricity-era-charts", "奥普特", ".pi",
+    "东威科技", "qs_research", "2026Q3财报前瞻", ".agents", "东方电气",
+    "中国重汽", "北美缺电", "中国船舶", "北特科技", "第10章", "第2章", "alpha",
+  ];
+  assert.deepEqual([...names].sort(compareFileNames), [
+    ".agents",
+    ".pi",
+    "2026Q3财报前瞻",
+    "alpha",
+    "qs_research",
+    "us-electricity-era-charts",
+    "奥普特",
+    "北美缺电",
+    "北特科技",
+    "第2章",
+    "第10章",
+    "东方电气",
+    "东威科技",
+    "上海电气",
+    "中国船舶",
+    "中国重汽",
+    "周报",
+  ]);
+  assert.deepEqual(
+    sortFileTreeSiblings(names.map((name) => ({ name, isDir: true })), true).map(({ name }) => name),
+    [
+      "周报",
+      "中国重汽",
+      "中国船舶",
+      "上海电气",
+      "东威科技",
+      "东方电气",
+      "第10章",
+      "第2章",
+      "北特科技",
+      "北美缺电",
+      "奥普特",
+      "us-electricity-era-charts",
+      "qs_research",
+      "alpha",
+      "2026Q3财报前瞻",
+      ".pi",
+      ".agents",
+    ],
+  );
 });
 
 test("an open file docks the project tree, a diff the changes list; none for other tabs or phones", () => {
