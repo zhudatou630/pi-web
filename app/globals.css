@@ -872,7 +872,12 @@ button.question-card-option:not(:disabled):hover { background: var(--bg-hover); 
 .process-details-list [data-message-text] .markdown-body ul, .process-details-list [data-message-text] .markdown-body ol { margin: 2px 0; padding-left: 18px; }
 .process-details-list [data-message-text] .markdown-body li { margin: 1px 0; }
 .answer-copy-button { opacity: 0; pointer-events: none; }
-[data-message-role="assistant"]:hover .answer-copy-button, [data-message-role="assistant"]:focus-within .answer-copy-button, .answer-copy-button[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
+@media (hover: hover) and (pointer: fine) {
+  [data-message-role="assistant"]:hover .answer-copy-button { opacity: 1; pointer-events: auto; }
+}
+[data-message-role="assistant"]:has(.answer-copy-button:focus-visible) .answer-copy-button,
+[data-message-role="assistant"][data-actions-open] .answer-copy-button,
+.answer-copy-button:is([aria-expanded="true"], [data-copied="true"]) { opacity: 1; pointer-events: auto; }
 @media not ((hover: hover) and (pointer: fine)) {
   [data-message-role="assistant"][data-latest-turn] .answer-copy-button { opacity: 1; pointer-events: auto; }
 }
@@ -946,8 +951,21 @@ button.question-card-option:not(:disabled):hover { background: var(--bg-hover); 
 .meta-link { padding: 0; border: none; background: none; color: var(--text-muted); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .meta-link:hover:not(:disabled) { color: var(--text); }
 .meta-link:disabled { cursor: default; }
-.message-action-group { display: flex; gap: 0; align-items: center; transition: opacity var(--motion-fast); }
-.message-action-group:focus-within { opacity: 1 !important; pointer-events: auto !important; }
+[data-message-role="user"] [data-user-time] { opacity: 0; transition: opacity var(--motion-fast); }
+.message-action-group { display: flex; gap: 0; align-items: center; opacity: 0; pointer-events: none; transition: opacity var(--motion-fast); }
+@media (hover: hover) and (pointer: fine) {
+  [data-message-role="user"]:hover [data-user-time],
+  [data-message-role="user"]:hover .message-action-group { opacity: 1; }
+  [data-message-role="user"]:hover .message-action-group { pointer-events: auto; }
+}
+[data-message-role="user"]:has(.message-action-button:focus-visible) [data-user-time],
+[data-message-role="user"][data-actions-open] [data-user-time],
+[data-message-role="user"]:has(.message-action-button:focus-visible) .message-action-group,
+[data-message-role="user"][data-actions-open] .message-action-group,
+.message-action-group:is([data-pinned], :has([data-copied="true"])) { opacity: 1; }
+[data-message-role="user"]:has(.message-action-button:focus-visible) .message-action-group,
+[data-message-role="user"][data-actions-open] .message-action-group,
+.message-action-group:is([data-pinned], :has([data-copied="true"])) { pointer-events: auto; }
 .message-action-button {
   display: inline-flex;
   align-items: center;

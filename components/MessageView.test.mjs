@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
+import { fileURLToPath } from "node:url";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { jitiJsx, makeJiti } from "../lib/__fixtures__/test-helpers.mjs";
 
-const React = await jitiJsx.import("react");
-const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
+const shimPath = fileURLToPath(new URL("../hooks/__fixtures__/react-hook-shim.mjs", import.meta.url));
+const hooks = await import(shimPath);
+const jitiTouchHook = makeJiti(import.meta.url, { moduleCache: false, alias: { react: shimPath } });
+const {
+  isMessageActionRevealPointer,
+  isInteractiveTapTarget,
+  isCompletedTouchTap,
+  useTouchActionsOpen,
+} = await jitiTouchHook.import("@/hooks/useTouchActionsOpen.ts");
 const {
   MessageView, extractStreamedPatchArgument, fetchBashFullOutput, getModelDisplayName, shouldResetThinkingSource,
   SplitDiffFiles,
@@ -216,9 +226,186 @@ test("streams the same step rows the settled message keeps", () => {
   assert.equal(rows(live).length, 1);
 });
 
-test("keeps the user send time out of the resting view", () => {
-  const html = renderMsg({ role: "user", content: "hi", timestamp: Date.now() });
-  assert.match(html, /data-user-time[^>]*opacity:0/);
+test("keeps the user send time and actions closed at rest and pins actions while forking or editing", () => {
+  const resting = renderMsg({ role: "user", content: "hi", timestamp: Date.now() });
+  assert.match(resting, /data-message-role="user"/);
+  assert.match(resting, /data-user-time=/);
+  assert.doesNotMatch(resting, /data-actions-open/);
+  assert.doesNotMatch(resting, /data-pinned/);
+  const forking = renderMsg({ role: "user", content: "hi", timestamp: Date.now() }, {
+    entryId: "e1",
+    onFork: () => {},
+    forking: true,
+  });
+  assert.match(forking, /class="message-action-group" data-pinned=""/);
+  const editing = renderMsg({ role: "user", content: "hi", timestamp: Date.now() }, {
+    isEditing: true,
+    onCancelEdit: () => {},
+  });
+  assert.match(editing, /class="message-action-group" data-pinned=""/);
+});
+
+test("touch message action reveal handles hybrid input devices and full tap/ghost-click/dismiss event chain", () => {
+  // Hybrid input coverage: touch everywhere, tablet mouse primary click, touchscreen laptop latestTurn.
+  assert.equal(isMessageActionRevealPointer("touch", true), true);
+  assert.equal(isMessageActionRevealPointer("touch", false), true);
+  assert.equal(isMessageActionRevealPointer("touch", true, { latestTurn: true }), true);
+  assert.equal(isMessageActionRevealPointer("touch", false, { latestTurn: true }), false);
+  assert.equal(isMessageActionRevealPointer("pen", false), true);
+  assert.equal(isMessageActionRevealPointer("pen", true), false);
+  assert.equal(isMessageActionRevealPointer("mouse", true, { button: 0 }), false);
+  assert.equal(isMessageActionRevealPointer("mouse", false, { button: 0 }), true);
+  assert.equal(isMessageActionRevealPointer("mouse", false, { button: 2 }), false);
+  assert.equal(isMessageActionRevealPointer("mouse", false, { button: 0, latestTurn: true }), false);
+
+  const start = { pointerId: 1, x: 100, y: 200, timeStamp: 1000, hadSelection: false };
+  assert.equal(isCompletedTouchTap(start, { pointerId: 1, x: 106, y: 207, timeStamp: 1200, hasSelection: false }), true);
+  assert.equal(isCompletedTouchTap(start, { pointerId: 2, x: 100, y: 200, timeStamp: 1200, hasSelection: false }), false);
+  assert.equal(isCompletedTouchTap(start, { pointerId: 1, x: 112, y: 200, timeStamp: 1200, hasSelection: false }), false);
+  assert.equal(isCompletedTouchTap(start, { pointerId: 1, x: 100, y: 200, timeStamp: 1600, hasSelection: false }), false);
+  assert.equal(isCompletedTouchTap(start, { pointerId: 1, x: 100, y: 200, timeStamp: 1200, hasSelection: true }), false);
+  assert.equal(isCompletedTouchTap({ ...start, hadSelection: true }, { pointerId: 1, x: 100, y: 200, timeStamp: 1200, hasSelection: false }), false);
+  assert.equal(isCompletedTouchTap(null, { pointerId: 1, x: 100, y: 200, timeStamp: 1200, hasSelection: false }), false);
+
+  const prevElement = globalThis.Element;
+  const prevNode = globalThis.Node;
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  class FakeNode {
+    constructor(parent = null) { this.parentElement = parent; }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+  }
+  class FakeElement extends FakeNode {
+    constructor(tag, parent = null, classes = []) {
+      super(parent);
+      this.tag = tag;
+      this.classes = classes;
+    }
+    matches(selector) {
+      return selector.split(",").map((s) => s.trim()).some((part) => (
+        part.startsWith(".") ? this.classes.includes(part.slice(1)) : part === this.tag
+      ));
+    }
+    closest(selector) {
+      if (this.matches(selector)) return this;
+      for (let cur = this.parentElement; cur; cur = cur.parentElement) {
+        if (cur.matches(selector)) return cur;
+      }
+      return null;
+    }
+  }
+  const docListeners = new Map();
+  let selectionCollapsed = true;
+  let fineHover = false;
+  try {
+    globalThis.Node = FakeNode;
+    globalThis.Element = FakeElement;
+    globalThis.window = {
+      matchMedia: () => ({ matches: fineHover }),
+      getSelection: () => ({ isCollapsed: selectionCollapsed }),
+    };
+    globalThis.document = {
+      addEventListener(type, fn) { docListeners.set(type, fn); },
+      removeEventListener(type, fn) { if (docListeners.get(type) === fn) docListeners.delete(type); },
+    };
+
+    const outside = new FakeElement("div");
+    const root = new FakeElement("div", outside);
+    const bubble = new FakeElement("div", root, ["user-bubble-row"]);
+    const paragraph = new FakeElement("p", bubble);
+    const plainText = new FakeNode(paragraph);
+    const link = new FakeElement("a", paragraph);
+    const linkText = new FakeNode(link);
+    const footer = new FakeElement("div", root, ["user-message-footer"]);
+    const button = new FakeElement("button", footer);
+    const icon = new FakeElement("svg", button);
+    const quote = new FakeElement("div", bubble, ["quote-chip-body"]);
+    const menu = new FakeElement("div", outside, ["message-action-menu"]);
+    const menuItem = new FakeElement("button", menu);
+
+    assert.equal(isInteractiveTapTarget(plainText, root), false);
+    assert.equal(isInteractiveTapTarget(paragraph, root), false);
+    assert.equal(isInteractiveTapTarget(linkText, root), true);
+    assert.equal(isInteractiveTapTarget(icon, root), true);
+    assert.equal(isInteractiveTapTarget(quote, root), true);
+
+    const rootRef = { current: root };
+    const view = hooks.renderHook(
+      (opts) => useTouchActionsOpen(rootRef, opts),
+      { hitScopeSelector: ".user-bubble-row, .user-message-footer", keepOpenSelector: ".message-action-menu" },
+    );
+    const pointer = (target, overrides = {}) => ({
+      isPrimary: true, pointerType: "touch", button: 0, pointerId: 1,
+      clientX: 40, clientY: 50, timeStamp: 1000, target, ...overrides,
+    });
+    const click = (target, detail = 1) => {
+      const ev = { target, detail, prevented: false, stopped: false,
+        preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+      view.result.touchRevealProps.onClickCapture(ev);
+      return ev;
+    };
+
+    // 1. Scroll (>10px) and text selection do not open actions.
+    assert.equal(view.result.actionsOpen, false);
+    view.result.touchRevealProps.onPointerDown(pointer(paragraph));
+    view.result.touchRevealProps.onPointerUp(pointer(paragraph, { clientY: 80, timeStamp: 1100 }));
+    view.flush();
+    assert.equal(view.result.actionsOpen, false);
+    selectionCollapsed = false;
+    view.result.touchRevealProps.onPointerDown(pointer(paragraph));
+    view.result.touchRevealProps.onPointerUp(pointer(paragraph, { timeStamp: 1100 }));
+    view.flush();
+    assert.equal(view.result.actionsOpen, false);
+    selectionCollapsed = true;
+
+    // 2. Tap on footer reveals actions and blocks any synthetic ghost click on a newly enabled button.
+    view.result.touchRevealProps.onPointerDownCapture();
+    view.result.touchRevealProps.onPointerDown(pointer(footer));
+    view.result.touchRevealProps.onPointerUp(pointer(footer, { timeStamp: 1100 }));
+    view.flush();
+    assert.equal(view.result.actionsOpen, true);
+    const ghostClick = click(button, 1);
+    assert.equal(ghostClick.prevented, true);
+    assert.equal(ghostClick.stopped, true);
+
+    // 3. A real next tap starts with pointerdown, clears the guard, and lets the button click through.
+    view.result.touchRevealProps.onPointerDownCapture();
+    docListeners.get("pointerdown")?.(pointer(button));
+    view.result.touchRevealProps.onPointerDown(pointer(button, { pointerId: 2 }));
+    view.result.touchRevealProps.onPointerUp(pointer(button, { pointerId: 2, timeStamp: 1300 }));
+    view.flush();
+    const realClick = click(button, 1);
+    assert.equal(realClick.prevented, false);
+    assert.equal(view.result.actionsOpen, true);
+
+    // 4. Tapping inside a portaled menu keeps it open; tapping outside or root's empty left margin closes it.
+    docListeners.get("pointerdown")?.(pointer(menuItem));
+    view.flush();
+    assert.equal(view.result.actionsOpen, true);
+    docListeners.get("pointerdown")?.(pointer(root));
+    view.flush();
+    assert.equal(view.result.actionsOpen, false);
+
+    // 5. Tablet with mouse (fineHover=false, pointerType="mouse", button=0) can also reveal actions.
+    view.result.touchRevealProps.onPointerDownCapture();
+    view.result.touchRevealProps.onPointerDown(pointer(paragraph, { pointerType: "mouse", button: 0 }));
+    view.result.touchRevealProps.onPointerUp(pointer(paragraph, { pointerType: "mouse", button: 0, timeStamp: 1100 }));
+    view.flush();
+    assert.equal(view.result.actionsOpen, true);
+    view.unmount();
+  } finally {
+    if (prevElement === undefined) delete globalThis.Element; else globalThis.Element = prevElement;
+    if (prevNode === undefined) delete globalThis.Node; else globalThis.Node = prevNode;
+    if (prevWindow === undefined) delete globalThis.window; else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document; else globalThis.document = prevDocument;
+  }
 });
 
 test("long user bubbles fold behind a toggle instead of scrolling inside", () => {

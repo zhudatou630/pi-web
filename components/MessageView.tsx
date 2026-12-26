@@ -23,6 +23,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { usePrismLanguage, usePrismLanguages } from "@/hooks/usePrismLanguages";
 import { useTheme } from "@/hooks/useTheme";
+import { useTouchActionsOpen } from "@/hooks/useTouchActionsOpen";
 import { ExportImageIcon, MessageNoticeContext, useExportImage } from "./ExportImage";
 import { MessageActionMenu } from "./MessageActionMenu";
 import { markdownToPlainText } from "@/lib/markdown-plain-text";
@@ -424,7 +425,10 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
   isEditing?: boolean;
 }) {
   const { t, locale } = useI18n();
-  const [hovered, setHovered] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const { actionsOpen, touchRevealProps } = useTouchActionsOpen(rootRef, {
+    hitScopeSelector: ".user-bubble-row, .user-message-footer",
+  });
   const [copied, setCopied] = useState(false);
   const [expandedSkillIndex, setExpandedSkillIndex] = useState<number | null>(null);
   // Long bubbles fold instead of scrolling inside: a nested scroller traps touch scrolling.
@@ -494,9 +498,11 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
 
   return (
     <div
+      ref={rootRef}
+      data-message-role="user"
+      data-actions-open={actionsOpen ? "" : undefined}
       style={{ marginBottom: 10, display: "flex", flexDirection: "column", alignItems: "flex-end" }}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
+      {...touchRevealProps}
     >
       <div className="user-bubble-row">
         <div
@@ -619,18 +625,18 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
       </div>
 
       {/* Bottom row: timestamp, then the actions pinned to the right edge. */}
-      <div style={{
-        display: "flex", alignItems: "center", justifyContent: "flex-end",
-        gap: 4, marginTop: 2,
-      }}>
+      <div
+        className="user-message-footer"
+        style={{
+          display: "flex", alignItems: "center", justifyContent: "flex-end",
+          gap: 4, marginTop: 2,
+        }}
+      >
           {/* The answer footer already dates the turn; the send time is on-demand detail. */}
-          {time && <span data-user-time style={{ fontSize: 11, lineHeight: 1.35, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums", userSelect: "none", opacity: hovered ? 1 : 0, transition: "opacity var(--motion-fast)" }}>{time}</span>}
+          {time && <span data-user-time style={{ fontSize: 11, lineHeight: 1.35, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums", userSelect: "none" }}>{time}</span>}
           <div
             className="message-action-group"
-            style={{
-              opacity: (hovered || forking || canCancelEdit) ? 1 : 0,
-              pointerEvents: (hovered || forking || canCancelEdit) ? "auto" : "none",
-            }}
+            data-pinned={forking || canCancelEdit ? "" : undefined}
           >
             <button
               type="button"
@@ -858,6 +864,11 @@ function AssistantMessageView({
   const duration = isTurnEnd && !isStreaming && turnDurationSeconds ? formatDuration(turnDurationSeconds, t) : null;
   const timing = isTurnEnd && !isStreaming ? turnTiming ?? null : null;
   const showFooter = aborted || steered || (isTurnEnd && !isStreaming && Boolean(modelLabel || duration || time || hasTextContent));
+  const { actionsOpen, touchRevealProps } = useTouchActionsOpen(rootRef, {
+    enabled: Boolean(showFooter && hasTextContent),
+    latestTurn: Boolean(latestTurn),
+    keepOpenSelector: ".message-action-menu",
+  });
   const getRawTextBlocks = () => blocks
     .filter((block): block is TextContent => block.type === "text")
     .map((block) => stripAnsi(block.text));
@@ -891,7 +902,9 @@ function AssistantMessageView({
       data-message-role="assistant"
       data-entry-id={entryId}
       data-latest-turn={latestTurn ? "" : undefined}
+      data-actions-open={actionsOpen ? "" : undefined}
       className={isTurnEnd ? "is-turn-end" : undefined}
+      {...touchRevealProps}
     >
       <div className="assistant-blocks">
         {blockItems.map(({ block, originalIndex }, displayIndex) => {

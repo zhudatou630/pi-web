@@ -445,6 +445,124 @@ try {
     mkdirSync(cwd, { recursive: true });
     return writeSession(id, [message("root", null, "user", title)], cwd);
   });
+
+  // Touch and keyboard message-action reveal: real CSS + real touch/pointer events.
+  {
+    const touchCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: "en-US" });
+    await touchCtx.addInitScript(() => {
+      localStorage.setItem("pi-auto-session-title", "false");
+      document.addEventListener("DOMContentLoaded", () => {
+        document.head.append(Object.assign(document.createElement("style"), { textContent: "nextjs-portal { display: none !important; }" }));
+      });
+    });
+    const touchPage = await touchCtx.newPage();
+    touchPage.setDefaultTimeout(30_000);
+    await touchPage.goto(`${base}/?session=${LONG}`, { waitUntil: "domcontentloaded" });
+    await touchPage.getByText(text(4999), { exact: true }).waitFor();
+
+    const readVisibility = (locator) => locator.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { opacity: Number(style.opacity), pointerEvents: style.pointerEvents };
+    });
+
+    const olderUser = touchPage.locator("[data-entry-id='e4996'] [data-message-role='user']");
+    const olderUserGroup = olderUser.locator(".message-action-group");
+    const olderUserCopy = olderUserGroup.locator("button").first();
+    await olderUser.scrollIntoViewIfNeeded();
+    assert.deepEqual(await readVisibility(olderUserGroup), { opacity: 0, pointerEvents: "none" });
+
+    // Scroll gesture (>10px) on user bubble must not open actions.
+    const bubbleBox = await olderUser.locator(".user-bubble-row").boundingBox();
+    assert.ok(bubbleBox);
+    await olderUser.evaluate((el, box) => {
+      const target = el.querySelector(".user-bubble-row p") ?? el.querySelector(".user-bubble-row");
+      const cx = box.x + box.width / 2;
+      const cy = box.y + box.height / 2;
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 11, pointerType: "touch", isPrimary: true, clientX: cx, clientY: cy }));
+      target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 11, pointerType: "touch", isPrimary: true, clientX: cx, clientY: cy - 30 }));
+    }, bubbleBox);
+    assert.equal(await olderUser.getAttribute("data-actions-open"), null);
+
+    // Selecting text on user bubble must not open actions.
+    await olderUser.evaluate((el) => {
+      const node = el.querySelector(".user-bubble-row p")?.firstChild;
+      if (!node) return;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      el.querySelector(".user-bubble-row p").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 12, pointerType: "touch", isPrimary: true, clientX: 10, clientY: 10 }));
+      el.querySelector(".user-bubble-row p").dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 12, pointerType: "touch", isPrimary: true, clientX: 10, clientY: 10 }));
+      sel?.removeAllRanges();
+    });
+    assert.equal(await olderUser.getAttribute("data-actions-open"), null);
+
+    // Clean tap on user bubble reveals actions without firing Copy; second tap outside dismisses.
+    await olderUser.locator(".user-bubble-row").tap();
+    await touchPage.waitForFunction((el) => el.hasAttribute("data-actions-open") && getComputedStyle(el.querySelector(".message-action-group")).pointerEvents === "auto", await olderUser.elementHandle());
+    assert.equal(await olderUserCopy.getAttribute("data-copied"), null);
+
+    // Older assistant message: hidden at rest, tap reveals without opening menu, next tap opens menu, outside tap closes.
+    const olderAssistant = touchPage.locator("[data-entry-id='e4997'] [data-message-role='assistant']");
+    const olderAssistantCopy = olderAssistant.locator(".answer-copy-button").first();
+    const latestAssistantCopy = touchPage.locator("[data-entry-id='e4999'] [data-message-role='assistant'] .answer-copy-button").first();
+    assert.deepEqual(await readVisibility(olderAssistantCopy), { opacity: 0, pointerEvents: "none" });
+    assert.equal((await readVisibility(latestAssistantCopy)).pointerEvents, "auto");
+
+    await olderAssistant.getByText(text(4997), { exact: true }).tap();
+    await touchPage.waitForFunction((el) => el.hasAttribute("data-actions-open") && getComputedStyle(el.querySelector(".answer-copy-button")).pointerEvents === "auto", await olderAssistant.elementHandle());
+    assert.equal(await olderUser.getAttribute("data-actions-open"), null, "Tapping another message dismisses the previous one");
+    assert.equal(await olderAssistantCopy.getAttribute("aria-expanded"), "false");
+
+    await olderAssistantCopy.tap();
+    const menu = touchPage.locator(".message-action-menu");
+    await menu.waitFor({ state: "visible" });
+    await menu.getByRole("menuitem").first().tap();
+    await menu.waitFor({ state: "detached" });
+
+    // Tapping outside dismisses older assistant actions.
+    await touchPage.getByText(text(4999), { exact: true }).tap();
+    await touchPage.waitForFunction((el) => !el.hasAttribute("data-actions-open") && getComputedStyle(el.querySelector(".answer-copy-button")).pointerEvents === "none", await olderAssistant.elementHandle());
+    await touchCtx.close();
+
+    // Desktop keyboard Tab into hidden user action button reveals time and actions via :focus-visible.
+    const kbCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
+    const kbPage = await kbCtx.newPage();
+    kbPage.setDefaultTimeout(30_000);
+    await kbPage.goto(`${base}/?session=${LONG}`, { waitUntil: "domcontentloaded" });
+    await kbPage.getByText(text(4999), { exact: true }).waitFor();
+    const kbUser = kbPage.locator("[data-entry-id='e4998'] [data-message-role='user']");
+    const kbCopy = kbUser.locator(".message-action-button").first();
+    await kbUser.locator(".user-bubble-row").scrollIntoViewIfNeeded();
+    await kbPage.mouse.move(0, 0);
+    await kbCopy.evaluate((el) => el.focus({ focusVisible: true }));
+    await kbPage.keyboard.press("Tab");
+    await kbPage.keyboard.press("Shift+Tab");
+    await kbPage.waitForFunction((el) => {
+      const btn = el.querySelector(".message-action-button");
+      const group = el.querySelector(".message-action-group");
+      const timeEl = el.querySelector("[data-user-time]");
+      return document.activeElement === btn
+        && getComputedStyle(group).pointerEvents === "auto"
+        && Number(getComputedStyle(group).opacity) === 1
+        && (!timeEl || Number(getComputedStyle(timeEl).opacity) === 1);
+    }, await kbUser.elementHandle());
+
+    const kbAssistant = kbPage.locator("[data-entry-id='e4997'] [data-message-role='assistant']");
+    const kbAssistantCopy = kbAssistant.locator(".answer-copy-button").first();
+    await kbAssistantCopy.evaluate((el) => el.focus({ focusVisible: true }));
+    await kbPage.keyboard.press("Tab");
+    await kbPage.keyboard.press("Shift+Tab");
+    await kbPage.waitForFunction((el) => {
+      const btn = el.querySelector(".answer-copy-button");
+      return document.activeElement === btn
+        && getComputedStyle(btn).pointerEvents === "auto"
+        && Number(getComputedStyle(btn).opacity) === 1;
+    }, await kbAssistant.elementHandle());
+    await kbCtx.close();
+    console.log("PASS: touch and keyboard message action reveal");
+  }
 } catch (error) {
   console.error(error);
   process.exitCode = 1;
