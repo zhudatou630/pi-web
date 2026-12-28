@@ -284,6 +284,7 @@ const LAST_CUSTOM_CWD_STORAGE_KEY = "pi-web:last-custom-cwd";
 const WORKSPACE_EXPANSION_STORAGE_KEY = "pi-web:workspace-expansion";
 const RUNNING_SESSIONS_POLL_MS = 2500;
 const HIDDEN_RUNNING_SESSIONS_POLL_MS = 30_000;
+const WAKE_POLL_RETRY_MS = 11_000;
 
 function loadExpandedWorkspaceKeys(): Set<string> | null {
   const raw = readStorage(WORKSPACE_EXPANSION_STORAGE_KEY);
@@ -1001,6 +1002,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           routineProjects?: Record<string, string[]>;
           completionNotificationSuppressedSessionIds?: string[];
         };
+        // Answered: drop the wake retry, but keep the slow poll of a page hidden meanwhile.
+        if (document.visibilityState === "visible") clearTimer();
         // Compare both the version and new running IDs against the first catalog, not an empty one.
         if (sessionListVersionRef.current === null) await initialLoad.current;
         if (stopped || controller !== current) return;
@@ -1049,8 +1052,11 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     };
 
     const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") void poll();
-      else schedule();
+      if (document.visibilityState === "visible") {
+        void poll();
+        // Chrome probes a dead HTTP/2 connection only when a request starts after 10 s of silence.
+        timer = setTimeout(() => void poll(), WAKE_POLL_RETRY_MS);
+      } else schedule();
     };
 
     void poll();

@@ -271,6 +271,7 @@ const AGENT_STATE_RECONCILE_MS = 15_000;
 const BASH_STATE_RECONCILE_MS = 1_000;
 const EVENT_STREAM_READY_TIMEOUT_MS = 60_000;
 const EVENT_STREAM_RECONNECT_DELAY_MS = 1_000;
+const RECONNECT_HINT_DELAY_MS = 3_000;
 // Retry temporary model-list failures without requiring a page refresh.
 const MODELS_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
 const MAX_NOTICES = 5;
@@ -453,6 +454,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessages>({ steering: [], followUp: [] });
 
   const eventConnectionRef = useRef<AgentEventConnection | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
+  const reconnectHintTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const clearReconnectHint = useCallback(() => {
+    clearTimeout(reconnectHintTimerRef.current);
+    setReconnecting(false);
+  }, []);
   const eventStreamGraceRef = useRef<{ timer?: ReturnType<typeof setTimeout> } | null>(null);
   // False while the session carries no tool selection of its own, so its loadout
   // follows settings.json defaultTools and the picker must say so rather than
@@ -535,7 +542,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   ), [isMountedSession]);
   if (!eventConnectionRef.current) {
     eventConnectionRef.current = new AgentEventConnection({
-      createSource: (sid) => new EventSource(buildAgentEventSourceUrl(sid)),
+      createSource: (sid) => {
+        const source = new EventSource(buildAgentEventSourceUrl(sid));
+        // The server answers before the agent is ready, so a slow cold start is not "reconnecting".
+        source.onopen = clearReconnectHint;
+        return source;
+      },
       onEvent: (event) => handleAgentEventRef.current?.(event as AgentEvent),
       shouldMaintain: shouldKeepEventStream,
       readinessTimeoutMs: EVENT_STREAM_READY_TIMEOUT_MS,
@@ -1074,7 +1086,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     eventStreamGraceRef.current = null;
   }, []);
 
-  const closeEvents = useCallback(() => eventConnectionRef.current?.close(), []);
+  const closeEvents = useCallback(() => {
+    clearReconnectHint();
+    eventConnectionRef.current?.close();
+  }, [clearReconnectHint]);
 
   // The slash menu / System panel pre-warm a runtime, which is bound to the cwd it
   // started in (resources, project overrides, context files). When the draft moves
@@ -1494,9 +1509,16 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!sid || document.visibilityState === "hidden" || !shouldKeepEventStream(sid)) return;
       if (visiblePaneRef.current) refreshEventStream(sid);
       else maintainEventsConnected(sid);
+      return visiblePaneRef.current;
     };
     const online = () => { reconcile(); reconnect(); };
-    const onVisible = () => { if (document.visibilityState === "visible") online(); };
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      reconcile();
+      if (!reconnect()) return;
+      clearTimeout(reconnectHintTimerRef.current);
+      reconnectHintTimerRef.current = setTimeout(() => setReconnecting(true), RECONNECT_HINT_DELAY_MS);
+    };
     const interval = agentRunning ? setInterval(reconcile, AGENT_STATE_RECONCILE_MS) : undefined;
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", online);
@@ -2915,7 +2937,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // State
     data, loading, error, activeLeafId, messages, activeToolResults, toolClocks, bashCommands, entryIds, liveUserEntryIds, messageKeys, historyCursor, hasEarlierMessages, streamState,
     agentRunning, sessionEnded, sessionDeleted, directImageRunning, modelNames, modelList, allModelList, providerNames, modelError, missingCwd: promptMissingCwd ?? modelsMissingCwd, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, thinkingLevelAfterSwitch, newSessionModel, toolPreset, thinkingLevel,
-    retryInfo, contextUsage, systemPrompt, forkingEntryId,
+    retryInfo, reconnecting, contextUsage, systemPrompt, forkingEntryId,
     isCompacting,
     compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,

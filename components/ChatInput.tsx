@@ -102,6 +102,8 @@ interface Props {
   /** Thinking effort, chosen in the model menu. */
   modelThinking?: ModelSelectorThinking;
   retryInfo?: { attempt: number; maxAttempts: number; errorMessage?: string } | null;
+  /** The page came back and its event stream has not answered yet. */
+  reconnecting?: boolean;
   queuedMessages?: QueuedMessages | null;
   extensionUiOpen?: boolean;
   extensionUiWaiting?: boolean;
@@ -935,7 +937,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onCompact, onAbortCompaction, isCompacting, compactError, onDismissCompactError, compactResult, toolPreset, onToolPresetChange,
   contextUsage, cacheHitRate, sessionCost, modelTiming, onOpenSessionStats, statsOpen,
   modelThinking,
-  retryInfo, queuedMessages, inputHistory = [], onRecallQueue, extensionUiOpen = false, extensionUiWaiting = false, questionWaiting = false, onPageTranscript, attention,
+  retryInfo, reconnecting, queuedMessages, inputHistory = [], onRecallQueue, extensionUiOpen = false, extensionUiWaiting = false, questionWaiting = false, onPageTranscript, attention,
   slashCommands, slashCommandsLoading, onLoadSlashCommands, onLoadArgumentCompletions,
   onBuiltinCommand,
   onAudioUnlock,
@@ -2465,6 +2467,11 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             />
           );
         })()}
+        {reconnecting && (
+          <div role="status" className="chat-input-feedback chat-input-feedback-draft" style={{ color: "var(--text-dim)" }}>
+            {t("chat.reconnecting")}
+          </div>
+        )}
         {/* Retry banner */}
         {retryInfo && (
           <div className="chat-input-feedback chat-input-feedback-warning">

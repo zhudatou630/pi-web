@@ -1387,7 +1387,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const {
     data, loading, error, messages, activeToolResults, toolClocks, bashCommands, entryIds, liveUserEntryIds, messageKeys, historyCursor, hasEarlierMessages, streamState,
     agentRunning, sessionEnded, sessionDeleted, directImageRunning, bashRunning, pendingBash, modelNames, modelList, allModelList, providerNames, modelError, missingCwd, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, thinkingLevelAfterSwitch, toolPreset, thinkingLevel,
-    retryInfo, contextUsage, forkingEntryId,
+    retryInfo, reconnecting, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
     notices, extensionDialog, extensionCustomUi, respondToExtensionUi, sendExtensionCustomInput, addNotice, dismissNotice, setNoticePaused,
@@ -2562,6 +2562,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       onToolPresetChange={!isQueuedSubagent && (session || isNew) ? handleToolPresetChange : undefined}
       modelThinking={modelThinking}
       retryInfo={retryInfo}
+      reconnecting={reconnecting}
       queuedMessages={queuedMessages}
       inputHistory={inputHistory}
       onRecallQueue={handleRecallQueue}

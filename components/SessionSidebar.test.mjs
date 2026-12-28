@@ -107,6 +107,41 @@ for (const listed of [true, false]) test(`early running poll waits for the initi
   assert.equal(reads(), listed ? 1 : 2);
 });
 
+test("a returning page retries a hung running poll once, after 11 s", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let hung = false;
+  const h = renderSidebar(t, { respond: ({ url }) => hung && url.startsWith("/api/agent/running") && new Promise(noop) });
+  await h.settled();
+  const polls = () => h.requests.filter(({ url }) => url.startsWith("/api/agent/running")).length;
+  hung = true;
+  const before = polls();
+  await h.poll();
+  t.mock.timers.tick(10_999);
+  assert.equal(polls(), before + 1);
+  t.mock.timers.tick(1);
+  assert.equal(polls(), before + 2);
+  t.mock.timers.tick(60_000);
+  assert.equal(polls(), before + 2, "one retry only");
+});
+
+test("a page hidden during a poll keeps its slow poll while the catalog reload hangs", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answer = Promise.withResolvers();
+  let hung = false;
+  const h = renderSidebar(t, { respond: ({ url }) => hung && (url.startsWith("/api/agent/running") ? answer.promise : url === "/api/sessions" && new Promise(noop)) });
+  await h.settled();
+  const polls = () => h.requests.filter(({ url }) => url.startsWith("/api/agent/running")).length;
+  hung = true;
+  await h.poll();
+  const before = polls();
+  h.document.visibilityState = "hidden";
+  h.document.dispatchEvent(new Event("visibilitychange"));
+  answer.resolve(Response.json({ serverNow: 151, sessionListVersion: 2 }));
+  await h.settled();
+  t.mock.timers.tick(30_000);
+  assert.equal(polls(), before + 1);
+});
+
 test("a folded group shows only its most urgent state as one dot, without counts", () => {
   const render = (activity, props = {}) => ssr(SessionActivitySummary, { activity, ...props });
   const base = { awaiting: 0, running: 0, unread: 0, error: 0, keepalive: 0 };

@@ -252,6 +252,21 @@ test("page restoration replaces half-open visible streams; hidden online only re
   assert.equal(f.count("agent"), 1);
 });
 
+test("the reconnect hint shows only for a returning page whose stream stays unanswered for 3 s", async (t) => {
+  const f = await opened(t);
+  const wake = () => f.document.dispatchEvent(new Event("visibilitychange"));
+  f.online(); await f.flush(3000);
+  assert.equal(f.get().reconnecting, false, "only a returning page announces it");
+  wake(); await f.flush(2999);
+  assert.equal(f.get().reconnecting, false);
+  await f.flush(1);
+  assert.equal(f.get().reconnecting, true);
+  f.source.onopen(); await f.flush();
+  assert.equal(f.get().reconnecting, false, "an answered stream is connected, even before the agent is ready");
+  wake(); f.source.onopen(); await f.flush(3000);
+  assert.equal(f.get().reconnecting, false);
+});
+
 test("first agent_end only ends the turn; retry and both compaction spellings preserve the prompt", async (t) => {
   const f = await opened(t);
   await f.get().handleSend("hello");
