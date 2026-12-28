@@ -18,7 +18,7 @@ import { asBracketedPaste, toTerminalKeyData } from "@/lib/terminal-input";
 import { applyTerminalModifiers, terminalExtraKeySequence, type TerminalExtraKey } from "@/lib/terminal-extra-keys";
 import { TerminalExtraKeys, useTerminalExtraKeysVisible, useTerminalModifiers } from "./TerminalExtraKeys";
 import { isImeComposing } from "@/lib/ime";
-import { answeringMessage, countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, hasTrailingFinalAnswer, isAbortedAssistantError, getMessageGroupBoundaries, isHiddenCustomMessage, isInRunSubagentNotification, isSubagentNotificationMessage, isWaitingReply, partitionAssistantMessage } from "@/lib/message-display";
+import { answeringModels, countToolCallBlocks, getAssistantErrorMessage, getDisplayableAssistantBlocks, hasTrailingFinalAnswer, isAbortedAssistantError, getMessageGroupBoundaries, isHiddenCustomMessage, isInRunSubagentNotification, isSubagentNotificationMessage, isWaitingReply, partitionAssistantMessage } from "@/lib/message-display";
 import { BASH_STATUS_TYPE, collectToolResults, withBashCommands } from "@/lib/bash-status";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { truncateStatusReason } from "@/lib/session-status";
@@ -730,7 +730,7 @@ type MessageSlot = {
     keyPrefix?: string; messageOverride?: AgentMessage;
     isTurnEnd?: boolean; writtenFiles?: WrittenFile[]; createdRoutines?: CreatedRoutine[];
     turnDurationSeconds?: number; turnTiming?: string; isProcess?: boolean; steered?: boolean;
-    answeredBy?: AssistantMessage;
+    answeredBy?: AssistantMessage[];
   };
 };
 type ChatGroup = MessageSlot | {
@@ -937,7 +937,7 @@ export function buildChatGroups({ messages, groupBoundaries, entryIds, completed
           (messages[finalAssistantIdx] as AssistantMessage).completedAt ?? messages[finalAssistantIdx].timestamp,
         ),
         turnTiming,
-        answeredBy: answeringMessage(turnReplies),
+        answeredBy: answeringModels(turnReplies),
       } });
     }
     if (steered) {
@@ -949,6 +949,7 @@ export function buildChatGroups({ messages, groupBoundaries, entryIds, completed
         messageOverride: { ...steeredMessage, content: [] },
         turnDurationSeconds: processDurationSeconds,
         turnTiming,
+        answeredBy: answeringModels(turnReplies),
       } });
     }
     if (finalAssistantIdx >= 0) {
@@ -2731,7 +2732,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     message={msg}
                     toolsNotRun={messages[idx].role === "assistant" && ["aborted", "error"].includes((messages[idx] as AssistantMessage).stopReason ?? "")}
                     modelName={options.isTurnEnd && msg.role === "assistant"
-                      ? getModelDisplayName((options.answeredBy ?? msg).provider ?? "", (options.answeredBy ?? msg).model ?? "", modelNames)
+                      ? (options.answeredBy ?? [msg]).map((reply) => getModelDisplayName(reply.provider ?? "", reply.model ?? "", modelNames)).join(" → ")
                       : undefined}
                     toolResults={msg.role === "assistant"
                       && msg.content?.some((block) => block.type === "toolCall"

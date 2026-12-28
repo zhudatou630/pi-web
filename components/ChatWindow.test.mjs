@@ -177,14 +177,17 @@ test("ask_user and its lead-in stay outside Steps", () => {
   assert.deepEqual(final.options.messageOverride.content, [clarification, question]);
 });
 
-test("a stopped turn names the model that did the work, not the one selected when it stopped", () => {
-  const worked = { ...batch(tool("bash", "bash", { command: "sleep 99" })), provider: "p", model: "worker" };
-  const stopped = { role: "assistant", provider: "p", model: "selected-later", stopReason: "aborted", content: [] };
-  const answeredBy = (...messages) => plan([user, ...messages]).groups.at(-1).options.answeredBy.model;
-  assert.equal(answeredBy(worked, result("bash"), stopped), "worker");
-  assert.equal(answeredBy(worked, result("bash"), { ...stopped, content: [{ type: "text", text: "PARTIAL" }] }), "selected-later");
-  assert.equal(answeredBy(stopped), "selected-later");
-  assert.equal(answeredBy(worked, result("bash"), { ...answer, provider: "p", model: "selected-later" }), "selected-later");
+test("turn footers show model changes in order, ignoring empty stops and consecutive repeats", () => {
+  const worked = { ...batch(tool("bash", "bash")), provider: "p", model: "worker" };
+  const stopped = { role: "assistant", provider: "p", model: "other", stopReason: "aborted", content: [] };
+  const answeredBy = (...messages) => plan([user, ...messages]).groups.at(-1).options.answeredBy.map((reply) => reply.model);
+  assert.deepEqual(answeredBy(worked, result("bash"), stopped), ["worker"]);
+  assert.deepEqual(answeredBy(worked, result("bash"), { ...stopped, content: answer.content }), ["worker", "other"]);
+  assert.deepEqual(answeredBy(stopped), ["other"]);
+  const done = { ...answer, provider: "p", model: "worker" };
+  assert.deepEqual(answeredBy(worked, result("bash"), done), ["worker"]);
+  const next = { ...batch(tool("read", "read")), provider: "p", model: "other" };
+  assert.deepEqual(answeredBy(worked, result("bash"), next, result("read"), done), ["worker", "other", "worker"]);
 });
 
 test("extension wakeups keep completion and shell outside Steps and time only the new turn", () => {

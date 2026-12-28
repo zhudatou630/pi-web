@@ -196,14 +196,16 @@ export function isAssistantAborted(message: AssistantMessage, options: DisplayOp
   return !options.isStreaming && message.stopReason === "aborted";
 }
 
-/**
- * The reply whose model a turn's footer names. Stopping during a tool call makes pi record an empty
- * reply under the model selected by then, which may not have done any of the work.
- */
-export function answeringMessage(replies: readonly AssistantMessage[]): AssistantMessage | undefined {
-  const last = replies.at(-1);
-  if (!last || !isAssistantAborted(last)) return last;
-  return replies.findLast((reply) => getDisplayableAssistantBlocks(reply).length > 0) ?? last;
+// Stop during a tool can leave an empty reply under a newly selected model that did no work.
+export function answeringModels(replies: readonly AssistantMessage[]): AssistantMessage[] {
+  const models: AssistantMessage[] = [];
+  for (const reply of replies) {
+    if (!reply.model) continue;
+    const previous = models.at(-1);
+    if (previous?.provider === reply.provider && previous?.model === reply.model) continue;
+    if (getDisplayableAssistantBlocks(reply).length) models.push(reply);
+  }
+  return models.length ? models : replies.slice(-1);
 }
 
 /**
