@@ -24,6 +24,7 @@ The lineage is Omarchy's own apps: one window, flat, square, driven by type rath
 | `--bg` | `#ffffff` | `#1c1c1c` | The paper: every surface, floating ones included |
 | `--bg-well` | `#f5f5f5` | `#262626` | A ground *inside* the paper: code, logs, tool cards, tags, your own message, disabled fields. Never a pane |
 | `--bg-hover` / `--bg-selected` | `#f0f0f0` / `#e6e6e6` | `#2c2c2c` / `#333333` | Row and icon-button fills; count badges |
+| `--diff-added` / `--diff-removed` | 10% `--success` / `--danger` on `--bg` | same | Changed lines of a diff |
 | `--border` | `#e5e5e5` | `#333333` | Hairlines, fields, cards at rest |
 | `--border-strong` | `#b4b4b4` | `#5c5c5c` | Frames of floating layers; hovered fields and composer |
 | `--text`, `--text-muted`, `--text-dim` | | | Three tiers of ink; no other grays |
@@ -39,6 +40,14 @@ The lineage is Omarchy's own apps: one window, flat, square, driven by type rath
 - A split pane that is not focused shows its tab in `--text` without the underline; a previewed tab stays `--text-muted`, underlined when current.
 
 Removed, do not bring back: `--bg-panel`, `--bg-subtle`, `--user-bg`, `--tool-bg`, `--ui-chip-bg`, `--bg-elevated`, `--ui-radius-sm/md/lg/xl`, `--ui-shadow-*`, `--segmented-*`, `--accent-hover`.
+
+## Diffs
+
+One look for the file panel and the chat's steps (`components/DiffRows.tsx`); the saved export uses the same grounds.
+
+- A changed line is one flat band, numbers included, on `--diff-added` / `--diff-removed`, with a colored `+` / `-`. No bar at the edge: ground and sign already say it.
+- Where lines were left out: a `--bg-well` row with their number in dim UI type, then the enclosing function when git names it. Never the raw `@@` range; the line numbers carry it.
+- Unified view keeps a change block together: all removed lines, then all added ones. The missing side of a split row is `--bg-well`.
 
 ## Controls
 

@@ -684,14 +684,14 @@ test("agy's built-in delegation names the role and shows the model and task with
   assert.match(longTask, new RegExp(`class="step-preview">${"t".repeat(119)}<`));
   for (const outcome of [undefined, { ...result, details: {} }, { ...result, details: { agy: { name: "invoke_subagent", status: "in_progress" } } }, { ...result, isError: true }]) {
     const html = render({ result: outcome });
-    assert.match(html, />agy subagent: Researcher</);
+    assert.match(html, />agy sub-agent: Researcher</);
     assert.doesNotMatch(html, /Delegated to|Waiting|Completed|Open sub-agent session/);
     if (outcome?.isError) assert.match(html, /class="is-error"/);
   }
   assert.match(render(), />Model<[\s\S]*flash[\s\S]*>Task<[\s\S]*Check the parser/);
   assert.doesNotMatch(render(), /Open sub-agent session/);
   const legacyHtml = render({ block: { ...block, input: { title: "agy subagent: task", task: "Check the parser" } } });
-  assert.match(legacyHtml, />Delegated to an agy subagent</);
+  assert.match(legacyHtml, />Delegated to an agy sub-agent</);
   assert.doesNotMatch(legacyHtml, /class="step-tag"/);
 });
 

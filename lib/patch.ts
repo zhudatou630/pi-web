@@ -7,7 +7,7 @@ export interface SplitDiffCell {
 }
 
 export type SplitDiffRow =
-  | { type: "hunk"; text: string; skippedLines?: number | null; noteSide?: "old" | "new" | "both" }
+  | { type: "hunk"; text: string; skippedLines?: number | null; /** The enclosing function, as git prints it after the ranges; only where it changes. */ context?: string; noteSide?: "old" | "new" | "both" }
   | { type: "line"; left: SplitDiffCell; right: SplitDiffCell };
 
 export interface SplitDiffFile {
@@ -34,6 +34,7 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
   let hunkOldRemaining = 0;
   let hunkNewRemaining = 0;
   let previousEnd: { old: number; new: number } | null = null;
+  let previousContext = "";
   let removed: PendingChangeLine[] = [];
   let added: PendingChangeLine[] = [];
   let changeNotes: { text: string; side: "old" | "new" | "both" }[] = [];
@@ -80,6 +81,7 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
         current = { ...patchPaths(pendingOldPath, cleanPatchPath(line.slice(4))), rows: [] };
         files.push(current);
         previousEnd = null;
+        previousContext = "";
         continue;
       }
     }
@@ -95,12 +97,16 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
       newLineNo = Number(hunk[3]);
       hunkOldRemaining = hunk[2] === undefined ? 1 : Number(hunk[2]);
       hunkNewRemaining = hunk[4] === undefined ? 1 : Number(hunk[4]);
+      const named = line.slice(hunk[0].length).trim();
+      // Named once: hunks in the same function follow each other.
+      const context = named !== previousContext && named;
+      previousContext = named;
       const oldStart = oldLineNo + (hunkOldRemaining === 0 ? 1 : 0);
       const newStart = newLineNo + (hunkNewRemaining === 0 ? 1 : 0);
       const oldGap = previousEnd ? oldStart - previousEnd.old : 0;
       const newGap = previousEnd ? newStart - previousEnd.new : 0;
       current.rows.push({ type: "hunk", text: line, ...(oldGap > 0 || newGap > 0
-        ? { skippedLines: oldGap === newGap ? oldGap : null } : {}) });
+        ? { skippedLines: oldGap === newGap ? oldGap : null } : {}), ...(context ? { context } : {}) });
       previousEnd = { old: oldStart + hunkOldRemaining, new: newStart + hunkNewRemaining };
       continue;
     }

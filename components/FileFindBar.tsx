@@ -7,7 +7,7 @@ import { useI18n } from "@/hooks/useI18n";
 const MAX_MATCHES = 5000;
 const SEARCH_DEBOUNCE_MS = 120;
 // Text in different blocks/lines must not form one match.
-const BLOCK_SELECTOR = ".file-source-line, .file-diff-line, p, li, h1, h2, h3, h4, h5, h6, td, th, pre, tr, dt, dd, div";
+const BLOCK_SELECTOR = ".file-source-line, .diff-line, p, li, h1, h2, h3, h4, h5, h6, td, th, pre, tr, dt, dd, div";
 
 // Every mounted viewer shares the two highlight names, so paint their union.
 const viewerRanges = new Map<symbol, { all: Range[]; current: Range | null }>();
@@ -38,7 +38,7 @@ function indexText(root: HTMLElement) {
       // Only decoration inside the root counts: a cached viewer's hidden wrapper is aria-hidden too.
       const decoration = parent.closest("[aria-hidden='true'], script, style, .react-syntax-highlighter-line-number");
       if (decoration && root.contains(decoration)) return NodeFilter.FILTER_REJECT;
-      if (parent.closest(".file-diff-line") && !parent.closest(".file-diff-line-content")) return NodeFilter.FILTER_REJECT;
+      if (parent.closest(".diff-line") && !parent.closest(".diff-code")) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     },
   });

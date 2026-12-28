@@ -50,7 +50,7 @@ Under `/api/files/<path>`, POST `?type=mkdir` takes `{ name }` at the parent, `?
 
 ### Diff rendering
 
-At 720 px of viewer content width, diffs switch from unified to paired old/new columns; a new or deleted file keeps one column. Split columns always wrap; unified view retains the user's wrap preference. Diff rows reuse Source's Prism styles and language detection (`lib/file-types.ts`), including for deleted files. Git mode/rename metadata stays plain; patches over 1,000 rows or 128 KiB fall back to plain text. Line-by-line highlighting does not track multiline syntax.
+At 720 px of viewer content width, diffs switch from unified to paired old/new columns; a new or deleted file keeps one column. Split columns always wrap; unified view retains the user's wrap preference. The chat's steps and the file panel draw the same rows (`components/DiffRows.tsx`; looks in `docs/design.md`). Diff rows reuse Source's Prism styles and language detection (`lib/file-types.ts`), including for deleted files. Git mode/rename metadata stays plain; patches over 1,000 rows or 128 KiB fall back to plain text. Line-by-line highlighting does not track multiline syntax.
 
 ## Windows shell paths
 

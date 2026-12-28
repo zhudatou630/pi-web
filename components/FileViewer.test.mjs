@@ -197,34 +197,26 @@ test("CSV/TSV preview a loaded prefix; HTML obeys its cap and Markdown needs a c
 
 const patchOf = (lines, text = "wide line") => `--- a/file\n+++ b/file\n@@ -0,0 +1,${lines} @@\n${(`+${text}\n`).repeat(lines)}`;
 
-test("diff pages retain bounded rows and sticky gutters in both layouts", () => {
+test("diff pages retain bounded rows, pinned gutters and highlight limits in both layouts", () => {
   const props = { language: "typescript", prismReady: true };
   for (const split of [false, true]) {
     const diff = mount(DiffView);
     const render = (patch, extra) => diff.update({ ...props, patch, split, ...extra });
+    const rowsOf = tree => tree.props.children[1].props.rows;
     const patch = patchOf(1_200);
-    for (const [count, action] of [[400, "diff.showMore"], [800, "diff.showAll"], [1_201, null]]) {
-      const [, rows, footer] = render(patch).props.children;
-      assert.equal(rows.length, count);
+    for (const [count, action] of [[400, "diff.showMore"], [800, "diff.showAll"], [1_200, null]]) {
+      const tree = render(patch), footer = tree.props.children[2];
+      assert.equal(rowsOf(tree).length, count);
       if (action) find(footer, node => node.props.children === action).props.onClick();
       else assert.equal(footer, false);
     }
-    assert.equal(render(patchOf(1_201)).props.children[1].length, 400);
+    assert.equal(rowsOf(render(patchOf(1_201))).length, 400);
     assert.equal(render(patchOf(799)).props.children[2], false);
-    for (const count of [1, 1_000, 1_001]) {
-      const row = render(patchOf(count)).props.children[1][1];
-      const line = split ? row.props.children[1] : row;
-      const gutter = line.props.children[0];
-      assert.equal(gutter.props.style.position, count < 1_000 ? "sticky" : undefined);
-      if (count === 1) {
-        assert.equal(gutter.props.style.left, 0);
-        assert.equal(gutter.props.style.background, "var(--bg)");
-        if (!split) assert.equal(line.props.children[1].props.style.left, gutter.props.style.width);
-      }
+    for (const [count, pinned] of [[1, true], [1_000, true], [1_001, undefined]]) {
+      assert.equal(render(patchOf(count)).props["data-pinned"], pinned);
     }
-    for (const [patch, extra, expected] of [[patchOf(1), {}, "object"], [patchOf(1), { prismReady: false }, "string"], [patchOf(1), { language: "text" }, "string"], [patchOf(1, "中".repeat(50_000)), {}, "string"]]) {
-      const line = find(render(patch, extra), node => node.props.className === "file-diff-line-content" && node.props.children !== "\u00a0");
-      assert.equal(typeof line.props.children, expected);
+    for (const [patch, extra, expected] of [[patchOf(1), {}, true], [patchOf(1), { prismReady: false }, false], [patchOf(1), { language: "text" }, false], [patchOf(1, "中".repeat(50_000)), {}, false]]) {
+      assert.equal(render(patch, extra).props.children[1].props.highlight, expected);
     }
   }
 });

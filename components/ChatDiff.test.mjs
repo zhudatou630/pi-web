@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import { refractor } from "refractor/core";
@@ -9,9 +8,10 @@ const { loadPrismLanguages } = await jitiJsx.import("@/lib/prism-languages.ts");
 const React = await jitiJsx.import("react");
 const { renderToStaticMarkup } = await jitiJsx.import("react-dom/server");
 const { SplitDiffFiles, ToolCallBlock } = await jitiJsx.import("@/components/MessageView.tsx");
+const { DiffView } = await jitiJsx.import("@/components/FileViewer.tsx");
 const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
 
-test("chat diffs mark distant hunks without changing file-panel hunk headers", () => {
+test("diffs mark the lines left out between hunks and keep change blocks together", () => {
   const files = parseUnifiedPatch("@@ -1,2 +1,3 @@\n-a\n-b\n+A\n+B\n+C\n@@ -10 +11 @@\n keep");
   const hunks = files[0].rows.filter(r => r.type === "hunk");
   assert.equal(hunks[0].skippedLines, undefined);
@@ -45,6 +45,21 @@ test("chat diffs mark distant hunks without changing file-panel hunk headers", (
     right: { type: "added", text: `x${i}`, lineNo: i + 1 },
   }));
   assert.equal(unifiedDiffRows(many).length, 150_000);
+});
+
+test("file-panel diffs share those rows: git's function name instead of the raw range, and blocks in patch order", () => {
+  const patch = "--- a/x.ts\n+++ b/x.ts\n@@ -9,2 +9,2 @@ function first() {\n-a\n-b\n+A\n+B\n@@ -20 +20 @@ function second() {\n-c\n+C\n\\ No newline at end of file\n";
+  const html = renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(DiffView, { patch, split: false, onSplitChange() {}, wrapLines: false })));
+  assert.doesNotMatch(html, /@@/);
+  assert.match(html, /function first\(\) \{[^]*9 unchanged lines[^]*function second\(\) \{/);
+  assert.deepEqual([...html.matchAll(/diff-code">([^<]*)/g)].map((match) => match[1]), ["a", "b", "A", "B", "c", "C"]);
+  assert.match(html, /data-diff-note-side="new"/);
+  const renamed = "--- a/old.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1 @@\n+b\n";
+  assert.match(renderToStaticMarkup(React.createElement(I18nProvider, null,
+    React.createElement(DiffView, { patch: renamed, split: false, onSplitChange() {}, wrapLines: false }))), /old\.ts[^]*data-kind="removed"[^]*new\.ts[^]*data-kind="added"/);
+  const contexts = (text) => parseUnifiedPatch(text)[0].rows.filter((row) => row.type === "hunk").map((row) => row.context);
+  assert.deepEqual(contexts("@@ -1 +1 @@ f()\n x\n@@ -9 +9 @@ f()\n y\n@@ -20 +20 @@ g()\n z"), ["f()", undefined, "g()"]);
 });
 
 test("contiguous, zero-count, mismatched and new-file hunks keep honest gap counts", () => {
@@ -89,18 +104,15 @@ test("step diffs match FileViewer modern gutter, syntax highlighting and contain
     React.createElement(SplitDiffFiles, { files, fallbackPath: "app/demo.ts" })));
   // Syntax highlighting uses lightCodeTheme tokens via fallbackPath when headers omit paths.
   assert.match(html, /<span class="token" style="color:#cf222e">const<\/span>/);
-  // Modern gutter: tabular-nums on var(--bg), left accent bars, no tinted gutter strip.
-  assert.match(html, /font-variant-numeric:tabular-nums/);
-  assert.match(html, /box-shadow:inset 3px 0 0 var\(--danger\)/);
-  assert.match(html, /box-shadow:inset 3px 0 0 var\(--success\)/);
-  assert.doesNotMatch(html, /width:42px/);
+  assert.match(html, /data-kind="removed"><span class="diff-number">1</);
+  assert.match(html, /data-kind="added"><span class="diff-number">1</);
 
-  // Line-numberless diffs (e.g. V4A apply_patch) omit empty gutters and keep the accent bar on the row.
+  // Line-numberless diffs (e.g. V4A apply_patch) omit empty gutters.
   const noLineFiles = parseApplyPatch("*** Begin Patch\n*** Update File: demo.ts\n@@\n-const a = 1;\n+const b = 2;\n*** End Patch");
   const noLineHtml = renderToStaticMarkup(React.createElement(I18nProvider, null,
     React.createElement(SplitDiffFiles, { files: noLineFiles.map((f) => ({ oldPath: f.path, newPath: f.path, rows: f.rows })) })));
-  assert.doesNotMatch(noLineHtml, /font-variant-numeric:tabular-nums/);
-  assert.match(noLineHtml, /box-shadow:inset 3px 0 0 var\(--success\)/);
+  assert.doesNotMatch(noLineHtml, /diff-number/);
+  assert.match(noLineHtml, /data-kind="added"/);
 
   // Oversized diffs fall back to plain text instead of tokenizing every line.
   const hugeRows = Array.from({ length: 1001 }, (_, i) => ({
@@ -134,9 +146,4 @@ test("step diffs match FileViewer modern gutter, syntax highlighting and contain
     assert.match(addHtml, /data-diff-note-side="old"/);
     assert.match(dropHtml, /data-diff-note-side="new"/);
   }
-
-  // Split threshold matches FileViewer's 720 px container width.
-  const source = await readFile(new URL("./MessageView.tsx", import.meta.url), "utf8");
-  assert.match(source, /const DIFF_SPLIT_MIN_WIDTH = 720;/);
-  assert.match(source, /setWide\(box\.offsetWidth >= DIFF_SPLIT_MIN_WIDTH\)/);
 });

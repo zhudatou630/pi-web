@@ -275,9 +275,9 @@ test("live Steps confirm agy dispatch only after the matching result is acknowle
   const waiting = { kind: "waiting_model" };
   const latched = { current: null };
   for (const [phase, results, expected] of [
-    [null, [], "agy subagent: Researcher"], [{ kind: "running_tools", tools: [{ id: "delegate", name: "agy_tool" }] }, [], "agy subagent: Researcher"],
-    [waiting, [{ ...ack, toolCallId: "other" }], "agy subagent: Researcher"],
-    [waiting, [ack], "Delegated to Researcher"], [waiting, [{ ...ack, isError: true }], "agy subagent: Researcher"],
+    [null, [], "agy sub-agent: Researcher"], [{ kind: "running_tools", tools: [{ id: "delegate", name: "agy_tool" }] }, [], "agy sub-agent: Researcher"],
+    [waiting, [{ ...ack, toolCallId: "other" }], "agy sub-agent: Researcher"],
+    [waiting, [ack], "Delegated to Researcher"], [waiting, [{ ...ack, isError: true }], "agy sub-agent: Researcher"],
   ]) {
     const summary = liveProcessSummary(message, phase, new Map(results.map((item) => [item.toolCallId, item])), t, false);
     assert.equal(latchedLiveProcessSummary(summary, true, latched, "Thinking"), expected);

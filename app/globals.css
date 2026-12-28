@@ -83,6 +83,9 @@ html { font-synthesis: none; }
   --warning: #965700;
   --warning-dot: #c27000;
   --success: #00723e;
+  /* Opaque: pinned line numbers lie over scrolled code. */
+  --diff-added: color-mix(in srgb, var(--success) 10%, var(--bg));
+  --diff-removed: color-mix(in srgb, var(--danger) 10%, var(--bg));
   --ui-radius: 0px;
   --motion-fast: 120ms;
   --motion-base: 180ms;
@@ -223,7 +226,9 @@ html.dark {
   .workspace-header-action:hover:not(:disabled, :active, :not(.workspace-panel-toggle):is([aria-pressed="true"], [aria-expanded="true"]))::before { background: var(--bg-hover); }
 }
 .workspace-header-action:disabled { cursor: default; opacity: 0.45; }
-.agents-badge { --badge-fill: var(--bg-selected); position: absolute; top: calc(50% - 11px); right: 4px; min-width: 11px; height: 11px; padding: 0 2px; border-radius: var(--ui-radius); background: var(--badge-fill); color: var(--text-dim); font-size: 10px; line-height: 11px; text-align: center; font-variant-numeric: tabular-nums; }
+/* The count is the glyph's second square: drawn over it, it left cut-off line ends. */
+.agents-top-bar-action:has(.agents-badge) svg path { display: none; }
+.agents-badge { --badge-fill: var(--bg-selected); position: absolute; top: calc(50% - 12px); left: 16px; min-width: 11px; height: 11px; padding: 0 2px; border-radius: var(--ui-radius); background: var(--badge-fill); color: var(--text-dim); font-size: 10px; line-height: 11px; text-align: center; font-variant-numeric: tabular-nums; }
 .agents-badge[data-state="running"] { --badge-fill: var(--text-dim); color: var(--bg); }
 .agents-badge[data-state="failed"] { --badge-fill: var(--danger); color: var(--bg); }
 .agents-badge[data-breathing] { animation: agents-badge-breathe 1.6s ease-in-out infinite; }
@@ -283,6 +288,27 @@ html.dark {
 .changes-counts { display: inline-flex; gap: 5px; flex-shrink: 0; font-size: 11px; font-variant-numeric: tabular-nums; }
 .changes-plus { color: var(--success); }
 .changes-minus { color: var(--danger); }
+/* Diff rows (components/DiffRows.tsx), in the file panel and in the chat's steps. */
+.diff-view { min-width: 100%; }
+.diff-view[data-nowrap] { width: max-content; }
+.diff-line { --diff-ground: var(--bg); display: flex; min-width: 0; background: var(--diff-ground); }
+.diff-line[data-kind="added"] { --diff-ground: var(--diff-added); }
+.diff-line[data-kind="removed"] { --diff-ground: var(--diff-removed); }
+.diff-line[data-kind="empty"], .diff-note[data-empty] { --diff-ground: var(--bg-well); background: var(--bg-well); }
+.diff-number { box-sizing: border-box; flex-shrink: 0; width: 40px; padding: 0 6px; background: var(--diff-ground); color: var(--text-dim); font-size: calc(11px + var(--chat-font-size-offset, 0px)); font-variant-numeric: tabular-nums; line-height: 1lh; text-align: right; user-select: none; }
+.diff-view[data-pinned] .diff-number { position: sticky; left: 0; z-index: 1; }
+.diff-view[data-pinned] .diff-number + .diff-number { left: 40px; }
+.diff-sign { flex-shrink: 0; width: 20px; color: var(--text-dim); text-align: center; white-space: pre; user-select: none; }
+.diff-line[data-kind="added"] .diff-sign { color: var(--success); }
+.diff-line[data-kind="removed"] .diff-sign { color: var(--danger); }
+.diff-code { flex: 1; min-width: 0; padding-right: 8px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-view[data-nowrap] .diff-code { flex: none; white-space: pre; }
+.diff-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.diff-pair > :first-child { border-right: 1px solid var(--border); }
+.diff-gap, .diff-note { padding: 3px 12px; color: var(--text-dim); font-family: var(--font-ui); font-size: calc(11px + var(--chat-font-size-offset, 0px)); }
+.diff-gap { background: var(--bg-well); overflow-wrap: anywhere; }
+.diff-gap code { font-family: var(--font-mono); }
+.diff-gap > span + code { margin-left: 12px; }
 .panel-view .file-search-row { position: sticky; top: 0; z-index: 2; padding: 6px 0; border-bottom: none; background: var(--bg); }
 .file-search-bar { display: flex; align-items: center; gap: 2px; }
 .file-tree-roots { animation: viewer-fade-in var(--motion-fast) var(--ease-out); }
@@ -381,10 +407,10 @@ div:first-child > .notes-group { margin-top: 0; }
 .sidebar-list-scroll .sidebar-section-row { padding-inline: 0; }
 .session-row-time { flex: none; min-width: 22px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .session-row-worktree { display: flex; align-items: center; flex-shrink: 0; margin: 0 3px 0 6px; color: var(--text-dim); }
-.session-row-project { flex: 0 1 auto; max-width: 70px; }
+.session-row-project { flex: 0 1 auto; max-width: 92px; }
 .session-row-project + .session-row-time { margin-left: 6px; }
 @supports (animation-timeline: scroll(self inline)) {
-  .session-row-project.fade-clip { mask-image: linear-gradient(to right, #000 calc(100% - var(--title-fade) * 10 / 24), transparent); }
+  .session-row-project.fade-clip { mask-image: linear-gradient(to right, #000 calc(100% - var(--title-fade) * 16 / 24), transparent); }
 }
 .session-search-backdrop { position: fixed; inset: 0; display: flex; align-items: flex-start; justify-content: center; padding-top: 14vh; background: rgba(0, 0, 0, 0.16); }
 .session-search-dialog { display: flex; flex-direction: column; width: min(600px, calc(100vw - 32px)); max-height: min(480px, calc(100dvh - 14vh - 16px)); overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--ui-radius); background: var(--bg); }

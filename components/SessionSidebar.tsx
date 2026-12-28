@@ -3049,7 +3049,7 @@ export function SessionItem({
             style={{
               // Titles first: the project name gives way before the title drops under a readable length.
               flex: "1 1 0",
-              minWidth: 88,
+              minWidth: 84,
               padding: 0,
               border: "none",
               background: "none",

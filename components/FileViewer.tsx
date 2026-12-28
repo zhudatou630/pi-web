@@ -42,7 +42,8 @@ import { FileFindBar, scrollIntoScroller } from "./FileFindBar";
 import { ImageViewer as ImageLightbox } from "./ImageViewer";
 import { ImagePreview } from "./ImagePreview";
 import { MarkdownMedia } from "./MarkdownMedia";
-import { isOneSidedDiff, parseUnifiedPatch, type SplitDiffCell } from "@/lib/patch";
+import { isOneSidedDiff, parseUnifiedPatch, type SplitDiffRow } from "@/lib/patch";
+import { DIFF_SPLIT_MIN_WIDTH, DiffGap, DiffRows, layoutDiffRows, useDiffPage } from "./DiffRows";
 import type { GitFileDiffResponse } from "@/lib/git-types";
 import { readTextChunks, type TextChunk } from "@/lib/text-chunk-reader";
 import { useI18n } from "@/hooks/useI18n";
@@ -130,8 +131,6 @@ const HTML_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
 // "Load more" reads to the end; past this size the whole file stays in page state, so ask first.
 const LOAD_ALL_CONFIRM_BYTES = 16 * 1024 * 1024;
 const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;
-// The viewer's own width, not the window's: a desktop panel can be as narrow as a phone.
-const DIFF_SPLIT_MIN_WIDTH = 720;
 const WATCH_CHANGE_DEBOUNCE_MS = 150;
 const FIND_SHORTCUT_LABEL = "Ctrl/⌘ F";
 const SOURCE_HIGHLIGHT_MAX_BYTES = 128 * 1024;
@@ -168,13 +167,6 @@ const FILE_PINNED_LINE_NUMBER_STYLE: CSSProperties = {
   position: "sticky",
   left: 0,
   zIndex: 1,
-};
-
-const FILE_DIFF_LINE_NUMBER_STYLE: CSSProperties = {
-  ...FILE_LINE_NUMBER_STYLE,
-  width: 40,
-  minWidth: 40,
-  paddingInline: 6,
 };
 
 type SourceCodeRendererProps = Parameters<NonNullable<SyntaxHighlighterProps["renderer"]>>[0] & {
@@ -394,29 +386,6 @@ function diffMetadataLines(patch: string): string[] {
   return patch.split(/\r?\n/).filter((line) => /^(?:similarity index|dissimilarity index|rename from|rename to|copy from|copy to|old mode|new mode|new file mode|deleted file mode|Binary files|Submodule )/.test(line));
 }
 
-// shortcut: per-line tokens lose multiline comment/template state; tokenize both file versions if needed.
-const DiffLineCode = memo(function DiffLineCode({ text, language, isDark, wrapLines }: {
-  text: string; language: string; isDark: boolean; wrapLines: boolean;
-}) {
-  return (
-    <SyntaxHighlighter
-      language={language}
-      style={isDark ? darkCodeTheme : lightCodeTheme}
-      PreTag="span"
-      CodeTag="span"
-      wrapLongLines={wrapLines}
-      customStyle={{
-        margin: 0, padding: 0, border: 0, backgroundColor: "transparent",
-        display: "inline", overflow: "visible", fontFamily: "inherit",
-        fontSize: "inherit", lineHeight: "inherit", whiteSpace: "inherit", overflowWrap: "inherit",
-      }}
-      codeTagProps={{ style: { fontFamily: "inherit", fontSize: "inherit", lineHeight: "inherit" } }}
-    >
-      {text || "\u00a0"}
-    </SyntaxHighlighter>
-  );
-});
-
 export function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, language = "text", prismReady = false, isDark = false }: {
   patch: string; split: boolean; onSplitChange: (split: boolean) => void; wrapLines: boolean;
   language?: string; prismReady?: boolean; isDark?: boolean;
@@ -424,23 +393,19 @@ export function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, l
   const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
   const wrapLines = split || preferWrap;
-  const diff = useMemo(() => parseUnifiedPatch(patch)?.flatMap((file) => file.rows) ?? [], [patch]);
+  const diff = useMemo(() => {
+    const files = parseUnifiedPatch(patch) ?? [];
+    // Git reports a renamed and rewritten file as two: name each, or they read as one change.
+    return files.flatMap((file): SplitDiffRow[] => files.length > 1
+      ? [{ type: "hunk", text: "", context: file.newPath ?? file.oldPath }, ...file.rows] : file.rows);
+  }, [patch]);
   const oneSided = useMemo(() => isOneSidedDiff(diff), [diff]);
   const metadata = useMemo(() => diffMetadataLines(patch), [patch]);
-  const lineCount = useMemo(() => diff.reduce((n, row) => n + (row.type === "line" && row.left.type === "removed" && row.right.type === "added" ? 2 : 1), 0), [diff]);
-  const [page, setPage] = useState({ patch, limit: 400 });
-  const limit = page.patch === patch ? page.limit : 400;
-  const total = metadata.length + (split ? diff.length : lineCount);
-  const shown = total > 800 ? Math.min(limit, total) : total;
-  let remaining = shown - metadata.length;
-  const pinLineNumbers = lineCount <= SOURCE_HIGHLIGHT_MAX_LINES;
-  const highlight = prismReady && language !== "text" && pinLineNumbers && patch.length <= SOURCE_HIGHLIGHT_MAX_BYTES && new TextEncoder().encode(patch).byteLength <= SOURCE_HIGHLIGHT_MAX_BYTES;
-  const oldLineNumberStyle: CSSProperties = pinLineNumbers
-    ? { ...FILE_DIFF_LINE_NUMBER_STYLE, position: "sticky", left: 0, zIndex: 1 }
-    : FILE_DIFF_LINE_NUMBER_STYLE;
-  const newLineNumberStyle: CSSProperties = pinLineNumbers
-    ? { ...oldLineNumberStyle, left: 40 }
-    : FILE_DIFF_LINE_NUMBER_STYLE;
+  const rows = useMemo(() => layoutDiffRows(diff, split), [diff, split]);
+  const { shown, controls } = useDiffPage(patch, metadata.length + rows.length);
+  // shortcut: cap sticky cells at 1,000 rows; virtualize before pinning larger views.
+  const pinNumbers = rows.length <= SOURCE_HIGHLIGHT_MAX_LINES;
+  const highlight = prismReady && language !== "text" && pinNumbers && patch.length <= SOURCE_HIGHLIGHT_MAX_BYTES && new TextEncoder().encode(patch).byteLength <= SOURCE_HIGHLIGHT_MAX_BYTES;
 
   const hasChanges = metadata.length > 0 || diff.some((row) => row.type === "line" && (row.left.type === "removed" || row.right.type === "added"));
   // Measure the viewer's scroller (this view's parent) before the first paint, by its border box:
@@ -465,84 +430,17 @@ export function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, l
     );
   }
 
-  function cell(line: SplitDiffCell, oldLineNo: number | null, newLineNo: number | null, key: string) {
-    const added = line.type === "added";
-    const removed = line.type === "removed";
-    const color = added ? "var(--success)" : removed ? "var(--danger)" : "var(--text-dim)";
-    // Filler cells and the column divider match the chat's split patch cards.
-    const background = added ? "color-mix(in srgb, var(--success) 12%, transparent)"
-      : removed ? "color-mix(in srgb, var(--danger) 14%, transparent)"
-      : line.type === "empty" ? "var(--bg-well)" : "transparent";
-    return (
-      <div key={key} className="file-diff-line" style={{ display: "flex", minWidth: "100%", background, ...(split && key === "left" ? { borderRight: "1px solid var(--border)" } : {}) }}>
-        {/* Pin the change bar along with the first gutter. */}
-        <span style={added || removed ? { ...oldLineNumberStyle, boxShadow: `inset 3px 0 0 ${color}` } : oldLineNumberStyle}>
-          {split ? line.lineNo : oldLineNo}
-        </span>
-        {!split && <span style={newLineNumberStyle}>{newLineNo}</span>}
-        <span style={{ minWidth: 16, padding: "0 6px", color, userSelect: "none", flexShrink: 0 }}>
-          {added ? "+" : removed ? "-" : " "}
-        </span>
-        <span className="file-diff-line-content" style={{
-          ...(wrapLines ? { flex: 1, minWidth: 0, overflowWrap: "anywhere" } : { flexShrink: 0 }),
-          padding: "0 8px 0 0", whiteSpace: wrapLines ? "pre-wrap" : "pre", color: "var(--text)",
-        }}>
-          {highlight && line.type !== "empty"
-            ? <DiffLineCode text={line.text} language={language} isDark={isDark} wrapLines={wrapLines} />
-            : (line.text || "\u00a0")}
-        </span>
-      </div>
-    );
-  }
-
   return (
     <div
       ref={rootRef}
-      className="file-diff-view"
-      style={{
-        width: wrapLines ? "100%" : "max-content",
-        minWidth: "100%",
-        ...FILE_CODE_STYLE,
-      }}
+      className="diff-view"
+      data-nowrap={!wrapLines || undefined}
+      data-pinned={pinNumbers || undefined}
+      style={FILE_CODE_STYLE}
     >
-      {metadata.slice(0, shown).map((line, lineIndex) => (
-        <div key={`${lineIndex}:${line}`} style={{ padding: "2px 12px", color: "var(--text-muted)", background: "var(--bg-well)", borderBottom: "1px solid var(--border)" }}>
-          {line}
-        </div>
-      ))}
-      {diff.slice(0, Math.max(0, remaining)).flatMap((row, lineIndex) => {
-          if (remaining <= 0) return [];
-          remaining -= 1;
-          if (row.type === "hunk") {
-            return (
-              <div key={`hunk-${lineIndex}`} style={{ padding: "2px 12px", color: "var(--accent)", background: "var(--bg-well)", borderBlock: "1px solid var(--border)" }}>
-                {row.text}
-              </div>
-            );
-          }
-          const { left, right } = row;
-          if (split) return (
-            <div key={lineIndex} style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
-              {cell(left, left.lineNo, null, "left")}
-              {cell(right, null, right.lineNo, "right")}
-            </div>
-          );
-          if (left.type === "context") return cell(right, left.lineNo, right.lineNo, `${lineIndex}`);
-          const paired = left.type === "removed" && right.type === "added";
-          const showAddition = right.type === "added" && (!paired || remaining > 0);
-          if (paired) remaining -= 1;
-          return [
-            ...(left.type === "removed" ? [cell(left, left.lineNo, null, `old-${lineIndex}`)] : []),
-            ...(showAddition ? [cell(right, null, right.lineNo, `new-${lineIndex}`)] : []),
-          ];
-      })}
-      {shown < total && (
-        <div style={{ fontFamily: "var(--font-ui)", padding: "4px 8px" }}>
-          <span>{t("diff.linesShown", { shown, total })}</span>{" "}
-          <button type="button" className="file-viewer-mode-button" onClick={() => setPage({ patch, limit: shown + 400 })}>{t("diff.showMore")}</button>
-          <button type="button" className="file-viewer-mode-button" onClick={() => setPage({ patch, limit: total })}>{t("diff.showAll")}</button>
-        </div>
-      )}
+      {metadata.slice(0, shown).map((line, index) => <DiffGap key={index}>{line}</DiffGap>)}
+      <DiffRows rows={rows.slice(0, Math.max(0, shown - metadata.length))} split={split} language={language} highlight={highlight} isDark={isDark} />
+      {controls}
     </div>
   );
 }

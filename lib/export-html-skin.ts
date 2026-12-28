@@ -204,8 +204,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--text); outl
 .markdown-content blockquote { border-left-width: 2px; font-style: normal; }
 .markdown-content table { display: block; max-width: 100%; overflow-x: auto; font-size: calc(13px + var(--chat-font-size-offset)); }
 .markdown-content th { font-weight: 600; background: none; }
-.diff-added { background: color-mix(in srgb, var(--success) 7%, transparent); }
-.diff-removed { background: color-mix(in srgb, var(--danger) 7%, transparent); }
+.diff-added { background: color-mix(in srgb, var(--success) 10%, var(--bg)); }
+.diff-removed { background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }
 .hljs-addition { color: var(--success); }
 .hljs-deletion { color: var(--danger); }
 .hljs-emphasis, .hljs-strong { font-style: normal; font-weight: 400; }
