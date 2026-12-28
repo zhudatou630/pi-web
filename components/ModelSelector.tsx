@@ -44,8 +44,6 @@ interface ModelSelectorProps {
 const MODEL_OPTION_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 // Room the effort flyout needs beside the list before it flips to the other side.
 const FLYOUT_SPACE = 150;
-// Height of the flyout's "Thinking" caption (.menu-surface-label plus its top padding).
-const FLYOUT_CAPTION = 18;
 
 function compareModelOptions(a: ModelSelectorOption, b: ModelSelectorOption): number {
   return MODEL_OPTION_COLLATOR.compare(a.provider, b.provider)
@@ -419,8 +417,7 @@ export const ModelSelector = memo(function ModelSelector({
             viewportHeight: document.documentElement.clientHeight,
             visible: window.visualViewport,
             estimatedWidth: FLYOUT_SPACE,
-            estimatedHeight: FLYOUT_CAPTION + 8 + openLevels!.length * 26,
-            topOffset: FLYOUT_CAPTION,
+            estimatedHeight: 8 + openLevels!.length * 26,
             minWidth: 140,
             zIndex: 501,
           })
@@ -523,7 +520,6 @@ export const ModelSelector = memo(function ModelSelector({
                 style={flyoutStyle}
                 onMouseLeave={() => setEffortActive(-1)}
               >
-                <div className="menu-surface-label model-selector-flyout-label">{t("modelSelector.thinking")}</div>
                 {effortList(effortOption!, openLevels!)}
               </div>
             )}

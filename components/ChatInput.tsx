@@ -2139,7 +2139,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (!contextUsage || contextUsage.contextWindow <= 0) return null;
     const windowTokens = contextUsage.contextWindow;
     const tokens = contextUsage.tokens;
-    // Reading unknown (right after a compaction): empty gauge, "?" tokens; the pill still opens the panel.
+    // Reading unknown (right after a compaction): empty ring, "?" tokens; the pill still opens the panel.
     const percent = contextPercent ?? 0;
     const isHigh = percent >= 85;
     const isWarning = percent >= 70 && !isHigh;
@@ -2170,12 +2170,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         data-top-panel-trigger={onOpenSessionStats ? "session" : undefined}
         aria-controls={onOpenSessionStats ? "workspace-top-panel" : undefined}
       >
-        <svg width="14" height="8" viewBox="0 0 14 8" fill="currentColor" shapeRendering="crispEdges" aria-hidden="true">
-          {[0, 1, 2, 3, 4].map((cell) => (
-            <rect key={cell} x={cell * 3} width="2" height="8" opacity={cell < Math.ceil(percent / 20) ? undefined : 0.3} />
-          ))}
+        {/* A ring drawn square: it fills clockwise from the top and closes when the window is full. */}
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" aria-hidden="true">
+          <path d="M6 1H11V11H1V1Z" strokeWidth="2" opacity="0.3" />
+          <path d="M6 1H11V11H1V1Z" strokeWidth="2" pathLength="100" strokeDasharray={`${Math.min(100, percent)} 100`} />
         </svg>
-        {/* A bare gauge at rest; the percentage appears with the warning color (docs/ui.md, Composer). */}
+        {/* A bare ring at rest; the percentage appears with the warning color (docs/ui.md, Composer). */}
         {(isWarning || isHigh) && <span>{Math.round(percent)}%</span>}
       </button>
     );
@@ -2434,7 +2434,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       />}
       <div className={compact ? undefined : "chat-input-column"} style={{ maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
         {attention}
-        {/* Near the limit, what the bare gauge cannot say gets one line where what needs you sits. */}
+        {/* Near the limit, what the bare ring cannot say gets one line where what needs you sits. */}
         {contextNearFull && onCompact && !contextTrayDismissed && !isCompacting && (
           <div role="status" className="composer-attention run-error-tray">
             <span className="run-error-tag">{Math.round(contextPercent ?? 0)}%</span>

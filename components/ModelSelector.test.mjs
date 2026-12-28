@@ -217,7 +217,7 @@ test("fine pointer: hovering a row opens its effort list beside the menu, level 
   const flyout = state.find((node) => node.props["aria-label"] === "modelSelector.thinking")[0];
   assert.ok(flyout, "flyout shown");
   assert.equal(flyout.props.style.left, 214);
-  assert.equal(flyout.props.style.top, 278, "its first level is level with the row");
+  assert.equal(flyout.props.style.top, 295, "its first level is level with the row");
   assert.equal(state.options().length, 6, "the model list stays while the flyout shows its levels");
   state.act(() => state.options()[2].props.onPointerEnter({ nativeEvent: { pointerType: "mouse" } }));
   assert.equal(state.find((node) => node.props["aria-label"] === "modelSelector.thinking").length, 0, "a row without levels closes it");
@@ -232,7 +232,7 @@ test("Safari pinch zoom: the effort flyout anchors to the layout viewport, not t
   state.resizeViewport(540, 340);
   state.act(() => state.options()[1].props.onPointerEnter({ nativeEvent: { pointerType: "mouse" } }));
   const flyout = state.find((node) => node.props["aria-label"] === "modelSelector.thinking")[0];
-  assert.equal(flyout.props.style.bottom, 800 - 326 - 4);
+  assert.equal(flyout.props.style.bottom, 800 - 326 - 5);
 });
 
 test("a hover-opened flyout leaves the arrow keys on the models until → enters it", (t) => {

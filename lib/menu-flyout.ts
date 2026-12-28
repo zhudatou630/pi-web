@@ -39,8 +39,6 @@ export interface ComputeFlyoutStyleOptions {
   estimatedWidth?: number;
   /** Approximate flyout height used to decide whether to align from the row's bottom instead. */
   estimatedHeight?: number;
-  /** Extra top inset above the first item (e.g. a group caption inside the flyout). */
-  topOffset?: number;
   gap?: number;
   margin?: number;
   minWidth?: number;
@@ -61,7 +59,6 @@ export function computeFlyoutStyle({
   visible,
   estimatedWidth = 160,
   estimatedHeight = 140,
-  topOffset = 0,
   gap = 4,
   margin = 8,
   minWidth = 140,
@@ -80,9 +77,10 @@ export function computeFlyoutStyle({
     ? { left: Math.max(left + margin, panel.right + gap), maxWidth: Math.max(minWidth, spaceRight) }
     : { right: Math.max(viewportWidth - right + margin, viewportWidth - panel.left + gap), maxWidth: Math.max(minWidth, spaceLeft) };
 
-  const idealTop = row.top - 4 - topOffset;
+  // The first item level with the row: past the surface's 1px frame and 4px padding.
+  const idealTop = row.top - 5;
   const vertical: CSSProperties = idealTop + estimatedHeight > bottom - margin
-    ? { bottom: Math.max(viewportHeight - bottom + margin, viewportHeight - row.bottom - 4) }
+    ? { bottom: Math.max(viewportHeight - bottom + margin, viewportHeight - row.bottom - 5) }
     : { top: Math.max(top + margin, idealTop) };
 
   return {

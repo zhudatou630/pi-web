@@ -167,18 +167,14 @@ test("keeps the main composer compact in idle and streaming states", () => {
   }
 });
 
-test("shows context as a bare five-cell gauge that gains its percentage and color past 70% (readings in the tooltip)", () => {
+test("shows context as a bare square ring that gains its percentage and color past 70% (readings in the tooltip)", () => {
   const render = (percent, tokens) => renderInput({ contextUsage: { percent, contextWindow: 872000, tokens }, cacheHitRate: 98, onOpenSessionStats() {} });
   const low = render(17, 150000).match(/<button[^>]*data-top-panel-trigger="session"[\s\S]*?<\/button>/)?.[0];
   assert.ok(low);
   assert.match(low, /class="composer-btn chat-input-context"/);
-  const filledCells = (percent) => {
-    const cells = render(percent, percent * 8720).match(/<rect [^>]*width="2" height="8"[^>]*>/g) ?? [];
-    assert.equal(cells.length, 5);
-    return cells.filter((cell) => !cell.includes("opacity")).length;
-  };
-  assert.deepEqual([0, 0.4, 17, 20, 21, 72, 100, 130].map(filledCells), [0, 1, 1, 1, 2, 4, 5, 5]);
-  // At rest only the gauge: no tokens, cache, timing or cost in the dock (docs/ui.md, Composer).
+  const filled = (percent) => render(percent, percent * 8720).match(/pathLength="100" stroke-dasharray="([\d.]+) 100"/)?.[1];
+  assert.deepEqual([0, 0.4, 17, 72, 100, 130].map(filled), ["0", "0.4", "17", "72", "100", "100"]);
+  // At rest only the ring: no tokens, cache, timing or cost in the dock (docs/ui.md, Composer).
   assert.doesNotMatch(low, /<span>|<ellipse|chat-input-context-cache/);
   assert.match(low, /title="Context usage: 150k \/ 872k \(17\.0%\)[^"]*Avg cache hit rate: 98\.0%"/);
   const withCost = renderInput({
@@ -859,7 +855,7 @@ test("keeps queued prompts as a quiet row inside the composer card", () => {
   assert.match(two, />follow-up<\/span>/);
 });
 
-test("the dock ends in the gauge, a near-full line above", () => {
+test("the dock ends in the ring, a near-full line above", () => {
   const render = (percent) => renderInput({
     onCompact() {},
     contextUsage: { percent, contextWindow: 1000000, tokens: percent * 10000 },

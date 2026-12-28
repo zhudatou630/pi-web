@@ -15,7 +15,7 @@ The lineage is Omarchy's own apps: one window, flat, square, driven by type rath
    - links in prose, and code or terminal output;
    - data: usage charts are steps of `--accent`.
 5. **Across is underlined, down is filled.** A choice in a horizontal set (chat tabs, panel views, file tabs, Source/Preview/Diff, segmented settings) is `--text` with a 1px ink underline at the bottom of its bar; the others are `--text-muted`, and hover only brightens the text. A choice in a vertical list (sessions, files, settings nav) is a full-row `--bg-selected` block; hover is `--bg-hover`. Menus mark the current choice with an ink check and keep the fill for the pointer or keyboard cursor. Never underline and fill together. An underline is as wide as its words where nothing else sets the width, and only ever means “chosen”: data bars are blocks beside their label (8px or taller), never a line under it. Rows of a data table are not choices: hover brightens their text.
-6. **State is a pixel.** A mark without text (session state, unsent draft, disconnected watch) is a 6px square, and the context gauge is a row of cells: whole pixels, the wordmark's own unit. Color and breathing carry the meaning. A badge with a number or letter keeps its size and only loses its corners.
+6. **State is a pixel.** A mark without text (session state, unsent draft, disconnected watch) is a 6px square, on whole pixels, the wordmark's own unit. The context ring is square too: 2px, filling clockwise from the top. Color and breathing carry the meaning. A badge with a number or letter keeps its size and only loses its corners.
 
 ## Tokens
 
