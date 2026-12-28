@@ -111,12 +111,13 @@ import {
 } from "@/lib/browser-notifications";
 import { isPushOptedOut, setupPushSubscription } from "@/lib/push-client";
 
-function pathForChatMention(path: string, sourceCwd?: string, targetCwd?: string | null): string {
+/** A path relative to `sourceCwd` as the focused chat reads it: relative inside its cwd (List view browses a subfolder), else absolute. */
+export function pathForChatMention(path: string, sourceCwd?: string, targetCwd?: string | null): string {
   if (!sourceCwd || !targetCwd) return path;
   const source = normalizeFilePathSlashes(sourceCwd).replace(/\/$/, "");
   const target = normalizeFilePathSlashes(targetCwd).replace(/\/$/, "");
   if (source === target || path.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(path)) return path;
-  return joinFilePath(sourceCwd, path);
+  return getRelativeFilePath(joinFilePath(sourceCwd, path), targetCwd);
 }
 import { getInitialNavigation, withoutCwdParameter } from "@/lib/initial-navigation";
 import { missingCwdFromBody } from "@/lib/missing-cwd";

@@ -243,6 +243,13 @@ test("file name sorting groups symbols/numbers/Latin before Han and sorts Han by
   );
 });
 
+test("an inserted path is relative inside the chat's cwd, also from a List subfolder, else absolute", () => {
+  assert.equal(shell.pathForChatMention("a.ts", "/repo", "/repo"), "a.ts");
+  assert.equal(shell.pathForChatMention("a.ts", "/repo/src/lib", "/repo"), "src/lib/a.ts");
+  assert.equal(shell.pathForChatMention("a.ts", "C:\\repo\\src", "C:\\repo"), "src/a.ts");
+  assert.equal(shell.pathForChatMention("a.ts", "/repo-two", "/repo"), "/repo-two/a.ts");
+});
+
 test("an open file docks the project tree, a diff the changes list; none for other tabs or phones", () => {
   assert.deepEqual(panelDockFor({ filePath: "/a/x.ts", cwd: "/a" }, "/a", false), { view: "files", cwd: "/a" });
   assert.deepEqual(panelDockFor({ filePath: "/a/x.ts", cwd: "/a", initialDisplayMode: "diff" }, "/a", false), { view: "changes", cwd: "/a" });
