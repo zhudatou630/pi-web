@@ -104,7 +104,7 @@ export function SettingsLinkRow({ label, description, muted = false, title, onOp
 export function SettingsBackLink({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <button type="button" data-settings-back className="settings-back-link" onClick={onClick}>
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
       {label}
     </button>
   );
@@ -114,7 +114,7 @@ export function SettingsBackLink({ label, onClick }: { label: string; onClick: (
 export function SettingsSearch({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) {
   return (
     <label className="settings-search-field">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
       <input type="search" value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} aria-label={placeholder} />
     </label>
   );
@@ -265,7 +265,7 @@ export function SaveButton({ saving, savedOk, disabled, savingLabel, saveLabel, 
 }) {
   const { t } = useI18n();
   return <ConfigButton {...props} variant="primary" disabled={disabled || saving || savedOk} className={savedOk ? "is-success" : undefined}>
-    {savedOk && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="config-button-success-icon"><polyline points="20 6 9 17 4 12" /></svg>}
+    {savedOk && <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" className="config-button-success-icon"><polyline points="20 6 9 17 4 12" /></svg>}
     <span>{savedOk ? t("i18n.saved") : saving ? savingLabel ?? t("i18n.saving") : saveLabel ?? t("i18n.save")}</span>
   </ConfigButton>;
 }

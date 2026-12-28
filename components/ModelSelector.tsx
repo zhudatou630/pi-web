@@ -373,7 +373,7 @@ export const ModelSelector = memo(function ModelSelector({
         }}
       >
         {busy ? (
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" style={{ animation: "spin 0.8s linear infinite", display: "block", flexShrink: 0, transform: "translateY(-1px)" }} aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" className="spinner" style={{ display: "block", flexShrink: 0, transform: "translateY(-1px)" }} aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36" />
           </svg>
         ) : null}
@@ -381,7 +381,7 @@ export const ModelSelector = memo(function ModelSelector({
         {/* Match the menu's display label (e.g. Medium, Extra) so the trigger and picker agree. */}
         {currentLevel && <span className="model-selector-trigger-level">{levelLabel(currentLevel)}</span>}
         {variant === "field" && (
-          <svg className="select-trigger-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg className="select-trigger-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
             <path d="m6 9 6 6 6-6" />
           </svg>
         )}
@@ -455,7 +455,7 @@ export const ModelSelector = memo(function ModelSelector({
                 {drilled ? (
                   <>
                     <button type="button" className="menu-surface-item chat-input-menu-back" onClick={closeEffort}>
-                      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
                         <path d="M6 2.5 3.5 5 6 7.5" />
                       </svg>
                       <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{effortOption!.name}</span>
@@ -563,7 +563,7 @@ function ModelOptionButton({ id, active, highlighted, label, level, hasEffort = 
           {level && <span className="model-selector-level">{level}</span>}
           {/* One trailing mark: the check on the current model, a chevron on the others. */}
           {active ? <MenuCheck checked /> : (
-            <svg className="chat-input-menu-chevron" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg className="chat-input-menu-chevron" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
               <path d="M4 2.5 6.5 5 4 7.5" />
             </svg>
           )}

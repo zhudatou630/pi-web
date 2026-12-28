@@ -66,21 +66,21 @@ function StatusIcon({ status }: { status: SubagentSessionStatus }) {
   }
   if (status === "failed") {
     return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true">
         <circle cx="12" cy="12" r="9" /><path d="m9 9 6 6M15 9l-6 6" />
       </svg>
     );
   }
   if (status === "queued") {
     return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
         <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
       </svg>
     );
   }
   if (status === "aborted" || status === "interrupted") {
     return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true">
         <circle cx="12" cy="12" r="9" /><path d="M9 9h6v6H9z" />
       </svg>
     );
@@ -148,14 +148,14 @@ function AgentRow({
     >
       <span style={{ display: "grid", placeItems: "center" }}>
         {main ? (
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(14)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="16" rx="2" />
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(14)} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" />
             <path d="M3 9h18" />
           </svg>
         ) : side ? (
           // The selection toolbar's Side chat glyph.
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(14)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M6 3v12M18 9a9 9 0 0 1-9 9" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" />
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(14)} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
+            <path d="M6 3v12M18 9v9H9" /><rect x="15" y="3" width="6" height="6" /><rect x="3" y="15" width="6" height="6" />
           </svg>
         ) : (
           <SubagentIcon size={14} />
@@ -195,11 +195,11 @@ function AgentRow({
             title={t(side ? "agentSwitcher.deleteSideChat" : "agentSwitcher.deleteSubagent")}
             aria-label={`${t(side ? "agentSwitcher.deleteSideChat" : "agentSwitcher.deleteSubagent")}: ${primary}`}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(13)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(13)} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
               <polyline points="3 6 5 6 21 6" />
-              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M19 6l-1 16H6L5 6" />
               <path d="M10 11v6M14 11v6" />
-              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+              <path d="M9 6V3h6v3" />
             </svg>
           </button>
         )}

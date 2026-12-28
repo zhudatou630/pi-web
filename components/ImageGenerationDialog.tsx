@@ -143,7 +143,7 @@ export function ImageGenerationDialog({ config, edit, editPreviewUrl, initialSou
       <div
         onDragOver={(event) => { if (canAttachSource && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
         onDrop={(event) => { if (canAttachSource && attachSource(event.dataTransfer.files)) event.preventDefault(); }}
-        className="flex max-h-[min(92dvh,100%)] w-full max-w-full flex-col overflow-hidden rounded-t-[16px] border border-border bg-[var(--bg-elevated)] [box-shadow:var(--ui-shadow-dialog)] sm:max-h-[calc(100dvh-2rem)] sm:w-[480px] sm:rounded-[var(--ui-radius-xl)]"
+        className="flex max-h-[min(92dvh,100%)] w-full max-w-full flex-col overflow-hidden border border-[var(--border-strong)] bg-[var(--bg)] sm:max-h-[calc(100dvh-2rem)] sm:w-[480px]"
         onKeyDown={(event) => {
           if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
             event.preventDefault();
@@ -152,12 +152,12 @@ export function ImageGenerationDialog({ config, edit, editPreviewUrl, initialSou
         }}
       >
         <div className="flex justify-center pt-2 sm:hidden" aria-hidden="true">
-          <div className="h-1 w-10 rounded-full bg-border" />
+          <div className="h-1 w-10 bg-border" />
         </div>
         <header className="flex h-10 shrink-0 items-center px-4 sm:h-11">
           <h2 id="image-generation-title" className="text-[14px] font-semibold text-text">{editing ? t("image.editTitle") : t("image.title")}</h2>
           <button type="button" onClick={onClose} className="ghost-icon-button ml-auto" title={t("trust.cancel")} aria-label={t("trust.cancel")}>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
           </button>
         </header>
 
@@ -185,7 +185,7 @@ export function ImageGenerationDialog({ config, edit, editPreviewUrl, initialSou
             onChange={(event) => setPrompt(event.target.value)}
             onPaste={(event) => { if (canAttachSource && attachSource(event.clipboardData.files)) event.preventDefault(); }}
             placeholder={editing ? t("image.editPromptPlaceholder") : t("image.promptPlaceholder")}
-            className="image-generation-prompt w-full resize-none rounded-[10px] border-0 bg-[var(--ui-field-bg)] [box-shadow:var(--ui-field-edge)] px-3 py-2.5 leading-[1.5] text-text outline-none placeholder:text-text-dim focus:[box-shadow:var(--ui-field-ring)]"
+            className="image-generation-prompt w-full resize-none border-0 bg-[var(--ui-field-bg)] [box-shadow:var(--ui-field-edge)] px-3 py-2.5 leading-[1.5] text-text outline-none placeholder:text-text-dim focus:[box-shadow:var(--ui-field-ring)]"
             style={{ fontFamily: "var(--font-chat)", fontSize: "var(--chat-content-font-size, 14px)" }}
           />
         </div>
@@ -195,7 +195,7 @@ export function ImageGenerationDialog({ config, edit, editPreviewUrl, initialSou
             {canAttachSource ? (
               <>
                 <button type="button" onClick={() => fileInputRef.current?.click()} className="ghost-icon-button" title={t("image.addSource")} aria-label={t("image.addSource")}>
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" /></svg>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><rect x="3" y="3" width="18" height="18" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" /></svg>
                 </button>
                 <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={(event) => { attachSource(event.target.files ?? []); event.target.value = ""; }} />
               </>

@@ -185,7 +185,8 @@ export function QuoteSelectionPopover({ messageContentRef, scrollContainerRef, o
       ref={quotePopoverRef}
       role={quoteInputOpen ? "dialog" : "toolbar"}
       aria-label={t(quoteInputOpen ? "chat.newQuoteChat" : "chat.askSelection")}
-      className="popover-surface"
+      // Important: `.popover-surface` is unlayered CSS and beats utilities. The compact composer has no frame of its own.
+      className={quoteInputOpen ? "popover-surface focus-within:border-[var(--text)]!" : "popover-surface"}
       style={{
         position: "fixed",
         top: 0,
@@ -210,7 +211,7 @@ export function QuoteSelectionPopover({ messageContentRef, scrollContainerRef, o
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600 }}>{t("chat.askInNewChat")}</span>
             <button type="button" className="file-viewer-icon-button" title={t("i18n.close")} aria-label={t("i18n.close")} disabled={quoteSubmitting} onClick={closeQuotedSelection} style={{ border: "none" }}>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
             </button>
           </div>
           <ChatInput
@@ -226,27 +227,27 @@ export function QuoteSelectionPopover({ messageContentRef, scrollContainerRef, o
       ) : <>
       <button
         type="button"
-        className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[4px] border-0 bg-transparent px-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+        className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 border-0 bg-transparent px-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-selected)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text)]"
         title={t("chat.askInCurrent")}
         aria-label={t("chat.askInCurrent")}
         onPointerDown={(event) => event.preventDefault()}
         onClick={askSelectionHere}
       >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="square" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>
         <span>{t("chat.askInCurrent")}</span>
       </button>
       {onAskInSideChat && (
         <button
           type="button"
-          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[4px] border-0 bg-transparent px-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 border-0 bg-transparent px-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-selected)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text)]"
           // The tooltip says what the panel no longer spells out: the question goes to a read-only copy beside this chat.
           title={t("chat.sideChatHint")}
           aria-label={t("chat.askInNewChat")}
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => { setQuoteInputOpen(true); window.getSelection()?.removeAllRanges(); }}
         >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M6 3v12M18 9a9 9 0 0 1-9 9" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" />
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
+            <path d="M6 3v12M18 9v9H9" /><rect x="15" y="3" width="6" height="6" /><rect x="3" y="15" width="6" height="6" />
           </svg>
           <span>{t("chat.askInNewChat")}</span>
         </button>

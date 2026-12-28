@@ -4,9 +4,8 @@ import type { MessageKey } from "@/lib/i18n/types";
 import { memo, useContext, useState, useRef, useEffect, useLayoutEffect, useMemo, useId, type CSSProperties, type ReactNode } from "react";
 import { parseStreamingJson } from "@earendil-works/pi-ai";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
-import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
 import ReactMarkdown from "react-markdown";
-import { lightCodeTheme } from "@/lib/code-theme";
+import { darkCodeTheme, lightCodeTheme } from "@/lib/code-theme";
 import { MarkdownBody } from "./MarkdownBody";
 import { ImageGallery } from "./ImageGallery";
 import { ImageThumbs } from "./ImageThumbs";
@@ -114,8 +113,7 @@ function SafeMarkdownBody({ children, className, ...props }: React.ComponentProp
           margin: "4px 0",
           padding: "7px 10px",
           border: "1px solid var(--border)",
-          borderRadius: 6,
-          background: "var(--bg-panel)",
+          background: "var(--bg-well)",
           color: "var(--text-muted)",
           cursor: "pointer",
           fontSize: 12,
@@ -509,10 +507,9 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
           style={{
             flex: 1,
             minWidth: 0,
-            background: "var(--user-bg)",
+            background: "var(--bg-well)",
             // Borderless: the tint separates it; editing adds a state ring (transparent at rest, so no shift).
-            border: `1px solid ${isEditing ? "var(--accent)" : "transparent"}`,
-            borderRadius: 6,
+            border: `1px solid ${isEditing ? "var(--text)" : "transparent"}`,
             padding: "6px 11px",
             fontSize: "calc(14px + var(--chat-font-size-offset, 0px))",
             lineHeight: 1.58,
@@ -549,7 +546,7 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
                         background: "none",
                         border: "none",
                         cursor: "pointer",
-                        color: "var(--accent)",
+                        color: "var(--text)",
                         fontFamily: "var(--font-chat)",
                         fontSize: "calc(12px + var(--chat-font-size-offset, 0px))",
                         textAlign: "left",
@@ -565,9 +562,10 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
                         fill="none"
                         stroke="currentColor"
                         strokeWidth="2.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        style={{ flexShrink: 0, opacity: 0.75, transform: isExpanded ? "rotate(180deg)" : "none", transition: "transform var(--motion-fast)" }}
+                        strokeLinecap="square"
+                        strokeLinejoin="miter"
+                        className="transition-transform ease-out motion-reduce:transition-none"
+                        style={{ flexShrink: 0, opacity: 0.75, transform: isExpanded ? "rotate(180deg)" : "none" }}
                         aria-hidden="true"
                       >
                         <polyline points="6 9 12 15 18 9" />
@@ -666,7 +664,7 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
                 >
                   <Icon size={12}>
                     <polyline points="15 10 20 15 15 20" />
-                    <path d="M4 4v7a4 4 0 0 0 4 4h12" />
+                    <path d="M4 4v11h16" />
                   </Icon>
                 </button>
               )}
@@ -694,9 +692,9 @@ function UserMessageView({ message, cwd, onOpenFile, forkEntryId, onFork, forkin
                 >
                   <Icon size={12}>
                     <line x1="6" y1="3" x2="6" y2="15" />
-                    <circle cx="18" cy="6" r="3" />
-                    <circle cx="6" cy="18" r="3" />
-                    <path d="M18 9a9 9 0 0 1-9 9" />
+                    <rect x="15" y="3" width="6" height="6" />
+                    <rect x="3" y="15" width="6" height="6" />
+                    <path d="M18 9v9H9" />
                   </Icon>
                 </button>
               )}
@@ -760,7 +758,7 @@ function TranscriptMarker({ icon, text, meta, title, onClick, expanded = false, 
           : <span title={title}>{label}</span>}
         {onToggle && (
           <button type="button" className="chat-marker-toggle" aria-expanded={expanded} onClick={onToggle} title={toggleLabel} aria-label={toggleLabel}>
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
               <polyline points="2 3.5 5 6.5 8 3.5" />
             </svg>
           </button>
@@ -960,7 +958,6 @@ function AssistantMessageView({
               marginTop: blocks.length > 0 ? 8 : 0,
               padding: "7px 10px",
               border: "1px solid color-mix(in srgb, var(--danger) 30%, transparent)",
-              borderRadius: 6,
               background: "color-mix(in srgb, var(--danger) 7%, transparent)",
               color: "var(--danger)",
               fontSize: 12,
@@ -981,7 +978,6 @@ function AssistantMessageView({
             marginTop: blocks.length > 0 ? 8 : 0,
             padding: "7px 10px",
             border: "1px solid color-mix(in srgb, var(--warning) 35%, transparent)",
-            borderRadius: 6,
             background: "color-mix(in srgb, var(--warning) 8%, transparent)",
             color: "var(--text-muted)",
             fontSize: 12,
@@ -1027,8 +1023,8 @@ function AssistantMessageView({
             <span data-answer-duration title={t("chat.turnDuration")} style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0, whiteSpace: "nowrap", userSelect: "none" }}>
               <Icon size={12} className="meta-row-icon">
                 <path d="M5 22h14M5 2h14" />
-                <path d="M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22" />
-                <path d="M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2" />
+                <path d="M17 22v-5l-5-5-5 5v5" />
+                <path d="M7 2v5l5 5 5-5V2" />
               </Icon>
               {duration}
             </span>
@@ -1066,7 +1062,7 @@ function AssistantMessageView({
                   label: t("i18n.copyMarkdown"),
                   icon: (
                     <Icon size={13}>
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                      <path d="M14 2H4v20h16V8Z" />
                       <polyline points="14 2 14 8 20 8" />
                       <path d="M8 13h8" />
                       <path d="M8 17h5" />
@@ -1114,7 +1110,7 @@ function AssistantMessageView({
                   label: t("i18n.exportImageMobile"),
                   icon: (
                     <Icon size={13}>
-                      <rect x="6" y="2" width="12" height="20" rx="2" ry="2" />
+                      <rect x="6" y="2" width="12" height="20" />
                       <line x1="12" y1="18" x2="12.01" y2="18" />
                     </Icon>
                   ),
@@ -1125,7 +1121,7 @@ function AssistantMessageView({
                   label: t("i18n.exportImageDesktop"),
                   icon: (
                     <Icon size={13}>
-                      <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                      <rect x="2" y="3" width="20" height="14" />
                       <line x1="8" y1="21" x2="16" y2="21" />
                       <line x1="12" y1="17" x2="12" y2="21" />
                     </Icon>
@@ -1167,7 +1163,7 @@ function TurnContinueAction({ prompt, onContinue }: { prompt: string; onContinue
       <span className="step-icon">
         <Icon size={12}>
           <polyline points="15 10 20 15 15 20" />
-          <path d="M4 4v7a4 4 0 0 0 4 4h12" />
+          <path d="M4 4v11h16" />
         </Icon>
       </span>
       {t("chat.continueTurn")}
@@ -1183,7 +1179,7 @@ function StepCard({ expanded, setExpanded, plain, chevron, title, className, tur
   const trigger = <button type="button" aria-expanded={expanded} data-step-trigger="" title={title}
     onClick={() => setExpanded((value) => !value)} {...aria}>
     {header}
-    {chevron && <svg data-step-chevron="" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="2 3.5 5 6.5 8 3.5" /></svg>}
+    {chevron && <svg data-step-chevron="" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><polyline points="2 3.5 5 6.5 8 3.5" /></svg>}
   </button>;
   return <div data-step-card="" className={className} data-turn-error={turnError ? "" : undefined}>
     {plain ? trigger : <div className="step-head">{trigger}{actions}</div>}
@@ -1405,7 +1401,7 @@ export const ThinkingBlock = memo(function ThinkingBlock({ block, duration, star
         <span className="step-label">{t("i18n.thinking")}</span>
         {!expanded && (
           <span className="step-preview" style={{ color: "var(--text-dim)" }}>
-            {preview ? <ReactMarkdown allowedElements={[]} unwrapDisallowed skipHtml>{preview}</ReactMarkdown> : "..."}
+            {preview ? <ReactMarkdown allowedElements={[]} unwrapDisallowed skipHtml>{preview}</ReactMarkdown> : "…"}
           </span>
         )}
         {expanded && <div style={{ flex: 1 }} />}
@@ -1441,7 +1437,7 @@ function StepActionButton(props: React.ComponentPropsWithoutRef<"button">) {
 }
 
 function OpenStepGlyph() {
-  return <Icon size={12}><path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></Icon>;
+  return <Icon size={12}><path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v8H3V6h8" /></Icon>;
 }
 
 function StepCollapseRail({ onCollapse }: { onCollapse: () => void }) {
@@ -1602,13 +1598,13 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
         {bashCommand && <CommandSilence lastOutputAt={bashCommand.lastOutputAt} />}
         {bashCommand && onStopCommand && (
           <button type="button" className="step-stop" onClick={() => onStopCommand(block.toolCallId)} title={t("chat.stopCommand")} aria-label={t("chat.stopCommand")}>
-            <Icon size={12}><rect x="5" y="5" width="14" height="14" rx="2" /></Icon>
+            <Icon size={12}><rect x="5" y="5" width="14" height="14" /></Icon>
           </button>
         )}
         {/* After the actions so every row's duration lines up at the right edge; the trigger stays the focusable control. */}
         <div className="step-tail" aria-hidden="true" onClick={() => setExpanded((v) => !v)}>
           <StepDuration key={clock && "startedAt" in clock ? clock.startedAt : "settled"} seconds={duration} startTime={startTime} live={live} clock={clock} />
-          <svg data-step-chevron="" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg data-step-chevron="" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
             <polyline points="2 3.5 5 6.5 8 3.5" />
           </svg>
         </div>
@@ -1710,7 +1706,7 @@ export function AgyTodoChecklist({ plan }: { plan: AgyTodoPlan }) {
         return (
           <li key={index} title={step.content} aria-current={isCurrent ? "step" : undefined}>
             <span role={mark ? "img" : undefined} aria-label={step.status !== "unknown" ? t(PLAN_STATUS_KEYS[step.status]) : undefined}>
-              {mark && <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{mark}</svg>}
+              {mark && <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">{mark}</svg>}
             </span>
             <span>{step.content}</span>
           </li>
@@ -1839,7 +1835,7 @@ const ChatDiffLineCode = memo(function ChatDiffLineCode({ text, language, isDark
   return (
     <SyntaxHighlighter
       language={language}
-      style={isDark ? vscDarkPlus : lightCodeTheme}
+      style={isDark ? darkCodeTheme : lightCodeTheme}
       PreTag="span"
       CodeTag="span"
       wrapLongLines
@@ -1999,7 +1995,7 @@ export function SplitDiffFiles({ files, hideLineNumbers, fallbackPath, defaultSp
                 position: "sticky",
                 top: 0,
                 zIndex: 1,
-                background: "var(--bg-panel)",
+                background: "var(--bg-well)",
                 borderBottom: "1px solid var(--border)",
               }}
             >
@@ -2024,10 +2020,10 @@ export function SplitDiffFiles({ files, hideLineNumbers, fallbackPath, defaultSp
                     const isOld = row.noteSide === "old";
                     return (
                       <div key={rowIndex} data-diff-note-side={row.noteSide} style={{ display: "contents" }}>
-                        <div style={{ ...(isOld ? noteStyle : { background: "var(--bg-subtle)" }), borderRight: "1px solid var(--border)" }}>
+                        <div style={{ ...(isOld ? noteStyle : { background: "var(--bg-well)" }), borderRight: "1px solid var(--border)" }}>
                           {isOld ? row.text : "\u00a0"}
                         </div>
-                        <div style={isOld ? { background: "var(--bg-subtle)" } : noteStyle}>
+                        <div style={isOld ? { background: "var(--bg-well)" } : noteStyle}>
                           {isOld ? "\u00a0" : row.text}
                         </div>
                       </div>
@@ -2040,7 +2036,7 @@ export function SplitDiffFiles({ files, hideLineNumbers, fallbackPath, defaultSp
                   );
                 }
                 return row.skippedLines === undefined ? null : (
-                  <div key={rowIndex} style={{ gridColumn: "1 / -1", padding: "2px 12px", fontFamily: "var(--font-ui)", fontSize: "calc(11px + var(--chat-font-size-offset, 0px))", color: "var(--text-dim)", background: "var(--bg-panel)", borderBlock: "1px solid var(--border)" }}>
+                  <div key={rowIndex} style={{ gridColumn: "1 / -1", padding: "2px 12px", fontFamily: "var(--font-ui)", fontSize: "calc(11px + var(--chat-font-size-offset, 0px))", color: "var(--text-dim)", background: "var(--bg-well)", borderBlock: "1px solid var(--border)" }}>
                     ⋯ {row.skippedLines === null ? t("diff.unchangedUnknown") : t("diff.unchangedLines", { count: row.skippedLines })}
                   </div>
                 );
@@ -2109,7 +2105,7 @@ function DiffLine({ kind, text, lineNumbers, side, language, highlight, isDark }
   const bar = accent && `inset 3px 0 0 ${accent}`;
   return (
     <div style={{ display: "flex", minWidth: side ? 0 : undefined,
-      background: added ? DIFF_ADDED_BG : removed ? DIFF_REMOVED_BG : hunk ? "var(--bg-panel)" : kind === "empty" ? "var(--bg-subtle)" : "transparent",
+      background: added ? DIFF_ADDED_BG : removed ? DIFF_REMOVED_BG : hunk ? "var(--bg-well)" : kind === "empty" ? "var(--bg-well)" : "transparent",
       borderBlock: hunk ? "1px solid var(--border)" : undefined,
       borderRight: side ? (side === "left" ? "1px solid var(--border)" : "none") : undefined,
       boxShadow: !lineNumbers.length ? bar : undefined,
@@ -2496,7 +2492,7 @@ function formatCustomType(type: string): string {
 
 function previewText(text: string): string {
   const normalized = text.replace(/\s+/g, " ").trim();
-  return normalized.length > 140 ? `${truncateText(normalized, 140)}...` : normalized;
+  return normalized.length > 140 ? `${truncateText(normalized, 140)}…` : normalized;
 }
 
 
@@ -2609,7 +2605,7 @@ function BashExecutionView({ message, sessionId, expanded, live = false }: { mes
 function BashTag({ children, danger }: { children: ReactNode; danger?: boolean }) {
   const color = danger ? "var(--danger)" : "var(--text-dim)";
   return (
-    <span style={{ flexShrink: 0, padding: "0 5px", borderRadius: "var(--ui-radius-sm)", fontSize: 10, lineHeight: "16px", color, background: `color-mix(in srgb, ${color} 12%, transparent)` }}>
+    <span style={{ flexShrink: 0, padding: "0 5px", fontSize: 10, lineHeight: "16px", color, background: `color-mix(in srgb, ${color} 12%, transparent)` }}>
       {children}
     </span>
   );

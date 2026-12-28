@@ -453,7 +453,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
                         key={group.key}
                         label={(
                           <span className="settings-disclosure-label">
-                            <svg className="settings-disclosure" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <svg className="settings-disclosure" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
                               <path d={open ? "m6 9 6 6 6-6" : "m9 18 6-6-6-6"} />
                             </svg>
                             {group.label}

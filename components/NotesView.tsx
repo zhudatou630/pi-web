@@ -78,7 +78,7 @@ function useCopied() {
 
 function Chevron({ open }: { open: boolean }) {
   return (
-    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
       <path d={open ? "M2 3.5 5 6.5 8 3.5" : "M3.5 2 6.5 5 3.5 8"} />
     </svg>
   );
@@ -207,7 +207,7 @@ function NoteRow({ note, menuOpen, copied, onOpen, onInsert, onCopy, onMenu }: {
       </button>
       {note.kind === "phrase" ? (
         <IconButton title={t("notes.insert")} onClick={onInsert}>
-          <path d="M9 10 4 15l5 5" /><path d="M20 4v7a4 4 0 0 1-4 4H4" />
+          <path d="M9 10 4 15l5 5" /><path d="M20 4v11H4" />
         </IconButton>
       ) : (
         <IconButton title={t("notes.copy")} onClick={onCopy}>
@@ -228,8 +228,8 @@ function MoreButton({ title, expanded, onOpen }: { title: string; expanded: bool
       const rect = event.currentTarget.getBoundingClientRect();
       onOpen(rect.right, rect.bottom, event.currentTarget);
     }}>
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-        <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" />
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true">
+        <rect x="4" y="11" width="2" height="2" /><rect x="11" y="11" width="2" height="2" /><rect x="18" y="11" width="2" height="2" />
       </svg>
     </button>
   );
@@ -307,7 +307,7 @@ function NoteList({ notes, kind, tags, onKind, onOpen, onNew, onInsert }: {
             {group.tag !== null && !renaming && (
               <TextMenu className="notes-more-menu notes-group-menu" icon={(menuOpen, toggle) => (
                 <IconButton title={t("notes.tagActions")} expanded={menuOpen} onClick={toggle}>
-                  <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" />
+                  <rect x="4" y="11" width="2" height="2" /><rect x="11" y="11" width="2" height="2" /><rect x="18" y="11" width="2" height="2" />
                 </IconButton>
               )}>
                 {(close) => (
@@ -345,7 +345,7 @@ function NoteList({ notes, kind, tags, onKind, onOpen, onNew, onInsert }: {
         </div>
         <span className="file-toolbar-spacer" />
         <button type="button" className="panel-text-menu-trigger notes-new" onClick={onNew}>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
           {t(kind === "phrase" ? "notes.newPhrase" : "notes.newNote")}
         </button>
       </div>
@@ -607,8 +607,8 @@ function NoteEditor({ note, kind, tags, onCreated, onBack, onInsert }: {
               if (input) applyEdit(toggleTaskLines(input.value, input.selectionStart, input.selectionEnd));
             }}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <rect x="3" y="3" width="18" height="18" rx="3" /><path d="m8 12 3 3 5-6" />
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" /><path d="m8 12 3 3 5-6" />
             </svg>
           </button>
         )}
@@ -617,7 +617,7 @@ function NoteEditor({ note, kind, tags, onCreated, onBack, onInsert }: {
         </IconButton>
         {kind === "phrase" && (
           <IconButton title={t("notes.insert")} disabled={!draft.trim()} onClick={() => onInsert(draft)}>
-            <path d="M9 10 4 15l5 5" /><path d="M20 4v7a4 4 0 0 1-4 4H4" />
+            <path d="M9 10 4 15l5 5" /><path d="M20 4v11H4" />
           </IconButton>
         )}
         <IconButton title={t("notes.copy")} disabled={!draft} onClick={() => copy("draft", draft)}>

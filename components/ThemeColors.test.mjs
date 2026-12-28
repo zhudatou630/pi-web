@@ -10,7 +10,7 @@ import test from "node:test";
 // standalone preview document served by app/api/files.
 const root = new URL("..", import.meta.url).pathname;
 const exempt = new Set(["TerminalPanel.tsx"]);
-const allowed = /rgba\(\s*0\s*,\s*0\s*,\s*0\s*,[^)]*\)|#fff(fff)?\b|#eef1f5|\(#\d+\)|#\d+\)|issue #\d+/gi;
+const allowed = /rgba\(\s*0\s*,\s*0\s*,\s*0\s*,[^)]*\)|#fff(fff)?\b|#f5f5f5|\(#\d+\)|#\d+\)|issue #\d+/gi;
 
 test("components use theme tokens instead of hardcoded colors", async () => {
   const violations = [];
@@ -39,4 +39,16 @@ test("filled primary actions and switches use neutral --control-on/--primary, ne
     const source = await readFile(new URL(`./${file}.tsx`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /background: "var\(--accent\)"|bg-accent\b/, `${file} fills a primary action with the accent`);
   }
+});
+
+test("tokens removed by docs/design.md stay removed", async () => {
+  const violations = [];
+  for (const dir of ["app", "components", "hooks", "lib"]) {
+    for (const name of await readdir(join(root, dir), { recursive: true })) {
+      if (!/\.(tsx?|css)$/.test(name)) continue;
+      const removed = (await readFile(join(root, dir, name), "utf8")).match(/--(bg-elevated|ui-radius-\w+|ui-shadow-\w+|segmented-\w+|accent-hover|bg-panel|bg-subtle|user-bg|tool-bg|ui-chip-bg|switch-track-off)\b/);
+      if (removed) violations.push(`${dir}/${name} ${removed[0]}`);
+    }
+  }
+  assert.deepEqual(violations, []);
 });

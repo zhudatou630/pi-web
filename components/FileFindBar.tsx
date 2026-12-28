@@ -256,13 +256,13 @@ export function FileFindBar({ scrollerRef, contentKey, unsupportedMessage, parti
       />
       <span className="file-find-status" aria-live="polite">{status}</span>
       <button type="button" className="file-viewer-icon-button" onClick={() => step(-1)} disabled={ranges.length < 2} title={t("files.findPrevious")} aria-label={t("files.findPrevious")}>
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6" /></svg>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="m18 15-6-6-6 6" /></svg>
       </button>
       <button type="button" className="file-viewer-icon-button" onClick={() => step(1)} disabled={ranges.length < 2} title={t("files.findNext")} aria-label={t("files.findNext")}>
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
       </button>
       <button type="button" className="file-viewer-icon-button" onClick={onClose} title={t("files.findClose")} aria-label={t("files.findClose")}>
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
       </button>
     </div>
   );

@@ -497,8 +497,8 @@ function useListboxNavigation(count: number, open: boolean, wrap = true) {
 
 function ComposerMenuGlyph({ direction, className }: { direction: "next" | "back" | "close"; className?: string }) {
   const path = direction === "next" ? "M4 2.5 6.5 5 4 7.5" : direction === "back" ? "M6 2.5 3.5 5 6 7.5" : "M2 2l6 6M8 2l-6 6";
-  return <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"
-    strokeLinejoin={direction === "close" ? undefined : "round"} aria-hidden="true" className={className}><path d={path} /></svg>;
+  return <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square"
+    strokeLinejoin="miter" aria-hidden="true" className={className}><path d={path} /></svg>;
 }
 
 function ComposerOption({ listboxId, index, active, itemRefs, select, accept, style, children }: {
@@ -509,7 +509,7 @@ function ComposerOption({ listboxId, index, active, itemRefs, select, accept, st
     ref={(node) => { itemRefs.current[index] = node; }}
     onMouseDown={(event) => { event.preventDefault(); accept(); }} onMouseEnter={() => select(index)}
     style={{ width: "100%", height: "var(--ui-row-height)", display: "flex", alignItems: "center", gap: 8,
-      padding: "0 8px", border: "none", borderRadius: "var(--ui-radius-md)", background: active ? "var(--bg-hover)" : "none",
+      padding: "0 8px", border: "none", background: active ? "var(--bg-hover)" : "none",
       color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 12, transition: "background var(--motion-fast)", ...style }}>
     {children}
   </button>;
@@ -528,7 +528,8 @@ function ComposerPopupShell({ id, historyTitle, maxHeight, padding = 4, title, h
   return (
     <div ref={menuRef} className="popover-surface" style={{
       position: "absolute", left: 0, right: 0, bottom: "calc(100% + 8px)", zIndex: 120, overflow: "hidden",
-      ...(!history && { boxSizing: "border-box", display: "flex", flexDirection: "column" }),
+      // Typed many times a day: "/" and "@" just appear (docs/design.md, "Motion").
+      ...(!history && { animation: "none", boxSizing: "border-box", display: "flex", flexDirection: "column" }),
       maxHeight: available === null ? `min(${maxHeight})` : `min(${maxHeight}, ${available}px)`,
     }}>
       <div title={historyTitle} style={{
@@ -536,7 +537,7 @@ function ComposerPopupShell({ id, historyTitle, maxHeight, padding = 4, title, h
         ...(history ? { height: "var(--ui-row-height)", padding: "0 10px" }
           : { padding: "8px 10px", justifyContent: "space-between", gap: 8, fontSize: 11, flexShrink: 0 }),
       }}>
-        {history ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2" /></svg>
+        {history ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2" /></svg>
           : <><span>{title}</span><span>{hint}</span></>}
       </div>
       <div id={id} role="listbox" style={{ overflowY: "auto", padding, ...(history
@@ -551,7 +552,7 @@ function renderSlashCommandName(name: string, query: string | null): React.React
   if (!query) return `/${name}`;
   const matchStart = name.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
   if (matchStart < 0) return `/${name}`;
-  return <>{`/${name.slice(0, matchStart)}`}<span style={{ color: "var(--accent)" }}>{name.slice(matchStart, matchStart + query.length)}</span>{name.slice(matchStart + query.length)}</>;
+  return <>{`/${name.slice(0, matchStart)}`}<span style={{ textDecoration: "underline" }}>{name.slice(matchStart, matchStart + query.length)}</span>{name.slice(matchStart + query.length)}</>;
 }
 
 const BUILTIN_SIGNATURES: Record<string, string> = {
@@ -566,7 +567,7 @@ function highlightText(text: string, query: string | null): React.ReactNode {
   if (!query) return text;
   const start = text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());
   if (start < 0) return text;
-  return <>{text.slice(0, start)}<mark style={{ padding: 0, color: "var(--accent)", background: "transparent" }}>{text.slice(start, start + query.length)}</mark>{text.slice(start + query.length)}</>;
+  return <>{text.slice(0, start)}<mark style={{ padding: 0, color: "inherit", background: "transparent", textDecoration: "underline" }}>{text.slice(start, start + query.length)}</mark>{text.slice(start + query.length)}</>;
 }
 
 // Skill slash commands are named "skill:<skillName>"; look the skill up in the
@@ -805,7 +806,6 @@ function ModelNoticeBanner({ tone, title, body, onClose, action }: { tone: "erro
         padding: "7px 10px",
         overflowY: "auto",
         border: `1px solid color-mix(in srgb, ${color} 30%, transparent)`,
-        borderRadius: 4,
         background: `color-mix(in srgb, ${color} 7%, transparent)`,
         color,
         fontSize: 11,
@@ -819,12 +819,12 @@ function ModelNoticeBanner({ tone, title, body, onClose, action }: { tone: "erro
         fill="none"
         stroke="currentColor"
         strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
+        strokeLinecap="square"
+        strokeLinejoin="miter"
         style={{ flexShrink: 0, marginTop: 1 }}
         aria-hidden="true"
       >
-        <path d="M10.3 2.9 1.8 17a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 2.9a2 2 0 0 0-3.4 0Z" />
+        <path d="M12 2.5 1.5 20.5h21Z" />
         <line x1="12" y1="9" x2="12" y2="13" />
         <line x1="12" y1="17" x2="12.01" y2="17" />
       </svg>
@@ -2139,7 +2139,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (!contextUsage || contextUsage.contextWindow <= 0) return null;
     const windowTokens = contextUsage.contextWindow;
     const tokens = contextUsage.tokens;
-    // Reading unknown (right after a compaction): empty ring, "?" tokens; the pill still opens the panel.
+    // Reading unknown (right after a compaction): empty gauge, "?" tokens; the pill still opens the panel.
     const percent = contextPercent ?? 0;
     const isHigh = percent >= 85;
     const isWarning = percent >= 70 && !isHigh;
@@ -2170,11 +2170,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         data-top-panel-trigger={onOpenSessionStats ? "session" : undefined}
         aria-controls={onOpenSessionStats ? "workspace-top-panel" : undefined}
       >
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ transform: "rotate(-90deg)" }}>
-          <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" opacity="0.3" />
-          <circle cx="8" cy="8" r="6" pathLength="100" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeDasharray={`${Math.min(100, Math.round(percent))} 100`} />
+        <svg width="14" height="8" viewBox="0 0 14 8" fill="currentColor" shapeRendering="crispEdges" aria-hidden="true">
+          {[0, 1, 2, 3, 4].map((cell) => (
+            <rect key={cell} x={cell * 3} width="2" height="8" opacity={cell < Math.ceil(percent / 20) ? undefined : 0.3} />
+          ))}
         </svg>
-        {/* A bare ring at rest; the percentage appears with the warning color (docs/ui.md, Composer). */}
+        {/* A bare gauge at rest; the percentage appears with the warning color (docs/ui.md, Composer). */}
         {(isWarning || isHigh) && <span>{Math.round(percent)}%</span>}
       </button>
     );
@@ -2259,14 +2260,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   // settings sliders' 13px box and 4-20 ink span so the column reads as one set.
   const sendIcon = (
     <Icon size={13}>
-      <path d="M14 4h4.5A1.5 1.5 0 0 1 20 5.5v7A1.5 1.5 0 0 1 18.5 14H4" />
+      <path d="M14 4h6v10H4" />
       <path d="m8 8.7-4 5.3 4 5.3" />
     </Icon>
   );
   // As tall as the ↵ ink (4-19.3), as in Claude Desktop where the square matches its neighbour.
   const stopIcon = (
     <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="4.5" y="4.5" width="15" height="15" rx="3" fill="currentColor" />
+      <rect x="4.5" y="4.5" width="15" height="15" fill="currentColor" />
     </svg>
   );
   // Same key rules as handleKeyDown (the Send key in effect on this device).
@@ -2291,7 +2292,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     >
       <Icon size={13}>
         <polyline points="9 14 4 9 9 4" />
-        <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+        <path d="M20 20V9H4" />
       </Icon>
     </button>
   ) : null;
@@ -2433,7 +2434,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       />}
       <div className={compact ? undefined : "chat-input-column"} style={{ maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
         {attention}
-        {/* Near the limit, what the bare ring cannot say gets one line where what needs you sits. */}
+        {/* Near the limit, what the bare gauge cannot say gets one line where what needs you sits. */}
         {contextNearFull && onCompact && !contextTrayDismissed && !isCompacting && (
           <div role="status" className="composer-attention run-error-tray">
             <span className="run-error-tag">{Math.round(contextPercent ?? 0)}%</span>
@@ -2506,7 +2507,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 title={t("chat.dismissCompactError")}
                 aria-label={t("chat.dismissCompactError")}
               >
-                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden="true">
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" aria-hidden="true">
                   <path d="M2.5 2.5l5 5M7.5 2.5l-5 5" />
                 </svg>
               </button>
@@ -2537,20 +2538,17 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 alignItems: "center",
                 gap: 6,
                 padding: "0 8px",
-                background: "var(--bg-elevated)",
-                border: "1px solid var(--border)",
-                borderRadius: "var(--ui-radius-md)",
-                boxShadow: "var(--ui-shadow-popover)",
+                background: "var(--bg)",
+                border: "1px solid var(--border-strong)",
                 fontFamily: "var(--font-mono)",
                 fontSize: 11,
                 lineHeight: 1,
                 color: "var(--text-dim)",
-                opacity: slashUsage.hasArgument ? 0.45 : 1,
                 pointerEvents: "none",
               }}
             >
               <span>Usage:</span>
-              <span style={{ color: "var(--text)" }}>/{slashUsage.command}</span>
+              <span style={{ color: slashUsage.hasArgument ? "var(--text-dim)" : "var(--text)" }}>/{slashUsage.command}</span>
               <span>{slashUsage.signature}</span>
             </div>
           )}
@@ -2593,7 +2591,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                           justifyContent: "space-between",
                           gap: 8,
                           padding: "4px 8px 3px",
-                          background: "var(--bg-elevated)",
+                          background: "var(--bg)",
                           color: "var(--text-dim)",
                           fontSize: 10,
                           letterSpacing: "0.04em",
@@ -2630,8 +2628,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                                   <span style={{
                                     marginLeft: 6,
                                     padding: "0 4px",
-                                    background: "var(--ui-chip-bg)",
-                                    borderRadius: "var(--ui-radius-sm)",
+                                    background: "var(--bg-well)",
                                     fontSize: 11,
                                     color: "var(--text-dim)",
                                     whiteSpace: "nowrap",
@@ -2745,7 +2742,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                       return next;
                     })}
                   >
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" aria-hidden="true">
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" aria-hidden="true">
                       <path d="M18 6 6 18M6 6l12 12" />
                     </svg>
                   </button>
@@ -2791,9 +2788,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 alignItems: "center",
                 gap: 5,
                 padding: "2px 6px",
-                borderRadius: 4,
-                background: bashExcluded ? "color-mix(in srgb, var(--text-dim) 12%, transparent)" : "color-mix(in srgb, var(--accent) 12%, transparent)",
-                color: bashExcluded ? "var(--text-muted)" : "var(--accent)",
+                background: "var(--bg-selected)",
+                color: bashExcluded ? "var(--text-muted)" : "var(--text)",
                 fontSize: 11,
                 flexShrink: 0,
                 alignSelf: "flex-start",
@@ -3043,7 +3039,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                   >
                     {/* ⋮, the sidebar's lightest mark for "more"; sliders read heavy. */}
                     <Icon size={13} strokeLinejoin={undefined}>
-                      <circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" />
+                      <rect x="11" y="4" width="2" height="2" /><rect x="11" y="11" width="2" height="2" /><rect x="11" y="18" width="2" height="2" />
                     </Icon>
                     {toolPresetOffDefault && onToolPresetChange && <span className="composer-tools-label">{rawToolPresetLabel}</span>}
                   </button>

@@ -89,7 +89,7 @@ test("step diffs match FileViewer modern gutter, syntax highlighting and contain
     React.createElement(SplitDiffFiles, { files, fallbackPath: "app/demo.ts" })));
   // Syntax highlighting uses lightCodeTheme tokens via fallbackPath when headers omit paths.
   assert.match(html, /<span class="token" style="color:#cf222e">const<\/span>/);
-  // Modern gutter: tabular-nums on var(--bg), left accent bars, no tinted bg-panel gutter strip.
+  // Modern gutter: tabular-nums on var(--bg), left accent bars, no tinted gutter strip.
   assert.match(html, /font-variant-numeric:tabular-nums/);
   assert.match(html, /box-shadow:inset 3px 0 0 var\(--danger\)/);
   assert.match(html, /box-shadow:inset 3px 0 0 var\(--success\)/);

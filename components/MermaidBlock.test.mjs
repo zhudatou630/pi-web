@@ -94,7 +94,7 @@ test("streaming code keeps 64-line frozen pieces and only a live tail", () => {
   assert.equal(pieces.map((piece) => piece[2]).join("\n"), code);
   const finished = renderCode({ code, lang: "text" });
   assert.doesNotMatch(finished, /markdown-code-stream-piece/);
-  for (const style of ["font-size:calc(13px + var(--chat-font-size-offset, 0px))", "line-height:1.54", "background-color:transparent", "border-radius:0"]) {
+  for (const style of ["font-size:calc(13px + var(--chat-font-size-offset, 0px))", "line-height:1.54", "background-color:transparent"]) {
     assert.ok(html.includes(style), style);
     assert.ok(finished.includes(style), style);
   }

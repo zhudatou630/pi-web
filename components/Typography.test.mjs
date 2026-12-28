@@ -49,7 +49,8 @@ test("UI uses only font weights 400 and 600, never as a state toggle", () => {
 });
 
 // Per-mode targets (docs/ui.md): equal WCAG ratios read crowded in light and spread in dark,
-// so each mode keeps Cursor-like steps, measured on the sidebar (--bg-panel).
+// so each mode has its own steps, measured on the paper (--bg). The selected row is the darkest
+// ground text sits on: every tier stays readable there.
 test("text tiers hit each mode's contrast targets", async () => {
   const css = await readFile(join(root, "app/globals.css"), "utf8");
   const block = (selector) => css.match(new RegExp(`^${selector} \\{([\\s\\S]*?)^\\}`, "m"))[1];
@@ -61,15 +62,17 @@ test("text tiers hit each mode's contrast targets", async () => {
   };
   const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
   const targets = {
-    ":root": { text: [15, 21], "text-muted": [8, 8.5], "text-dim": [5.2, 5.5] },
-    "html\\.dark": { text: [13, 21], "text-muted": [9.5, 10.5], "text-dim": [6.5, 7.5] },
+    ":root": { text: [15, 21], "text-muted": [8.5, 9.2], "text-dim": [5.5, 6] },
+    "html\\.dark": { text: [13, 21], "text-muted": [9, 10], "text-dim": [6.2, 7] },
   };
   for (const [selector, tiers] of Object.entries(targets)) {
     const body = block(selector);
-    const panel = token(body, "bg-panel");
+    const paper = token(body, "bg");
+    const selected = token(body, "bg-selected");
     for (const [name, [min, max]] of Object.entries(tiers)) {
-      const value = ratio(token(body, name), panel);
+      const value = ratio(token(body, name), paper);
       assert.ok(value >= min && value <= max, `${selector} --${name} ${value.toFixed(2)}`);
+      assert.ok(ratio(token(body, name), selected) >= 4.5, `${selector} --${name} on --bg-selected`);
     }
   }
 });

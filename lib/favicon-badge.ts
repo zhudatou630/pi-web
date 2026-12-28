@@ -67,12 +67,12 @@ async function drawBadge(badge: FaviconBadge, key: string, links: HTMLLinkElemen
   const context = canvas.getContext("2d");
   if (!context) return;
   context.drawImage(base, 0, 0, size, size);
-  // Chunky enough to read at 16px; a single item shows a dot without a number.
+  // Chunky enough to read at 16px; a single item shows a square without a number.
   const hasCount = badge.count > 1;
   const radius = hasCount ? 56 : 42;
   const center = { x: size - radius - 10, y: radius + 10 };
   context.beginPath();
-  context.arc(center.x, center.y, radius, 0, Math.PI * 2);
+  context.rect(center.x - radius, center.y - radius, radius * 2, radius * 2);
   context.fillStyle = COLORS[badge.kind];
   context.fill();
   context.lineWidth = 10;

@@ -95,7 +95,7 @@ export function MarkdownOutlineMenu({
         title={t("i18n.outline")}
         onClick={() => setOpen((current) => !current)}
       >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
           <path d="M8 6h13" />
           <path d="M8 12h13" />
           <path d="M8 18h13" />
@@ -132,7 +132,7 @@ export function MarkdownOutlineMenu({
                       });
                     }}
                   >
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
                       <path d="m9 6 6 6-6 6" />
                     </svg>
                   </button>

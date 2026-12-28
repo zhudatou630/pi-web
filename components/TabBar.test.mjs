@@ -66,7 +66,7 @@ test("keeps a non-basename custom label; tabs are text only", () => {
   assert.doesNotMatch(html, /aria-label="README\.md"/);
   assert.match(html, /title="\/repo\/docs\/README\.md"/);
   assert.doesNotMatch(html, /<svg[^>]*><(path|circle|polyline)|\.svg/);
-  // One tab look (docs/ui.md, Tabs and top bars): chips styled in CSS, no inline lines.
+  // One tab look (docs/ui.md, Tabs and top bars): height, underline and colors live in CSS.
   assert.match(html, /class="panel-file-tab"/);
   assert.doesNotMatch(html, /box-shadow|--accent/);
 });

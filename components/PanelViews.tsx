@@ -23,7 +23,7 @@ export interface PanelWorktreeInfo {
 
 function Chevron() {
   return (
-    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
       <polyline points="2 3.5 5 6.5 8 3.5" />
     </svg>
   );
@@ -177,7 +177,7 @@ export function ChangesView({ cwd, refreshKey, active, activePath, scope, onScop
 export function IconButton({ title, onClick, disabled, pressed, expanded, style, children }: { title: string; onClick: () => void; disabled?: boolean; pressed?: boolean; expanded?: boolean; style?: CSSProperties; children: ReactNode }) {
   return (
     <button type="button" className="ghost-icon-button" title={title} aria-label={title} aria-pressed={pressed} aria-expanded={expanded} aria-haspopup={expanded !== undefined ? "menu" : undefined} onClick={onClick} disabled={disabled} style={style}>
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">{children}</svg>
     </button>
   );
 }
@@ -278,8 +278,8 @@ export function FilesView({ cwd, active, refreshKey, onRefresh, explorerRef, onO
         </TextMenu>
       )}
       {homeCwd && homeCwd !== cwd && (
-        <IconButton title={t("files.backToChatFolder", { name: getFileName(homeCwd) })} onClick={() => onShowFolder(homeCwd)} style={{ color: "var(--accent)" }}>
-          <polyline points="9 14 4 9 9 4" /><path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+        <IconButton title={t("files.backToChatFolder", { name: getFileName(homeCwd) })} onClick={() => onShowFolder(homeCwd)} style={{ color: "var(--text)" }}>
+          <polyline points="9 14 4 9 9 4" /><path d="M20 20V9H4" />
         </IconButton>
       )}
       {listView && directory !== cwd && (
@@ -308,7 +308,7 @@ export function FilesView({ cwd, active, refreshKey, onRefresh, explorerRef, onO
       )}
       <TextMenu className="files-upload-menu" icon={(open, toggle) => (
         <IconButton title={t("files.uploadFiles")} disabled={uploadBusy} expanded={open} onClick={toggle}>
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m17 8-5-5-5 5" /><path d="M12 3v12" />
+          <path d="M21 15v6H3v-6" /><path d="m17 8-5-5-5 5" /><path d="M12 3v12" />
         </IconButton>
       )}>
         {(close) => <>
@@ -380,7 +380,7 @@ export function PanelAddMenu({ onOpenTerminal, onOpenBrowser, onOpenFile }: {
   return (
     <div ref={rootRef} className="panel-add-menu">
       <button type="button" className="workspace-header-action" title={t("panel.open")} aria-label={t("panel.open")} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
           <path d="M12 5v14M5 12h14" />
         </svg>
       </button>

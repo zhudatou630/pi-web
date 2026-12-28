@@ -26,5 +26,5 @@ test("MCP tools get the plug glyph whatever their name; codemode gets braces", (
   const icon = (toolName) => renderToStaticMarkup(React.createElement(ToolIcon, { toolName }));
   assert.equal(icon("mcp__notes__publish_note"), icon("mcp__fake__echo"));
   assert.notEqual(icon("mcp__notes__publish_note"), icon("bash"));
-  assert.ok(icon("codemode").includes("M8 3H7"));
+  assert.ok(icon("codemode").includes("M8 3H5"));
 });

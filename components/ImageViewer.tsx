@@ -30,12 +30,11 @@ const TAP_SLOP = 8;
 const SWIPE_COMMIT = 60;
 const DISMISS_COMMIT = 100;
 const DOUBLE_TAP_MS = 300;
-/* Full-screen travel reads faster than a popover's 2px, so the tempo is longer than menu-surface-in (0.12s). */
-const SETTLE_MS = 340;
-const CLOSE_MS = 220;
+/** `--motion-base` in ms: slides, spring-back and the closing fade. */
+const MOTION_MS = 180;
 /** Space between neighbouring slides while swiping. */
 const SLIDE_GAP = 16;
-const SETTLE_EASE = "cubic-bezier(0.2, 0.7, 0.2, 1)";
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 /** A flick faster than this (px/ms) switches even below SWIPE_COMMIT. */
 const FLICK_SPEED = 0.4;
 
@@ -61,7 +60,7 @@ function fitOf(img: HTMLImageElement): number {
 
 function Icon({ children }: { children: React.ReactNode }) {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
       {children}
     </svg>
   );
@@ -149,23 +148,29 @@ export function ImageViewer({ items, index, onIndexChange, onClose, edit }: Imag
     if (closingRef.current) return;
     closingRef.current = true;
     if (!dismissed) setClosing(true);
-    window.setTimeout(onClose, dismissed ? SETTLE_MS : CLOSE_MS);
+    window.setTimeout(onClose, MOTION_MS);
   };
 
   /** Slide the neighbouring image in, then commit the index; the neighbour is already at the centre by then, so there is no jump. */
   const slideTo = (target: number) => {
-    if (target < 0 || target >= items.length || target === index || busy.current) return;
-    busy.current = true;
+    if (target < 0 || target >= items.length || target === index || busy.current || closingRef.current) return;
     setView(RESET);
+    if (reducedMotion()) {
+      setSwipe(ZERO);
+      onIndexChange(target);
+      return;
+    }
+    busy.current = true;
     setSettle(true);
     // Travel exactly one slide pitch (width + gap) so the neighbour lands on the centre slot it takes over.
     setSwipe({ x: (target > index ? -1 : 1) * (stageRef.current!.clientWidth + SLIDE_GAP), y: 0 });
     window.setTimeout(() => {
+      if (closingRef.current) return; // closed meanwhile: a new index would reopen it
       setSettle(false);
       setSwipe(ZERO);
       onIndexChange(target);
       busy.current = false;
-    }, SETTLE_MS + 20);
+    }, MOTION_MS + 20);
   };
 
   /** Zoom by `factor` about (cx, cy), measured from the stage centre. */
@@ -184,10 +189,11 @@ export function ImageViewer({ items, index, onIndexChange, onClose, edit }: Imag
   };
 
   const springBack = () => {
-    setSettle(true);
     setSwipe(ZERO);
     setFade(1);
-    window.setTimeout(() => setSettle(false), SETTLE_MS + 20);
+    if (reducedMotion()) return;
+    setSettle(true);
+    window.setTimeout(() => setSettle(false), MOTION_MS + 20);
   };
 
   const onWheel = (event: WheelEvent) => {
@@ -300,7 +306,9 @@ export function ImageViewer({ items, index, onIndexChange, onClose, edit }: Imag
       else springBack();
     } else if (g.axis === "y") {
       const dy = event.clientY - g.sy;
-      if (Math.abs(dy) > DISMISS_COMMIT) {
+      if (Math.abs(dy) > DISMISS_COMMIT && reducedMotion()) {
+        requestClose();
+      } else if (Math.abs(dy) > DISMISS_COMMIT) {
         setSettle(true);
         setSwipe({ x: 0, y: (dy > 0 ? 1 : -1) * stageRef.current!.clientHeight });
         setFade(0);
@@ -322,7 +330,7 @@ export function ImageViewer({ items, index, onIndexChange, onClose, edit }: Imag
     <dialog
       ref={dialogRef}
       className={`image-preview-dialog${closing ? " is-closing" : ""}`}
-      style={{ "--viewer-fade": fade, transition: settle ? `--viewer-fade ${SETTLE_MS}ms ease-out` : undefined } as CSSProperties}
+      style={{ "--viewer-fade": fade, transition: settle ? "--viewer-fade var(--motion-base) var(--ease-out)" : undefined } as CSSProperties}
       aria-label={t("chat.previewImage")}
       onCancel={(event) => { event.preventDefault(); event.stopPropagation(); requestClose(); }}
     >
@@ -352,7 +360,7 @@ export function ImageViewer({ items, index, onIndexChange, onClose, edit }: Imag
               aria-hidden={current ? undefined : true}
               style={{
                 transform: `translate(calc(${offset * 100}% + ${offset * SLIDE_GAP}px + ${swipe.x}px), ${swipe.y}px)`,
-                transition: settle ? `transform ${SETTLE_MS}ms ${SETTLE_EASE}` : undefined,
+                transition: settle ? "transform var(--motion-base) var(--ease-out)" : undefined,
               }}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -405,7 +413,7 @@ export function ImageViewer({ items, index, onIndexChange, onClose, edit }: Imag
         </button>
         {toolButton(t("chat.zoomIn"), () => zoomAt(1.25), <Icon><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M8 11h6M11 8v6" /></Icon>, view.s >= maxScale, "image-viewer-zoom")}
         <a className="image-viewer-button" href={item.src} referrerPolicy={item.referrerPolicy} download title={t("i18n.downloadFile")} aria-label={t("i18n.downloadFile")}>
-          <Icon><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="m7 10 5 5 5-5M12 15V3" /></Icon>
+          <Icon><path d="M21 15v6H3v-6" /><path d="m7 10 5 5 5-5M12 15V3" /></Icon>
         </a>
         {toolButton(t("chat.close"), () => requestClose(), <Icon><path d="M6 6l12 12M18 6 6 18" /></Icon>)}
       </div>

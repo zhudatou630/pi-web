@@ -117,7 +117,7 @@ The light/dark button switches only the terminal. Switching assigns
 reconnect SSE, restart the shell, or discard output/scrollback. The mode is
 independent of the app's light/dark mode: `TERMINAL_THEMES[mode]`. The canvas is
 the app's `--bg` for that mode (so it joins the selected tab seamlessly when the
-modes agree) and the touch-key bar its `--bg-panel`. Each mode keeps one ANSI
+modes agree) and the touch-key bar its `--bg-well`. Each mode keeps one ANSI
 palette. Terminal text, cursor and
 selection never take the app accent: they only need to stay readable. The
 cursor is a blinking 2px bar in the foreground color, also while unfocused;

@@ -61,7 +61,7 @@ export function SessionSearchDialog({ recent, projectNames, archivedSessionIds, 
     <ModalDialog aria-label={t("sidebar.toggleSessionSearch")} className="session-search-backdrop" onClose={onClose} onKeyDown={onKeyDown}>
       <div className="session-search-dialog">
         <label className="session-search-input-row">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
             <circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" />
           </svg>
           <input
@@ -151,11 +151,11 @@ function SessionSearch({ query, refreshKey, children, projectNames, archivedSess
           type="button"
           onClick={() => onSelectSession(session, entryId, blockIndex)}
           aria-current={session.id === selectedSessionId ? "true" : undefined}
-          className={`block w-full shrink-0 cursor-pointer rounded-md px-2.5 py-2 text-left hover:bg-bg-hover focus-visible:bg-bg-hover focus-visible:outline-none ${session.id === selectedSessionId ? "bg-bg-hover" : ""}`}
+          className={`block w-full shrink-0 cursor-pointer px-2.5 py-2 text-left hover:bg-bg-hover active:bg-[var(--bg-selected)] focus-visible:bg-bg-hover focus-visible:-outline-offset-2 ${session.id === selectedSessionId ? "bg-[var(--bg-selected)]" : ""}`}
         >
           <span className="flex min-w-0 items-center gap-2">
             <span className="min-w-0 flex-1 truncate text-[13px] text-text">
-              {titleOnly ? <>{before}<mark className="rounded-sm bg-accent/20 text-text">{match}</mark>{after}</> : getSessionDisplayTitle(session)}
+              {titleOnly ? <>{before}<mark className="bg-transparent text-text underline">{match}</mark>{after}</> : getSessionDisplayTitle(session)}
             </span>
             {archivedSessionIds?.has(session.id) && <span className="shrink-0 text-[10px] text-text-dim">{t("sidebar.archived")}</span>}
           </span>
@@ -167,7 +167,7 @@ function SessionSearch({ query, refreshKey, children, projectNames, archivedSess
             <span className="shrink-0">{formatCompactRelativeTime(session.modified, locale)}</span>
           </span>
           {!titleOnly && <span className="mt-1 block text-xs leading-relaxed wrap-anywhere text-text-muted">
-            {before}<mark className="rounded-sm bg-accent/20 text-text">{match}</mark>{after}
+            {before}<mark className="bg-transparent text-text">{match}</mark>{after}
           </span>}
         </button>
       ))}

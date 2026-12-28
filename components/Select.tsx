@@ -163,7 +163,7 @@ export function Select({ value, options, onChange, ariaLabel, disabled = false, 
         {icon}
         {/* An empty `label` leaves an icon-only trigger. */}
         {(label ?? options[selected]?.label) ? <span className="select-trigger-label">{label ?? options[selected]?.label}</span> : null}
-        <svg className="select-trigger-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg className="select-trigger-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
           <path d="m6 9 6 6 6-6" />
         </svg>
       </button>

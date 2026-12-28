@@ -1102,7 +1102,7 @@ export function ModelsConfig({ cwd = null, onModelsChanged, onDirtyChange }: {
   const renderModelPage = (row: ProviderRow, ref: ModelRef) => {
     const back = (
       <button type="button" data-settings-back className="models-breadcrumb" onClick={() => openProvider(row.id)}>
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
         <ProviderIcon id={row.id} size={13} />
         {row.label}
       </button>

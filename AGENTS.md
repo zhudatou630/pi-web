@@ -2,7 +2,7 @@
 
 **What belongs here:** commands, environment, safety rules, and traps a reader of the code would get wrong. Feature specs, UX details, and design rationale go to `docs/*.md` or `docs/adr/`; rules already enforced by a test get one line pointing at the test. Keep entries short.
 
-Design docs: `docs/subagents.md`, `docs/settings.md` (MCP, plugins, skills, project overrides, usage), `docs/ui.md` (typography, modals, panels, images), `docs/image-generation.md`, `docs/worktrees.md`, `docs/terminal.md`, `docs/files.md`, `docs/extensions.md`, `docs/preview.md` (browser tab / local-service proxy), `docs/html-preview.md` (file viewer HTML preview, token-served), `docs/chat-tabs.md`, `docs/i18n.md`, `docs/notes.md` (global notes/snippets with tags in the file panel), `docs/routines.md` (scheduled routines), `docs/bash-supervision.md` (long-running commands), `docs/adr/`.
+Design docs: `docs/subagents.md`, `docs/settings.md` (MCP, plugins, skills, project overrides, usage), `docs/design.md` (visual language: tokens, color, lines, selection; read before any UI work), `docs/ui.md` (typography, modals, panels, images), `docs/image-generation.md`, `docs/worktrees.md`, `docs/terminal.md`, `docs/files.md`, `docs/extensions.md`, `docs/preview.md` (browser tab / local-service proxy), `docs/html-preview.md` (file viewer HTML preview, token-served), `docs/chat-tabs.md`, `docs/i18n.md`, `docs/notes.md` (global notes/snippets with tags in the file panel), `docs/routines.md` (scheduled routines), `docs/bash-supervision.md` (long-running commands), `docs/adr/`.
 
 ## Quick Start
 
@@ -152,7 +152,7 @@ Sidebar metadata belongs in `~/.pi/agent/pi-web/sidebar-state.json` (`lib/sideba
 - Modals go through `components/ModalDialog.tsx`; confirms through `useConfirm()`. `window.confirm`/`alert` are banned (`components/ModalDialog.test.mjs`).
 - Follow the typography roles and scale in `docs/ui.md` (`components/Typography.test.mjs`). Bump the font URL’s `?v=` when replacing a bundled font.
 - Images: never render a raw `<img>` in a message; use the image components. Image order is the order sent to the model (`attachment:N`).
-- Use shared `--ui-radius-*` tokens and `--ui-row-height` per `docs/ui.md`. Enlarge touch targets without overlap or bigger visible rows/input text. Session sidebar rows use `SESSION_LIST_ITEM_HEIGHT`.
+- Look follows `docs/design.md`: one paper color, hairlines, no shadows or corners, ink before color. Use `--ui-row-height` per `docs/ui.md`. Enlarge touch targets without overlap or bigger visible rows/input text. Session sidebar rows use `SESSION_LIST_ITEM_HEIGHT`.
 
 ---
 

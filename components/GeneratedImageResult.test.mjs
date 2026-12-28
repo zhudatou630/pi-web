@@ -111,7 +111,7 @@ test("pending image generation occupies the result slot", () => {
   assert.match(html, /Generating/);
   assert.match(html, /A blue square/);
   assert.match(html, /4 \/ 3/);
-  assert.match(html, /image-pending-sheen/);
+  assert.equal(html.match(/animation-delay/g).length, 5);
   assert.doesNotMatch(html, />Generating/);
   assert.doesNotMatch(html, /animate-pulse/);
 });

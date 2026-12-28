@@ -278,7 +278,7 @@ const MAX_NOTICES = 5;
 const NOTICE_VISIBLE_MS = 5000;
 const NOTICE_LINK_VISIBLE_MS = 60_000;
 const NOTICE_LONG_VISIBLE_MS = 15_000;
-const NOTICE_EXIT_ANIMATION_MS = 180;
+const NOTICE_EXIT_ANIMATION_MS = 120; // --motion-fast
 function createNoticeId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
@@ -580,7 +580,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const scrollToLatest = useCallback(() => {
     isNearBottomRef.current = true;
-    scrollToBottom("smooth");
+    scrollToBottom(window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth");
   }, [scrollToBottom]);
 
   const currentModel = currentModelOverride ?? data?.context.model ?? pendingModel ?? null;

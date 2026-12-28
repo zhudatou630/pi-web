@@ -158,7 +158,7 @@ function GitStatusBadge({ status, t }: { status: GitFileStatus; t: Translate }) 
 
 function MentionIcon({ size = 12 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(size)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(size)} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
       <circle cx="12" cy="12" r="4" />
       <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
     </svg>
@@ -168,7 +168,7 @@ function MentionIcon({ size = 12 }: { size?: number }) {
 /** The tree row's quick Mention: the @ and two text lines, wider than a square icon so it is an easier target. */
 function MentionPathIcon() {
   return (
-    <svg width={22} height={13} viewBox="0 0 40 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(13)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width={22} height={13} viewBox="0 0 40 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(13)} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
       <circle cx="12" cy="12" r="4" />
       <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
       <path d="M28 9h10M28 15h7" />
@@ -365,10 +365,9 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
           transition: "background var(--motion-fast)",
           opacity: markPhase === "deleting" ? 0.5 : 1,
           outline: node.isDir && dropTargetPath === node.fullPath
-            ? "1px solid color-mix(in srgb, var(--accent) 50%, transparent)"
+            ? "1px solid var(--text)"
             : undefined,
           outlineOffset: -1,
-          borderRadius: "var(--ui-radius-md)",
           userSelect: "none",
           WebkitTouchCallout: "none",
         }}
@@ -412,7 +411,7 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
             aria-label={t("files.newlyUploaded")}
             style={{ width: 14, height: 14, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}
           >
-            <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--accent)" }} />
+            <span style={{ width: 6, height: 6, background: "var(--accent)" }} />
           </span>
         )}
         {!node.isDir && gitStatus && (
@@ -426,11 +425,11 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
             title={t("files.containsChangedFiles")}
             aria-label={t("files.containsChangedFiles")}
           >
-            <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--text-dim)" }} />
+            <span style={{ width: 6, height: 6, background: "var(--text-dim)" }} />
           </span>
         )}
         {loading && (
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="3" strokeLinecap="round">
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="var(--text-dim)" strokeWidth="3" strokeLinecap="square">
             <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4" />
           </svg>
         )}
@@ -460,7 +459,7 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
                 aria-label={t("files.download")}
               >
                 <Icon size={13}>
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <path d="M21 15v6H3v-6" />
                   <polyline points="7 10 12 15 17 10" />
                   <line x1="12" y1="15" x2="12" y2="3" />
                 </Icon>
@@ -473,7 +472,7 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
                 onFileMenu(node, rect.left, rect.bottom, event.currentTarget);
               }}>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <circle cx="5" cy="12" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="19" cy="12" r="1.5" />
+                <rect x="3.5" y="10.5" width="3" height="3" /><rect x="10.5" y="10.5" width="3" height="3" /><rect x="17.5" y="10.5" width="3" height="3" />
               </svg>
             </button>
         </span>
@@ -1168,7 +1167,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
 
   return (
     <div
-      style={{ minHeight: "100%", outline: dropTargetPath === cwd ? "1px solid var(--accent)" : undefined, outlineOffset: -1 }}
+      style={{ minHeight: "100%", outline: dropTargetPath === cwd ? "1px solid var(--text)" : undefined, outlineOffset: -1 }}
       onDragEnter={handleExplorerDragEnter}
       onDragOver={handleExplorerDragOver}
       onDragLeave={handleExplorerDragLeave}
@@ -1182,7 +1181,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
           <div role="status" aria-live="polite" aria-label={uploadPhase === "checking" ? t("files.checking") : t("files.uploading", { progress: uploadProgress })} style={{ padding: "4px 4px 4px 0" }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, minHeight: 14, color: "var(--text-muted)" }}>
               {uploadPhase === "checking" ? (
-                <Icon size={12} strokeLinejoin={undefined} style={{ animation: "spin 0.8s linear infinite" }}>
+                <Icon size={12} strokeLinejoin={undefined} className="spinner">
                   <path d="M21 12a9 9 0 1 1-5.7-8.4" />
                 </Icon>
               ) : (
@@ -1195,15 +1194,15 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
               {uploadPhase === "uploading" && <span style={{ fontSize: 11 }}>{uploadProgress}%</span>}
             </div>
             {uploadPhase === "uploading" && (
-              <div style={{ height: 3, marginTop: 4, overflow: "hidden", borderRadius: 2, background: "var(--border)" }}>
-                <div style={{ width: `${uploadProgress}%`, height: "100%", background: "var(--text-muted)", transition: "width var(--motion-fast)" }} />
+              <div style={{ height: 3, marginTop: 4, overflow: "hidden", background: "var(--border)" }}>
+                <div className="transition-[width] ease-out motion-reduce:transition-none" style={{ width: `${uploadProgress}%`, height: "100%", background: "var(--text-muted)" }} />
               </div>
             )}
           </div>
         )}
 
         {pendingConflict && (
-          <div role="alert" style={{ margin: "4px 4px 4px 0", padding: 7, border: "1px solid color-mix(in srgb, var(--warning) 55%, var(--border))", borderRadius: 4, background: "color-mix(in srgb, var(--warning) 9%, var(--bg-panel))" }}>
+          <div role="alert" style={{ margin: "4px 4px 4px 0", padding: 7, border: "1px solid color-mix(in srgb, var(--warning) 55%, var(--border))", background: "color-mix(in srgb, var(--warning) 9%, var(--bg))" }}>
             <div style={{ fontSize: 11, color: "var(--text)", lineHeight: 1.35, overflowWrap: "anywhere" }}>
               {pendingConflict.conflicts.length === 1
                 ? t("files.conflictSummaryOne", { files: pendingConflict.conflicts[0] })
@@ -1215,13 +1214,13 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
               </div>
             )}
             <div style={{ display: "flex", gap: 5, marginTop: 7 }}>
-              <button type="button" onClick={() => void performUpload(pendingConflict.files, "overwrite", pendingConflict.directory)} style={{ height: 22, padding: "0 7px", border: "none", borderRadius: 4, background: "color-mix(in srgb, var(--danger) 12%, transparent)", color: "var(--danger)", cursor: "pointer", fontSize: 11, whiteSpace: "nowrap" }}>
+              <button type="button" onClick={() => void performUpload(pendingConflict.files, "overwrite", pendingConflict.directory)} style={{ height: 22, padding: "0 7px", border: "none", background: "color-mix(in srgb, var(--danger) 12%, transparent)", color: "var(--danger)", cursor: "pointer", fontSize: 11, whiteSpace: "nowrap" }}>
                 {t("files.replace")}
               </button>
-              <button type="button" onClick={() => void performUpload(pendingConflict.files, "skip", pendingConflict.directory)} style={{ height: 22, padding: "0 7px", border: "none", borderRadius: 4, background: "color-mix(in srgb, var(--text) 8%, transparent)", color: "var(--text)", cursor: "pointer", fontSize: 11, whiteSpace: "nowrap" }}>
+              <button type="button" onClick={() => void performUpload(pendingConflict.files, "skip", pendingConflict.directory)} style={{ height: 22, padding: "0 7px", border: "none", background: "var(--bg-selected)", color: "var(--text)", cursor: "pointer", fontSize: 11, whiteSpace: "nowrap" }}>
                 {t("files.skipExisting")}
               </button>
-              <button type="button" onClick={() => setPendingConflict(null)} style={{ height: 22, padding: "0 7px", border: "none", borderRadius: 4, background: "transparent", color: "var(--text-muted)", cursor: "pointer", fontSize: 11, whiteSpace: "nowrap" }}>
+              <button type="button" onClick={() => setPendingConflict(null)} style={{ height: 22, padding: "0 7px", border: "none", background: "transparent", color: "var(--text-muted)", cursor: "pointer", fontSize: 11, whiteSpace: "nowrap" }}>
                 {t("files.cancel")}
               </button>
             </div>
@@ -1331,7 +1330,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
             title={t("sidebar.closeSearch")}
             aria-label={t("sidebar.closeSearch")}
           >
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
               <path d="M18 6 6 18" /><path d="m6 6 12 12" />
             </svg>
           </button>

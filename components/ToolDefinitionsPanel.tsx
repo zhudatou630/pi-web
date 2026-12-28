@@ -172,7 +172,7 @@ export function ToolDefinitionsPanel({ loading, translate, browser }: Omit<Props
               >
                 <span className="tool-definitions-name">{tool.name}</span>
                 <span className="tool-definitions-summary">{summarize(tool.description)}</span>
-                <svg className="tool-definitions-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                <svg className="tool-definitions-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
               </button>
             );
           }) : activeTools ? (

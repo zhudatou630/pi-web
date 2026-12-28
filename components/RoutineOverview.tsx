@@ -35,7 +35,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 const glyph = (size: number, path: ReactNode, className?: string) => (
-  <svg className={className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={size === 12 ? 2.2 : size === 13 ? 2 : 1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg>
+  <svg className={className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={size === 12 ? 2.2 : size === 13 ? 2 : 1.9} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">{path}</svg>
 );
 
 function RunIcon({ status }: { status: RoutineRun["status"] }) {
@@ -81,7 +81,7 @@ function MemorySection({ memory, onSave, onDirtyChange }: {
         <h2 className="routine-section-label">{t("routines.memory")}</h2>
         {draft === null && (
           <button type="button" className="ghost-icon-button" title={t("routines.memoryEdit")} aria-label={t("routines.memoryEdit")} onClick={() => setDraft(memory)}>
-            {glyph(12, <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></>)}
+            {glyph(12, <><path d="M12 20h9" /><path d="M16.5 3.5l3 3L7 19l-4 1 1-4Z" /></>)}
           </button>
         )}
       </div>
@@ -163,7 +163,7 @@ export function RoutineOverview({
       <div className="routines-detail-bar routine-overview-head">
         <h1 className="routines-title">{routine.name}</h1>
         <div className="routines-detail-actions">
-          {iconButton(t("routines.edit"), onEdit, <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></>)}
+          {iconButton(t("routines.edit"), onEdit, <><path d="M12 20h9" /><path d="M16.5 3.5l3 3L7 19l-4 1 1-4Z" /></>)}
           {iconButton(t("routines.deleteTitle"), onDelete, <><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /></>)}
           <ConfigButton size="small" disabled={busy || running} title={running ? t("routines.runningNow") : t("routines.runNowDescription")} onClick={onRunNow}>
             {glyph(12, <path d="M7 5v14l11-7Z" />)}
@@ -197,26 +197,26 @@ export function RoutineOverview({
                 <span className="routine-chip">{glyph(12, <><path d="M12 5v14M5 12h14" /></>)}<span>{t("routines.mode.new_session")}</span></span>
               ) : target.sessionId ? (
                 <button type="button" className="routine-chip is-link" title={t("routines.openSession")} onClick={() => onOpenSession(target.sessionId!)}>
-                  {glyph(12, <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z" />)}
+                  {glyph(12, <path d="M3 4h18v13H10l-5 4v-4H3Z" />)}
                   <span>{boundChat?.name || boundChat?.firstMessage || t("routines.chat.bound")}</span>
                 </button>
               ) : (
-                <span className="routine-chip" title={t("routines.chat.createOnFirstRun")}>{glyph(12, <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z" />)}<span>{t("routines.mode.same_session")}</span></span>
+                <span className="routine-chip" title={t("routines.chat.createOnFirstRun")}>{glyph(12, <path d="M3 4h18v13H10l-5 4v-4H3Z" />)}<span>{t("routines.mode.same_session")}</span></span>
               )}
               <span className="routine-chip" title={target.cwd}>
-                {glyph(12, <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />)}
+                {glyph(12, <path d="M3 5h6l2 2h10v12H3Z" />)}
                 <span>{projectLabel}</span>
               </span>
               {target.kind === "new_session" && target.worktree && (
                 <span className="routine-chip" title={t("routines.worktreeHint")}>
-                  {glyph(12, <><circle cx="6" cy="6" r="2" /><circle cx="6" cy="18" r="2" /><circle cx="18" cy="8" r="2" /><path d="M6 8v8M18 10a6 6 0 0 1-6 6H8" /></>)}
+                  {glyph(12, <><rect x="4" y="4" width="4" height="4" /><rect x="4" y="16" width="4" height="4" /><rect x="16" y="6" width="4" height="4" /><path d="M6 8v8M18 10v8H8" /></>)}
                   <span>{t("routines.overview.worktree")}</span>
                 </span>
               )}
               {!continuesChat && (
                 <>
                   <span className="routine-chip">
-                    {glyph(12, <><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M9 9h6v6H9z" /></>)}
+                    {glyph(12, <><rect x="4" y="4" width="16" height="16" /><path d="M9 9h6v6H9z" /></>)}
                     <span>{modelName ?? t("routines.overview.defaultModel")}{target.thinkingLevel && ` · ${THINKING_LEVEL_LABELS[target.thinkingLevel]}`}</span>
                   </span>
                   <span className="routine-chip">

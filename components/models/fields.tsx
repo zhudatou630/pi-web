@@ -67,14 +67,14 @@ export function SecretTextInput({ value, onChange, placeholder, onKeyDown }: {
         title={visible ? t("i18n.hideDetails") : t("i18n.showDetails")}
       >
         {visible ? (
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter">
             <path d="M17.94 17.94A10.94 10.94 0 0 1 12 20C7 20 2.73 16.89 1 12a18.45 18.45 0 0 1 5.06-6.94" />
             <path d="M9.9 4.24A10.94 10.94 0 0 1 12 4c5 0 9.27 3.11 11 8a18.5 18.5 0 0 1-2.16 3.19" />
             <path d="M14.12 14.12A3 3 0 0 1 9.88 9.88" />
             <path d="M1 1l22 22" />
           </svg>
         ) : (
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter">
             <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12Z" />
             <circle cx="12" cy="12" r="3" />
           </svg>
@@ -147,7 +147,7 @@ export function Disclosure({ title, summary, open, onToggle, controls }: {
           <strong>{title}</strong>
           {summary && <span>{summary}</span>}
         </span>
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="models-disclosure-chevron">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true" className="models-disclosure-chevron">
           <polyline points="6 9 12 15 18 9" />
         </svg>
       </button>
@@ -199,7 +199,7 @@ export function HeaderListEditor({ headers, onChange }: {
           <input className="models-input" value={row.name} onChange={(e) => setEntry(row.id, { name: e.target.value })} placeholder="Header-Name" aria-label={t("models.headerName")} />
           <input className="models-input" value={row.value} onChange={(e) => setEntry(row.id, { value: e.target.value })} placeholder="value" aria-label={t("models.headerValue")} />
           <button type="button" className="models-icon-button is-danger" onClick={() => removeEntry(row.id)} aria-label={t("i18n.remove")} title={t("i18n.remove")}>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square"><path d="M18 6 6 18M6 6l12 12" /></svg>
           </button>
         </div>
       ))}
@@ -250,7 +250,7 @@ export function ThinkingLevelMapEditor({
           <div key={level} className={`models-thinking-row is-${state}`}>
             <span className="models-thinking-level">{label}</span>
             <div className="models-segmented" role="radiogroup" aria-label={label}>
-              <button type="button" role="radio" aria-checked={state === "unsupported"} className="is-danger" onClick={() => setState(level, "unsupported")}>
+              <button type="button" role="radio" aria-checked={state === "unsupported"} onClick={() => setState(level, "unsupported")}>
                 {t("models.levelUnsupported")}
               </button>
               <button type="button" role="radio" aria-checked={state === "supported"} onClick={() => setState(level, "supported")}>

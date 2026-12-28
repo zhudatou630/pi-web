@@ -139,7 +139,6 @@ export function BranchTreeList({ tree, activeLeafId, onLeafChange, hasSession }:
               minHeight: "var(--ui-row-height)",
               padding: "0 8px 0 0",
               border: "none",
-              borderRadius: "var(--ui-radius-md)",
               cursor: row.leafId || row.anchorId ? "pointer" : "default",
               textAlign: "left",
               color: "var(--text)",
@@ -158,12 +157,11 @@ export function BranchTreeList({ tree, activeLeafId, onLeafChange, hasSession }:
             )}
             <span style={{ display: "flex", alignItems: "center", flex: 1, minWidth: 0, gap: 6 }}>
               <span style={{
-                width: 7,
-                height: 7,
-                borderRadius: "50%",
+                width: 6,
+                height: 6,
                 flexShrink: 0,
                 boxSizing: "border-box",
-                background: row.current ? "var(--accent)" : row.onPath ? "var(--text-muted)" : "none",
+                background: row.current ? "var(--text)" : row.onPath ? "var(--text-muted)" : "none",
                 border: row.onPath ? "none" : "1px solid var(--text-dim)",
               }} />
               <span style={{ flex: 1, minWidth: 0, fontSize: 12, lineHeight: 1.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -193,11 +191,11 @@ export function BranchNavigator({ tree, open, onToggle, hasSession, compact, dis
   const isEffectiveDisabled = disabled || !hasContent;
 
   const branchIcon = (
-    <svg width={compact ? 16 : 12} height={compact ? 16 : 12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(compact ? 16 : 12)} strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, display: "block" }}>
+    <svg width={compact ? 16 : 12} height={compact ? 16 : 12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(compact ? 16 : 12)} strokeLinecap="square" strokeLinejoin="miter" style={{ flexShrink: 0, display: "block" }}>
       <line x1="6" y1="3" x2="6" y2="15" />
-      <circle cx="18" cy="6" r="3" />
-      <circle cx="6" cy="18" r="3" />
-      <path d="M18 9a9 9 0 0 1-9 9" />
+      <rect x="15" y="3" width="6" height="6" />
+      <rect x="3" y="15" width="6" height="6" />
+      <path d="M18 9v9H9" />
     </svg>
   );
 

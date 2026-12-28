@@ -175,9 +175,9 @@ function buildMessageSnippet(
     session,
     ...(navigable && message.entryId !== undefined ? { entryId: message.entryId } : {}),
     ...(navigable ? { blockIndex: matchedBlock!.blockIndex } : {}),
-    before: (start > 80 ? "..." : "") + truncateTextStart(text.slice(0, start), 80).replace(/\s+/g, " ").trimStart(),
+    before: (start > 80 ? "…" : "") + truncateTextStart(text.slice(0, start), 80).replace(/\s+/g, " ").trimStart(),
     match: match[0].replace(/\s+/g, " "),
-    after: truncateText(text.slice(end), 80).replace(/\s+/g, " ").trimEnd() + (end + 80 < text.length ? "..." : ""),
+    after: truncateText(text.slice(end), 80).replace(/\s+/g, " ").trimEnd() + (end + 80 < text.length ? "…" : ""),
   };
 }
 

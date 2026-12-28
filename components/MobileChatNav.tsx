@@ -110,7 +110,7 @@ export function MobileOutlineList({ view, onClose }: { view: MobileOutlineView; 
           >
             <span
               className={`w-5 shrink-0 text-right tabular-nums text-[12px] leading-[18px] select-none ${
-                isActive ? "text-[var(--accent)]" : "text-[var(--text-dim)]"
+                isActive ? "text-[var(--text)]" : "text-[var(--text-dim)]"
               }`}
               aria-hidden="true"
             >

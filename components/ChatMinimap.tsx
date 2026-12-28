@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState, useMemo, useId, useCallback, type RefObject } from "react";
-import { createPortal } from "react-dom";
 import type { SessionOutlineItem } from "@/lib/types";
 import { useI18n } from "@/hooks/useI18n";
 import {
@@ -387,7 +386,7 @@ function LocatedMinimap({ items, scrollContainer, contentContainer, loadedEntryI
   }, [items.length, owners, scrollContainer, contentContainer]);
 
   if (!position || position.maxHeight < 52 || position.width < 80) return null;
-  return createPortal(<ChatMinimapRail items={items} activeEntryId={activeEntryId} onJumpToEntry={onJumpToEntry} label={label} {...position} />, document.body);
+  return <ChatMinimapRail items={items} activeEntryId={activeEntryId} onJumpToEntry={onJumpToEntry} label={label} {...position} />;
 }
 
 const EMPTY_OUTLINE: SessionOutlineItem[] = [];

@@ -394,7 +394,7 @@ export function NewSessionCwdControl({
     void runMenuAction(async () => { await onChange(path); closeMenus(); });
   };
   const chevron = (
-    <svg className="new-session-pick-chevron" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="new-session-pick-chevron" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
       <polyline points="2 3.5 5 6.5 8 3.5" />
     </svg>
   );
@@ -485,7 +485,7 @@ export function NewSessionCwdControl({
             }}
           >
             <Icon size={12}>
-              <path d="M6 3v12" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" />
+              <path d="M6 3v12" /><rect x="15" y="3" width="6" height="6" /><rect x="3" y="15" width="6" height="6" /><path d="M18 9v9H9" />
             </Icon>
             <span className="new-session-pick-label">{currentBranch}</span>
             {chevron}
@@ -544,9 +544,9 @@ export function NewSessionCwdControl({
                           >
                             <Icon size={13}>
                               <polyline points="3 6 5 6 21 6" />
-                              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                              <path d="M19 6l-1 16H6L5 6" />
                               <path d="M10 11v6M14 11v6" />
-                              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                              <path d="M9 6V3h6v3" />
                             </Icon>
                           </button>
                         )}
@@ -1199,13 +1199,13 @@ function ProcessDetailsGroup({
           fill="none"
           stroke="currentColor"
           strokeWidth="1.3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          strokeLinecap="square"
+          strokeLinejoin="miter"
+          className="transition-transform ease-out motion-reduce:transition-none"
           style={{
             flexShrink: 0,
             display: "block",
             transform: isPanelOpen ? "rotate(90deg)" : "none",
-            transition: "transform var(--motion-fast)",
           }}
           aria-hidden="true"
         >
@@ -2457,7 +2457,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     const show = () => {
       const card = [...root.querySelectorAll<HTMLElement>("[data-turn-error]")].at(-1);
       card?.querySelector<HTMLButtonElement>('[data-step-trigger][aria-expanded="false"]')?.click();
-      card?.scrollIntoView({ block: "center", behavior: "smooth" });
+      card?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     };
     // The failed reply ends the transcript: open its (last) process group, then take the last card.
     const lastGroup = [...root.querySelectorAll<HTMLButtonElement>(".process-details-summary")].at(-1);
@@ -2634,29 +2634,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       }}
     >
       {isDragOver && (
-        <div className="pointer-events-none absolute inset-0 z-50 flex animate-[drop-zone-in_0.15s_ease_both] items-center justify-center bg-[color-mix(in_srgb,var(--accent)_6%,transparent)] backdrop-blur-[1px]">
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            {[0, 0.8, 1.6].map((delay) => (
-              <div
-                key={delay}
-                className="absolute h-[720px] w-[720px] rounded-full border-[1.5px] border-solid border-[color-mix(in_srgb,var(--accent)_50%,transparent)] animate-[drop-ripple_2.4s_ease-out_infinite_backwards]"
-                style={{ transformOrigin: "center", animationDelay: `${delay}s` }}
-              />
-            ))}
-          </div>
-          <svg
-            width="280" height="280" viewBox="0 0 140 140" fill="none" xmlns="http://www.w3.org/2000/svg"
-            className="drop-shadow-[0_6px_18px_color-mix(in_srgb,var(--accent)_18%,transparent)]"
-          >
+        <div className="pointer-events-none absolute inset-2 z-50 flex animate-[viewer-fade-in_var(--motion-fast)_var(--ease-out)] items-center justify-center border border-[var(--text)] bg-[color-mix(in_srgb,var(--text)_6%,transparent)] text-[var(--text)]">
+          <svg width="140" height="140" viewBox="0 0 140 140" fill="var(--bg)" stroke="currentColor" strokeWidth="1.8" xmlns="http://www.w3.org/2000/svg">
             {/* Any file can be dropped (images attach, other files upload), so show a generic document. */}
-            <path d="M44 28 H82 L98 44 V108 a6 6 0 0 1 -6 6 H44 a6 6 0 0 1 -6 -6 V34 a6 6 0 0 1 6 -6Z" fill="color-mix(in srgb, var(--accent) 8%, transparent)" stroke="color-mix(in srgb, var(--accent) 50%, transparent)" strokeWidth="1.8" strokeLinejoin="round"/>
-            <path d="M82 28 V40 a4 4 0 0 0 4 4 H98" fill="color-mix(in srgb, var(--accent) 16%, transparent)" stroke="color-mix(in srgb, var(--accent) 50%, transparent)" strokeWidth="1.6" strokeLinejoin="round"/>
-            <g stroke="color-mix(in srgb, var(--accent) 45%, transparent)" strokeWidth="1.6" strokeLinecap="round">
-              <line x1="50" y1="62" x2="86" y2="62"/>
-              <line x1="50" y1="74" x2="86" y2="74"/>
-              <line x1="50" y1="86" x2="86" y2="86"/>
-              <line x1="50" y1="98" x2="72" y2="98"/>
-            </g>
+            <path d="M38 28 H82 L98 44 V114 H38Z" />
+            <path d="M82 28 V44 H98" />
+            <path d="M50 62 H86 M50 74 H86 M50 86 H86 M50 98 H72" />
           </svg>
         </div>
       )}
@@ -2923,7 +2906,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                       type="button"
                       ref={sentinelRef}
                       onClick={triggerLoadEarlier}
-                      className="w-full cursor-pointer py-3 text-center text-xs text-text-muted transition-colors hover:text-text focus-visible:outline-2 focus-visible:outline-accent"
+                      className="w-full cursor-pointer py-3 text-center text-xs text-text-muted transition-colors hover:text-text focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--text)]"
                     >
                       {t("chat.loadEarlier")}
                     </button>
@@ -2997,7 +2980,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
               isNearBottomRef.current = true;
               requestAnimationFrame(scrollToLatest);
             }}
-            className="absolute bottom-3 right-5 z-30 inline-flex h-7 w-7 items-center justify-center rounded-[4px] border border-[var(--border)] bg-[var(--bg)] text-[var(--text-muted)] transition-colors hover:[background:linear-gradient(var(--bg-hover),var(--bg-hover)),var(--bg)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            className="absolute bottom-3 right-5 z-30 inline-flex h-7 w-7 items-center justify-center border border-[var(--border-strong)] bg-[var(--bg)] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] active:bg-[var(--bg-selected)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--text)]"
             title={t("chat.scrollToBottom")}
             aria-label={t("chat.scrollToBottom")}
           >
@@ -3080,14 +3063,14 @@ const NOTICE_TEXT_MAX_HEIGHT_PX = NOTICE_MAX_HEIGHT_PX - 20;
 function NoticeIcon({ type }: { type: NoticeItem["type"] }) {
   if (type === "success") {
     return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--success)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 2 }}>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--success)" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" style={{ flexShrink: 0, marginTop: 2 }}>
         <path d="M20 6 9 17l-5-5" />
       </svg>
     );
   }
   if (type === "error") {
     return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 2 }}>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" style={{ flexShrink: 0, marginTop: 2 }}>
         <circle cx="12" cy="12" r="10" />
         <line x1="15" y1="9" x2="9" y2="15" />
         <line x1="9" y1="9" x2="15" y2="15" />
@@ -3096,7 +3079,7 @@ function NoticeIcon({ type }: { type: NoticeItem["type"] }) {
   }
   if (type === "warning") {
     return (
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--warning)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, marginTop: 2 }}>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--warning)" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" style={{ flexShrink: 0, marginTop: 2 }}>
         <circle cx="12" cy="12" r="10" />
         <line x1="12" y1="8" x2="12" y2="12" />
         <line x1="12" y1="16" x2="12.01" y2="16" />
@@ -3173,19 +3156,17 @@ export function NoticeShelf({ notices, floating = false, onPauseChange, onDismis
             pointerEvents: "auto",
             marginBottom: index === notices.length - 1 ? 0 : 6,
             overflow: "hidden",
-            borderRadius: "var(--ui-radius-lg)",
-            border: "1px solid var(--border)",
-            background: "var(--bg-elevated)",
+            border: "1px solid var(--border-strong)",
+            background: "var(--bg)",
             color: "var(--text)",
             width: "fit-content",
             maxWidth: "min(100%, 540px)",
-            boxShadow: "var(--ui-shadow-popover)",
             fontSize: 12,
             lineHeight: 1.45,
             transformOrigin: "top right",
             animation: notice.exiting
-              ? "notice-shelf-out 0.18s ease-in forwards"
-              : "notice-shelf-in 0.18s ease-out backwards",
+              ? "notice-shelf-out var(--motion-fast) var(--ease-out) forwards"
+              : "notice-shelf-in var(--motion-base) var(--ease-out) backwards",
             padding: "8px 12px",
           }}
         >
@@ -3330,7 +3311,7 @@ export function ExtensionDialog({
             title={t("chat.extensionCollapse")}
             aria-label={t("chat.extensionCollapse")}
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
               <path d="m6 9 6 6 6-6" />
             </svg>
           </button>
@@ -3541,7 +3522,7 @@ export function ExtensionCustomPanel({
               title={t("chat.extensionCollapse")}
               aria-label={t("chat.extensionCollapse")}
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
               <path d="m6 9 6 6 6-6" />
             </svg>
             </button>

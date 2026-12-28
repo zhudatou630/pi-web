@@ -250,8 +250,8 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
   // Only a real file has a path worth showing; a built-in or a disable stub is just "the default".
   const displayedPath = pendingFile
     ? targetScope === "global"
-      ? `~/.pi/agent/agents/${draft.name || "..."}.md`
-      : `./.pi/agents/${draft.name || "..."}.md`
+      ? `~/.pi/agent/agents/${draft.name || "…"}.md`
+      : `./.pi/agents/${draft.name || "…"}.md`
     : effective && !effective.disableStub
       ? displayProfilePath(effective, cwd)
       : null;

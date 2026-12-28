@@ -89,7 +89,7 @@ export function ImageAttachmentStrip({ images, lockedCount = 0, leading, onMove,
             </button>
             {!locked && (
               <button type="button" className="chat-input-image-remove" onClick={() => onRemove(i)} title={t("i18n.close")} aria-label={t("i18n.close")}>
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" aria-hidden="true">
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" aria-hidden="true">
                   <path d="M18 6 6 18M6 6l12 12" />
                 </svg>
               </button>

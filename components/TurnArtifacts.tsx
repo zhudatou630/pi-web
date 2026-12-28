@@ -9,8 +9,6 @@ import { getFileName, getRelativeFilePath } from "@/lib/file-paths";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import { getFileIcon } from "./FileIcons";
 
-const CHIP_BACKGROUND = "color-mix(in srgb, var(--bg-subtle) 65%, var(--bg))";
-
 /** One thing a turn produced (a written file, a created routine), as a small button under the answer. */
 export function TurnArtifactChip({ icon, label, title, ariaLabel, onClick }: {
   icon?: ReactNode;
@@ -37,9 +35,8 @@ export function TurnArtifactChip({ icon, label, title, ariaLabel, onClick }: {
         fontFamily: "var(--font-ui)",
         lineHeight: 1.35,
         color: "var(--text-muted)",
-        background: CHIP_BACKGROUND,
-        border: "1px solid color-mix(in srgb, var(--border) 70%, transparent)",
-        borderRadius: "var(--ui-radius-md)",
+        background: "var(--bg)",
+        border: "1px solid var(--border)",
         cursor: "pointer",
         transition: "background var(--motion-fast), color var(--motion-fast)",
       }}
@@ -48,7 +45,7 @@ export function TurnArtifactChip({ icon, label, title, ariaLabel, onClick }: {
         e.currentTarget.style.color = "var(--text)";
       }}
       onMouseLeave={(e) => {
-        e.currentTarget.style.background = CHIP_BACKGROUND;
+        e.currentTarget.style.background = "var(--bg)";
         e.currentTarget.style.color = "var(--text-muted)";
       }}
     >
@@ -71,7 +68,7 @@ export function TurnCreatedRoutines({ routines }: { routines: CreatedRoutine[] }
         <TurnArtifactChip
           key={routine.id}
           icon={(
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
               <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
             </svg>
           )}
@@ -144,7 +141,7 @@ export function TurnWrittenFiles({ files, cwd, latest = false, onOpenFile }: {
       {latest && onReview && (
         <button type="button" className="turn-files-review" title={t("chat.reviewChangesTitle")} onClick={onReview}>
           {t("chat.reviewChanges")}
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
             <polyline points="3.5 2 6.5 5 3.5 8" />
           </svg>
         </button>

@@ -67,7 +67,7 @@ function projectLabel(path: string, names: ReadonlyMap<string, string>): string 
 }
 /** The composer's tool-preset glyph (ChatInput). */
 function ToolsIcon() {
-  return <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></svg>;
+  return <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><rect x="13" y="5" width="4" height="4" /><rect x="7" y="15" width="4" height="4" /></svg>;
 }
 
 // Design: docs/routines.md
@@ -180,11 +180,11 @@ function formatStamp(value: string | Date, locale: string, timeZone: string): st
 type Page = { kind: "list" } | { kind: "detail"; id: string | null };
 
 function InfoIcon() {
-  return <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg>;
+  return <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></svg>;
 }
 
 function ChevronRight() {
-  return <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>;
+  return <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>;
 }
 
 /**
@@ -734,7 +734,7 @@ function RoutineDetail({ routine, timeZone, defaultCwd, projectPaths, projectNam
               // A text-sized checkbox in the app's own style (the sidebar's selection box), centered on
               // the first line: a 36px switch hung beside two lines of text looked off.
               <label className="routines-worktree">
-                <input type="checkbox" className="sidebar-session-checkbox" checked={draft.worktree} onChange={(event) => update("worktree", event.target.checked)} />
+                <input type="checkbox" checked={draft.worktree} onChange={(event) => update("worktree", event.target.checked)} />
                 <span className="routines-worktree-text">
                   <span>{t("routines.worktree")}</span>
                   <span className="routines-worktree-hint">{t("routines.worktreeHint")}</span>

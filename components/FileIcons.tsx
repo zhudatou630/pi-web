@@ -145,9 +145,10 @@ export function SidebarChevronGlyph({ open }: { open: boolean }) {
   return (
     <svg
       width="12" height="12" viewBox="0 0 24 24" fill="none"
-      stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
+      stroke="currentColor" strokeWidth="2.2" strokeLinecap="square" strokeLinejoin="miter"
       aria-hidden="true"
-      style={{ transform: open ? "rotate(90deg)" : "none", transition: "transform var(--motion-fast)", display: "block", flexShrink: 0 }}
+      className="transition-transform ease-out motion-reduce:transition-none"
+      style={{ transform: open ? "rotate(90deg)" : "none", display: "block", flexShrink: 0 }}
     >
       <polyline points="9 6 15 12 9 18" />
     </svg>

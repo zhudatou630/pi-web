@@ -130,7 +130,7 @@ import {
   getChatSplitRatioBounds,
   getRightPanelMaxWidth,
   getSidebarMaxWidth,
-  getPanelTransitionMs,
+  PANEL_TRANSITION_MS,
   CHAT_SPLIT_MIN_WIDTH,
   isPanelResizing,
   PANEL_RESIZE_END_EVENT,
@@ -744,7 +744,7 @@ export function AppShell() {
       }
     };
     panel?.addEventListener("transitionend", onTransitionEnd);
-    const timeout = window.setTimeout(enable, getPanelTransitionMs(rightPanelWidthRef.current) + 80);
+    const timeout = window.setTimeout(enable, PANEL_TRANSITION_MS + 80);
     return () => {
       panel?.removeEventListener("transitionend", onTransitionEnd);
       window.clearTimeout(timeout);
@@ -2666,10 +2666,9 @@ export function AppShell() {
     const root = document.documentElement;
     const styles = getComputedStyle(root);
     const keys = [
-      "bg", "bg-panel", "bg-hover", "bg-selected", "border", "text", "text-muted",
-      "text-dim", "accent", "danger", "warning", "success", "user-bg", "tool-bg",
-      "bg-subtle", "font-ui", "font-chat", "font-mono", "chat-content-font-size",
-      "ui-radius-sm", "ui-radius-md", "ui-radius-lg",
+      "bg", "bg-well", "bg-hover", "bg-selected", "border", "border-strong", "text", "text-muted",
+      "text-dim", "accent", "danger", "warning", "success", "font-ui", "font-chat", "font-mono", "chat-content-font-size",
+      "ui-radius",
     ];
     const skin = {
       vars: Object.fromEntries(keys.map((key) => [key, styles.getPropertyValue(`--${key}`).trim()])),
@@ -3192,7 +3191,7 @@ export function AppShell() {
         {/* One glyph everywhere, phones included, never swapped (docs/ui.md, Tabs and top bars): the
             left panel, mirrored by the file panel toggle. */}
         <Icon size={16}>
-          <rect x="2.5" y="5" width="19" height="14" rx="2.5" /><line x1="9" y1="5" x2="9" y2="19" />
+          <rect x="2.5" y="5" width="19" height="14" /><line x1="9" y1="5" x2="9" y2="19" />
         </Icon>
         {menuNeedsYou && <span className="mobile-menu-dot" aria-hidden="true" />}
       </button>
@@ -3276,7 +3275,7 @@ export function AppShell() {
           minHeight: mobileBanner ? 32 : undefined,
           height: mobileBanner ? undefined : "100%",
           padding: mobileBanner ? "6px 12px" : "0 12px",
-          background: mobileBanner ? "color-mix(in srgb, var(--warning) 8%, var(--bg-panel))" : "none",
+          background: mobileBanner ? "color-mix(in srgb, var(--warning) 8%, var(--bg))" : "none",
           border: "none",
           borderRight: mobileBanner ? "none" : "1px solid var(--border)",
           borderBottom: mobileBanner ? "1px solid var(--border)" : "none",
@@ -3296,12 +3295,12 @@ export function AppShell() {
           fill="none"
           stroke="currentColor"
           strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          strokeLinecap="square"
+          strokeLinejoin="miter"
           aria-hidden="true"
           style={{ flexShrink: 0 }}
         >
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+          <path d="M12 22 4 16V5l8-3 8 3v11Z" />
           <path d="M12 8v4" />
           <path d="M12 16h.01" />
         </svg>
@@ -3367,9 +3366,9 @@ export function AppShell() {
           >
             <Icon size={16}>
               <line x1="6" y1="3" x2="6" y2="15" />
-              <circle cx="18" cy="6" r="3" />
-              <circle cx="6" cy="18" r="3" />
-              <path d="M18 9a9 9 0 0 1-9 9" />
+              <rect x="15" y="3" width="6" height="6" />
+              <rect x="3" y="15" width="6" height="6" />
+              <path d="M18 9v9H9" />
             </Icon>
           </button>
         ) : (
@@ -3476,8 +3475,8 @@ export function AppShell() {
           padding: "0 12px",
           border: "none",
           borderRight: "1px solid var(--border)",
-          background: activeTopPanel === "session" ? "var(--bg-selected)" : "none",
-          color: "var(--text)",
+          background: "none",
+          color: activeTopPanel === "session" ? "var(--text)" : "var(--text-muted)",
           cursor: "pointer",
           fontSize: 12,
           textAlign: "left",
@@ -3505,7 +3504,7 @@ export function AppShell() {
       >
         {/* The sidebar toggle's glyph mirrored; the glyph never changes. */}
         <Icon size={16}>
-          <rect x="2.5" y="5" width="19" height="14" rx="2.5" /><line x1="15" y1="5" x2="15" y2="19" />
+          <rect x="2.5" y="5" width="19" height="14" /><line x1="15" y1="5" x2="15" y2="19" />
         </Icon>
       </button>
     );
@@ -3582,7 +3581,6 @@ export function AppShell() {
         }
         .sidebar-container.sidebar-mobile-pending.sidebar-open {
           transform: translateX(calc(-100% - env(safe-area-inset-left)));
-          box-shadow: none;
         }
       }
     `}</style>
@@ -3624,9 +3622,6 @@ export function AppShell() {
         className={`sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
         style={{
           "--sidebar-width": `${sidebarResizer.width}px`,
-          "--panel-transition": `${getPanelTransitionMs(sidebarResizer.width)}ms`,
-          // Layered by color, no rule (docs/ui.md, Borders): --bg-panel against the chat's --bg.
-          background: "var(--bg-panel)",
           display: "flex",
           flexDirection: "column",
           flexShrink: 0,
@@ -3653,10 +3648,10 @@ export function AppShell() {
         {/* Top bar with sidebar toggle */}
         {/* Phones with the tab strip: two stacked bars, so the top bar gives up 4px and the strip sits close under it. */}
         <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--bg)", ...(showMobileChatTabs && { "--workspace-header-height": "36px" }) } as React.CSSProperties}>
-        {/* One surface with the chat, no rule (Cursor; docs/ui.md, Tabs and top bars). */}
+        {/* Two stacked bars share one hairline, under the lower one (docs/design.md, rule 2). */}
         <div
           className="workspace-header"
-          style={{ position: "relative", boxShadow: "none" }}
+          style={{ position: "relative", boxShadow: showMobileChatTabs ? "none" : undefined }}
           onDoubleClick={(event) => {
             // VS Code: double-click on empty tab-bar space opens a new tab (in that pane while split).
             if (isMobile || !showChat || mainView !== "chat") return;
@@ -3755,7 +3750,6 @@ export function AppShell() {
                 left: topPanelPos.left,
                 width: topPanelPos.width,
                 maxHeight: `calc(100dvh - ${topPanelPos.top ?? topPanelPos.bottom}px - 16px)`,
-                // Never clip here: the card inside owns its shadow, and an overflow box would cut it to a rectangle.
                 zIndex: 520,
               }}
             >
@@ -3819,7 +3813,7 @@ export function AppShell() {
                               <polyline points="20 6 9 17 4 12" />
                             ) : icon === "file" ? (
                               <>
-                                <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+                                <path d="M14 3H5v18h14V8Z" />
                                 <polyline points="14 3 14 8 19 8" />
                               </>
                             ) : (
@@ -3853,7 +3847,7 @@ export function AppShell() {
                     const clampedPct = pct !== null ? Math.min(100, Math.max(0, pct)) : 0;
                     const isHigh = pct !== null && pct >= 85;
                     const isWarning = pct !== null && pct >= 70 && pct < 85;
-                    const barColor = isHigh ? "var(--danger)" : isWarning ? "var(--warning)" : "var(--accent)";
+                    const barColor = isHigh ? "var(--danger)" : isWarning ? "var(--warning)" : "var(--text)";
                     const remaining = ctx?.tokens != null && ctx.contextWindow ? Math.max(0, ctx.contextWindow - ctx.tokens) : null;
 
                     // Estimated composition, scaled so the parts add up to the reported total.
@@ -4095,12 +4089,11 @@ export function AppShell() {
           <div
             data-mobile-chat-tabs="true"
             style={{
-              // A second bar under the top bar: 2px around the 26px chips, not another 40px bar.
+              // A second bar under the top bar, lower than another 40px one.
               "--workspace-header-height": "30px",
-              // One surface with the top bar and the chat, no rule (docs/ui.md, Tabs and top bars).
-              background: "var(--bg)",
-              height: "var(--workspace-header-height, 40px)",
-              minHeight: "var(--workspace-header-height, 40px)",
+              boxShadow: "inset 0 -1px 0 var(--border)",
+              height: "var(--workspace-header-height)",
+              minHeight: "var(--workspace-header-height)",
               width: "100%",
               maxWidth: "100%",
               minWidth: 0,
@@ -4318,7 +4311,6 @@ export function AppShell() {
         className={`right-panel-container${rightPanelOpen ? " right-panel-open" : " right-panel-closed"}${panelCoversPage ? " right-panel-maximized" : ""}`}
         style={{
           "--right-panel-width": `${rightPanelResizer.width}px`,
-          "--panel-transition": `${getPanelTransitionMs(rightPanelResizer.width)}ms`,
           display: "flex",
           flexDirection: "column",
           borderLeft: isMobile ? "none" : "1px solid var(--border)",
@@ -4326,8 +4318,8 @@ export function AppShell() {
         } as React.CSSProperties}
       >
         {/* Right panel tab bar */}
-        {/* Fixed views | content tabs + (docs/ui.md, File panel); text tabs on the chat's --bg. */}
-        <div className="workspace-header" style={{ background: "var(--bg)", paddingLeft: 8, boxShadow: "none" }}>
+        {/* Fixed views | content tabs + (docs/ui.md, File panel); text tabs, underlined on the bar's hairline. */}
+        <div className="workspace-header" style={{ paddingLeft: 8 }}>
           {isMobile && (
             // Full screen on phones: back to the chat from where the eye starts.
             <button

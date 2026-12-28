@@ -17,14 +17,13 @@ export function literalDurations(source) {
   const found = [];
   const decl = /\b(transition|animation)(-duration|-delay)?\s*:\s*["'`]?([^;"'`{}\n]+)/g;
   for (const line of source.split("\n")) {
-    if (line.includes("motion-exempt")) continue;
     for (const [, , suffix, value] of line.matchAll(decl)) {
       if (suffix === "-delay") continue;
       for (const item of value.split(/,(?![^(]*\))/)) {
         if (/\binfinite\b/.test(item)) continue;
         // A token (or a calc over one) fills the duration slot; later times are delays.
         const times = item
-          .replace(/(?:var|calc)\((?:[^()]|\([^()]*\))*(?:motion|transition)(?:[^()]|\([^()]*\))*\)/g, "0s")
+          .replace(/(?:var|calc)\((?:[^()]|\([^()]*\))*motion(?:[^()]|\([^()]*\))*\)/g, "0s")
           .replace(/\([^)]*\)/g, "")
           .match(/(?<![\w.-])\d*\.?\d+m?s\b/g) ?? [];
         const duration = suffix === "-duration" ? times : times.slice(0, 1);
@@ -38,7 +37,17 @@ export function literalDurations(source) {
 test("transition and animation durations use the motion tokens", () => {
   const offenders = files.flatMap((file) =>
     literalDurations(readFileSync(join(root, file), "utf8")).map((t) => `${file}: ${t}`));
-  assert.deepEqual(offenders, [], "use var(--motion-fast|base|slow), or mark a one-off with motion-exempt");
+  assert.deepEqual(offenders, [], "use var(--motion-fast) or var(--motion-base)");
+});
+
+test("one curve: no literal easing outside loops, no transition: all", () => {
+  const offenders = files.flatMap((file) =>
+    [...readFileSync(join(root, file), "utf8").matchAll(/\b(?:transition|animation)(?:-timing-function)?\s*:\s*["'`]?([^;"'`{}\n]+)/g)]
+      .flatMap(([, value]) => value.replaceAll("var(--ease-out)", "").split(/,(?![^(]*\))/))
+      // Scroll-driven animations run on `linear`.
+      .filter((item) => !/\binfinite\b/.test(item) && /(?<![\w-])(?:all|ease(?:-in|-out|-in-out)?|cubic-bezier)(?![\w-])/.test(item))
+      .map((item) => `${file}: ${item.trim()}`));
+  assert.deepEqual(offenders, []);
 });
 
 test("the motion parser tells durations from delays and loops", () => {
@@ -47,5 +56,5 @@ test("the motion parser tells durations from delays and loops", () => {
   assert.deepEqual(literalDurations('transition: "width 120ms ease"'), ["120ms"]);
   assert.deepEqual(literalDurations("transition-delay: 0.3s;"), []);
   assert.deepEqual(literalDurations("animation-duration: 0.001ms !important;"), []);
-  assert.deepEqual(literalDurations("transition-duration: var(--panel-transition, 0.2s);"), []);
+  assert.deepEqual(literalDurations("transition-duration: var(--motion-base);"), []);
 });

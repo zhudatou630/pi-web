@@ -92,7 +92,7 @@ export function TimePicker({ hour, minute, onChange, ariaLabel, locale, classNam
         onClick={() => setAnchor(open ? null : buttonRef.current?.getBoundingClientRect() ?? null)}
       >
         <span className="select-trigger-label">{formatClock(hour, minute, locale)}</span>
-        <svg className="select-trigger-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg className="select-trigger-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
           <path d="m6 9 6 6 6-6" />
         </svg>
       </button>

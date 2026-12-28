@@ -151,7 +151,7 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onPinTab, onCloseTab, o
       }}
       style={{
         display: "flex",
-        alignItems: "center",
+        alignItems: "stretch",
         gap: 4,
         overflowX: "auto",
         flexShrink: 0,
@@ -214,7 +214,7 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onPinTab, onCloseTab, o
               e.stopPropagation();
               if (!tab.closing) onCloseTab(tab.id);
             }}
-            // One tab look (docs/ui.md, Tabs and top bars): the current tab is a filled chip.
+            // One tab look (docs/ui.md, Tabs and top bars): full bar height, the current tab underlined.
             className="panel-file-tab"
             data-preview={tab.preview ? "true" : undefined}
             style={{
@@ -230,7 +230,6 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onPinTab, onCloseTab, o
               flexShrink: 0,
               userSelect: "none",
               position: "relative",
-              transition: "background var(--motion-fast), color var(--motion-fast)",
             }}
           >
             {dropIndex !== null && (dropIndex === index || (dropIndex === tabs.length && index === tabs.length - 1)) && (
@@ -266,7 +265,7 @@ export function TabBar({ tabs, activeTabId, onSelectTab, onPinTab, onCloseTab, o
                title={t(tab.kind === "terminal" ? "terminal.close" : tab.kind === "browser" ? "browser.close" : "i18n.close")}
                aria-label={`${t(tab.kind === "terminal" ? "terminal.close" : tab.kind === "browser" ? "browser.close" : "i18n.close")} ${displayLabel}`}
             >
-              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden="true">
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" aria-hidden="true">
                 <line x1="2" y1="2" x2="8" y2="8" />
                 <line x1="8" y1="2" x2="2" y2="8" />
               </svg>

@@ -11,7 +11,7 @@ const LABEL_KEYS: Record<SessionStatus, MessageKey> = {
   running: "sidebar.agentRunning",
 };
 
-/** The one state mark: an 8px dot (docs/ui.md, Session state). Colors and the breathing live in CSS. */
+/** The one state mark: a 6px square (docs/ui.md, Session state). Colors and the breathing live in CSS. */
 export function SessionStatusDot({ status, title }: { status: SessionStatus; title?: string }) {
   const { t } = useI18n();
   const label = t(LABEL_KEYS[status]);

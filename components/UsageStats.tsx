@@ -56,7 +56,7 @@ function useFormat(locale: string) {
       count: (v: number) => integer.format(v),
       percent: (v: number) => percent.format(v),
       /** Shares too small to round up still read as nonzero. */
-      share: (v: number) => (v > 0 && v < 0.001 ? `<${percent.format(0.001)}` : percent.format(v)),
+      share: (v: number) => (v > 0 && v < 0.001 ? `<${percent.format(0.001)}` : v === 1 ? "100%" : percent.format(v)),
       day: (key: string) => fullDate.format(parseDay(key)),
       shortDay: (key: string) => shortDate.format(parseDay(key)),
       month: (key: string) => month.format(parseDay(key)),
@@ -341,9 +341,6 @@ function UsageTable({ groups, nameLabel, name = (key) => key || "—", limit = I
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const totalCost = groups.reduce((sum, g) => sum + g.cost, 0);
   const totalTokens = groups.reduce((sum, g) => sum + g.tokens, 0);
-  // The row bars follow the sorted metric (tokens, else cost), scaled to the largest row so they compare at a glance.
-  const barOf = (g: UsageGroup) => (sort.key === "tokens" ? g.tokens : g.cost);
-  const barMax = Math.max(...groups.map(barOf), 0);
   // Phones (CSS) and per-model tables (room for TTFT / TPS) drop the token-share column; the one
   // share column left follows the sort, token % only while sorted by tokens.
   const isMobile = useIsMobile();
@@ -363,12 +360,12 @@ function UsageTable({ groups, nameLabel, name = (key) => key || "—", limit = I
   });
 
   const columns: Column[] = [
-    { sort: "input", label: t("usage.input"), width: 64, secondary: true, cell: (g) => format.tokens(g.input) },
+    { sort: "input", label: t("usage.input"), width: 71, secondary: true, cell: (g) => format.tokens(g.input) },
     { sort: "output", label: t("usage.output"), width: 64, secondary: true, cell: (g) => format.tokens(g.output) },
-    { sort: "cacheRead", label: t("usage.cacheRead"), width: 68, secondary: true, cell: (g) => format.tokens(g.cacheRead) },
-    { sort: "cacheWrite", label: t("usage.cacheWrite"), width: 68, secondary: true, cell: (g) => format.tokens(g.cacheWrite) },
+    { sort: "cacheRead", label: t("usage.cacheRead"), width: 71, secondary: true, cell: (g) => format.tokens(g.cacheRead) },
+    { sort: "cacheWrite", label: t("usage.cacheWrite"), width: 66, secondary: true, cell: (g) => format.tokens(g.cacheWrite) },
     {
-      sort: "cacheRatio", label: t("usage.cacheRatio"), hint: t("usage.cacheRatioHint"), width: 64, secondary: true,
+      sort: "cacheRatio", label: t("usage.cacheRatio"), hint: t("usage.cacheRatioHint"), width: 56, secondary: true,
       // The ratio separates high hit rates better (95% = 19×, 97.5% = 39×); the tooltip
       // gives the familiar hit rate h = r / (1 + r), as on the session page.
       cell: (g) => {
@@ -377,29 +374,30 @@ function UsageTable({ groups, nameLabel, name = (key) => key || "—", limit = I
         return <span title={format.percent(ratio / (1 + ratio))}>{`${ratio.toFixed(1)}×`}</span>;
       },
     },
-    { sort: "tokens", label: t("usage.tokensColumn"), width: 68, cell: (g) => format.tokens(g.tokens) },
-    { sort: "cost", label: t("usage.cost"), width: 68, strong: true, cell: (g) => format.cost(g.cost) },
+    { sort: "tokens", label: t("usage.tokensColumn"), width: 71, cell: (g) => format.tokens(g.tokens) },
+    { sort: "cost", label: t("usage.cost"), width: 63, strong: true, cell: (g) => format.cost(g.cost) },
     {
-      sort: "costPerMillion", label: t("usage.costPerMillion"), hint: t("usage.costPerMillionHint"), width: 56, secondary: true,
+      sort: "costPerMillion", label: t("usage.costPerMillion"), hint: t("usage.costPerMillionHint"), width: 53, secondary: true,
       cell: (g) => { const unit = costPerMillion(g); return unit === null ? "—" : format.unitCost(unit); },
     },
     ...(timing ? [
       {
-        sort: "ttft", label: "TTFT", hint: t("usage.ttftHint"), width: 36, secondary: true,
+        sort: "ttft", label: "TTFT", hint: t("usage.ttftHint"), width: 40, secondary: true,
         cell: (g) => { const ms = ttft(g); return ms === null ? "—" : `${(ms / 1000).toFixed(1)}s`; },
       },
       {
-        sort: "tps", label: "TPS", hint: t("usage.tpsHint"), width: 30, secondary: true,
+        sort: "tps", label: "TPS", hint: t("usage.tpsHint"), width: 34, secondary: true,
         cell: (g) => { const speed = tps(g); return speed === null ? "—" : String(Math.round(speed)); },
       },
     ] satisfies Column[] : []),
     ...(timing ? [] : [{
-      label: t("usage.tokenShare"), width: 64, secondary: true,
+      label: t("usage.tokenShare"), width: 66, secondary: true,
       cell: (g: UsageGroup) => (totalTokens > 0 ? format.share(g.tokens / totalTokens) : "—"),
     } satisfies Column]),
     {
       label: tokenShareOnly ? t("usage.tokenShare") : t("usage.costShare"),
-      width: 56,
+      // TTFT + TPS + share add up to the two share columns of a period table, so a nested table lines up with it.
+      width: timing ? 48 : 56,
       cell: (g) => tokenShareOnly
         ? (totalTokens > 0 ? format.share(g.tokens / totalTokens) : "—")
         : (totalCost > 0 ? format.share(g.cost / totalCost) : "—"),
@@ -407,7 +405,7 @@ function UsageTable({ groups, nameLabel, name = (key) => key || "—", limit = I
   ];
   const span = columns.length + 1;
 
-  // The sorted column carries an accent bar (CSS); the rows show the direction, aria-sort tells screen readers.
+  // The sorted column carries an ink bar (CSS); the rows show the direction, aria-sort tells screen readers.
   const sortButton = (key: SortKey, label: ReactNode) => (
     <button
       type="button"
@@ -418,8 +416,7 @@ function UsageTable({ groups, nameLabel, name = (key) => key || "—", limit = I
     </button>
   );
   const ariaSort = (key?: SortKey) => (key && sort.key === key ? (sort.desc ? "descending" : "ascending") : undefined);
-  // The accent bar marks the sorted column, the default sort included. Never on the name
-  // column: its rows already carry usage bars, so a bar in that header reads as a legend.
+  // The underline marks the sorted column, the default sort included.
   const sortedMark = (key?: SortKey) => (key && sort.key === key ? "" : undefined);
 
   return (
@@ -427,7 +424,7 @@ function UsageTable({ groups, nameLabel, name = (key) => key || "—", limit = I
       <table className="usage-table">
         <thead>
           <tr>
-            <th aria-sort={ariaSort("name")}>{sortButton("name", nameLabel)}</th>
+            <th aria-sort={ariaSort("name")} data-sorted={sortedMark("name")}>{sortButton("name", nameLabel)}</th>
             {columns.map((column, index) => (
               <th
                 key={index}
@@ -451,16 +448,11 @@ function UsageTable({ groups, nameLabel, name = (key) => key || "—", limit = I
                   <td className="usage-table-name" title={group.key}>
                     {detail ? (
                       <button type="button" className="usage-disclosure" aria-expanded={isOpen} onClick={(event) => { event.stopPropagation(); toggleRow(group.key); }}>
-                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
                         <span>{name(group.key)}</span>
                       </button>
                     ) : <span>{name(group.key)}</span>}
                     {group.unpriced > 0 && <span className="usage-badge" title={t("usage.unpricedNote", { count: group.unpriced })}>{t("usage.unpriced")}</span>}
-                    {groups.length > 1 && (
-                      <span className="usage-row-bar" data-top={barOf(group) === barMax && barMax > 0 ? "" : undefined} aria-hidden="true">
-                        <span style={{ width: `${barMax > 0 ? (barOf(group) / barMax) * 100 : 0}%` }} />
-                      </span>
-                    )}
                   </td>
                   {columns.map((column, index) => (
                     <td key={index} className={[column.secondary && "is-secondary", column.strong && "is-strong"].filter(Boolean).join(" ") || undefined}>

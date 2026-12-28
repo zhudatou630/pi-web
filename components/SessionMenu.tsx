@@ -8,7 +8,7 @@ import { MenuCheck } from "./MenuCheck";
 import type { CacheKeepaliveStatus } from "@/lib/cache-keepalive";
 
 function Spinner() {
-  return <Icon size={12} className="animate-spin" style={{ marginLeft: 6, flexShrink: 0 }}>
+  return <Icon size={12} className="spinner" style={{ marginLeft: 6, flexShrink: 0 }}>
     <circle cx="12" cy="12" r="9" opacity="0.25" />
     <path d="M21 12a9 9 0 0 0-9-9" />
   </Icon>;
@@ -132,9 +132,9 @@ export function SessionMenu({
         data-session-menu-trigger
       >
         <Icon size={16}>
-          <circle cx="5" cy="12" r="1" />
-          <circle cx="12" cy="12" r="1" />
-          <circle cx="19" cy="12" r="1" />
+          <rect x="4" y="11" width="2" height="2" />
+          <rect x="11" y="11" width="2" height="2" />
+          <rect x="18" y="11" width="2" height="2" />
         </Icon>
       </button>
       {menuOpen && !disabled && menuPos && (

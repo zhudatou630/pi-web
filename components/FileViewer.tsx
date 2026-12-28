@@ -7,8 +7,7 @@ import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
 import renderSyntaxNode from "react-syntax-highlighter/dist/esm/create-element";
 // Direct theme imports: the styles/prism barrel pulls in all ~44 themes.
-import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
-import { lightCodeTheme } from "@/lib/code-theme";
+import { darkCodeTheme, lightCodeTheme } from "@/lib/code-theme";
 import ReactMarkdown, { type Components } from "react-markdown";
 import { createPortal } from "react-dom";
 import { findQuoteInSegments, selectedTextWithTex } from "@/lib/quoted-selection";
@@ -193,7 +192,7 @@ function sameAttachment(a: FileSelectionAttachment | null, b: FileSelectionAttac
 
 function MentionIcon() {
   return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
       <circle cx="12" cy="12" r="4" />
       <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
     </svg>
@@ -350,7 +349,7 @@ function ViewerToolbar({ filePath, cwd, metadata, showDisconnected, children }: 
         display: "flex",
         alignItems: "center",
         gap: 8,
-        padding: "5px 8px 5px 12px",
+        padding: "0 8px 0 12px",
         borderBottom: "1px solid var(--border)",
         fontSize: 11,
         color: "var(--text-dim)",
@@ -376,8 +375,8 @@ function DownloadLink({ filePath, sourceSessionId }: { filePath: string; sourceS
       aria-label={t("i18n.downloadFile")}
       className="file-viewer-icon-button"
     >
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
+        <path d="M21 15v6H3v-6" />
         <polyline points="7 10 12 15 17 10" />
         <line x1="12" y1="15" x2="12" y2="3" />
       </svg>
@@ -402,7 +401,7 @@ const DiffLineCode = memo(function DiffLineCode({ text, language, isDark, wrapLi
   return (
     <SyntaxHighlighter
       language={language}
-      style={isDark ? vscDarkPlus : lightCodeTheme}
+      style={isDark ? darkCodeTheme : lightCodeTheme}
       PreTag="span"
       CodeTag="span"
       wrapLongLines={wrapLines}
@@ -473,7 +472,7 @@ export function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, l
     // Filler cells and the column divider match the chat's split patch cards.
     const background = added ? "color-mix(in srgb, var(--success) 12%, transparent)"
       : removed ? "color-mix(in srgb, var(--danger) 14%, transparent)"
-      : line.type === "empty" ? "var(--bg-subtle)" : "transparent";
+      : line.type === "empty" ? "var(--bg-well)" : "transparent";
     return (
       <div key={key} className="file-diff-line" style={{ display: "flex", minWidth: "100%", background, ...(split && key === "left" ? { borderRight: "1px solid var(--border)" } : {}) }}>
         {/* Pin the change bar along with the first gutter. */}
@@ -507,7 +506,7 @@ export function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, l
       }}
     >
       {metadata.slice(0, shown).map((line, lineIndex) => (
-        <div key={`${lineIndex}:${line}`} style={{ padding: "2px 12px", color: "var(--text-muted)", background: "var(--bg-panel)", borderBottom: "1px solid var(--border)" }}>
+        <div key={`${lineIndex}:${line}`} style={{ padding: "2px 12px", color: "var(--text-muted)", background: "var(--bg-well)", borderBottom: "1px solid var(--border)" }}>
           {line}
         </div>
       ))}
@@ -516,7 +515,7 @@ export function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, l
           remaining -= 1;
           if (row.type === "hunk") {
             return (
-              <div key={`hunk-${lineIndex}`} style={{ padding: "2px 12px", color: "var(--accent)", background: "var(--bg-panel)", borderBlock: "1px solid var(--border)" }}>
+              <div key={`hunk-${lineIndex}`} style={{ padding: "2px 12px", color: "var(--accent)", background: "var(--bg-well)", borderBlock: "1px solid var(--border)" }}>
                 {row.text}
               </div>
             );
@@ -663,7 +662,7 @@ function ImageViewer(props: Props) {
         style={{
           flex: 1,
           overflow: "auto",
-          background: "var(--bg-panel)",
+          background: "var(--bg-well)",
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
@@ -691,7 +690,6 @@ function ImageViewer(props: Props) {
                 maxWidth: "100%",
                 maxHeight: "100%",
                 objectFit: "contain",
-                boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
               }}
             />
           </ImagePreview>
@@ -723,7 +721,7 @@ function AudioVideoViewer({ kind, ...props }: Props & { kind: "audio" | "video" 
 
   return (
     <MediaViewerFrame props={props} meta={[getFileExt(filePath) || kind, duration != null && formatDuration(duration), size]} watching={watching}>
-      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 24, background: "var(--bg-panel)", minHeight: video ? 0 : undefined }}>
+      <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 24, minHeight: video ? 0 : undefined }}>
         <div style={video ? { width: "min(960px, 100%)", height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minHeight: 0 } : { width: "min(680px, 100%)" }}>
           {error && <ViewerMessage error style={{ marginBottom: 12, textAlign: "center" }}>{error}</ViewerMessage>}
           <Player ref={(node) => { mediaRef.current = node; }} key={src} controls playsInline={video || undefined} preload="metadata" src={src}
@@ -749,10 +747,10 @@ function DocumentViewer(props: Props) {
     + (isPdf && pdfPage ? `#page=${pdfPage}` : "");
   return (
     <MediaViewerFrame props={props} meta={[isPdf ? "pdf" : "docx preview", size]} watching={watching}>
-      <div style={{ flex: 1, minHeight: 0, background: "var(--bg-panel)" }}>
+      <div style={{ flex: 1, minHeight: 0 }}>
         {error ? <ViewerMessage error style={centeredMessage}>{error}</ViewerMessage> : (
           <PreviewFrame src={previewUrl} sandbox={isPdf ? undefined : "allow-same-origin"}
-            title={t("i18n.previewFile", { file: getFileName(filePath) })} background={isPdf ? undefined : "#eef1f5"} />
+            title={t("i18n.previewFile", { file: getFileName(filePath) })} background={isPdf ? undefined : "#f5f5f5"} />
         )}
       </div>
     </MediaViewerFrame>
@@ -1463,7 +1461,7 @@ function TextFileViewer({
       <SyntaxHighlighter
         className={wrapLines ? "file-source-view is-wrapped" : "file-source-view"}
         language={language === "text" || !prismReady ? "plaintext" : language}
-        style={isDark ? vscDarkPlus : lightCodeTheme}
+        style={isDark ? darkCodeTheme : lightCodeTheme}
         showLineNumbers
         lineNumberStyle={FILE_PINNED_LINE_NUMBER_STYLE}
         customStyle={{
@@ -1800,8 +1798,8 @@ function TextFileViewer({
               aria-label={data.edit.editable ? t("files.edit") : t(NOT_EDITABLE_KEYS[data.edit.reason])}
               className="file-viewer-icon-button file-editor-edit"
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
+                <path d="M12 20h9M16.5 3.5l3 3L7 19l-4 1 1-4Z" />
               </svg>
             </button>
           )}
@@ -1814,7 +1812,7 @@ function TextFileViewer({
             aria-pressed={findOpen}
             className="file-viewer-icon-button"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
               <circle cx="11" cy="11" r="7" />
               <path d="m20 20-3.5-3.5" />
             </svg>
@@ -1858,7 +1856,7 @@ function TextFileViewer({
                 aria-pressed={wrapLines}
                 className="file-viewer-icon-button"
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
                   <WrapGlyph />
                 </svg>
               </button>
@@ -2010,11 +2008,11 @@ function TextFileViewer({
         <div ref={attachToolbarRef} role="toolbar" aria-label={t("i18n.mentionSelectedLines")} className="popover-surface" style={{ position: "fixed", top: 0, left: 0, zIndex: 130, padding: 2 }}>
           <button
             type="button"
-            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[4px] border-0 bg-transparent px-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 border-0 bg-transparent px-2 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] active:bg-[var(--bg-selected)] hover:text-[var(--text)] focus-visible:outline-2 focus-visible:outline-[var(--text)]"
             onPointerDown={(event) => event.preventDefault()}
             onClick={() => attachSelection(selectionAttachment)}
           >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="square" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>
             <span>{t("chat.askInCurrent")}</span>
           </button>
         </div>,

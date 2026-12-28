@@ -31,7 +31,7 @@ async function loadDirectories(directory?: string): Promise<BrowseResponse> {
 function FolderIcon() {
   return (
     <Icon size={13} style={{ flexShrink: 0 }}>
-      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+      <path d="M3 5h6l2 2h10v12H3Z" />
     </Icon>
   );
 }
@@ -39,7 +39,7 @@ function FolderIcon() {
 function DriveIcon() {
   return (
     <Icon size={13} style={{ flexShrink: 0 }}>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <rect x="3" y="4" width="18" height="16" />
       <line x1="3" y1="14" x2="21" y2="14" />
       <circle cx="7" cy="17" r="0.75" fill="currentColor" />
     </Icon>

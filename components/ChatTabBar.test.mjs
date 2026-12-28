@@ -55,7 +55,7 @@ test("mirrors sidebar status precedence, including an idle parent with running s
   assert.deepEqual(dots, [undefined, "awaiting", "unread", "error", "running"]);
 });
 
-test("desktop close slots keep their width and only the focused pane's shown chip is current", () => {
+test("desktop close slots keep their width and only the focused pane's shown tab is current", () => {
   const [shown, hidden] = nodes(render(pair));
   assert.match(shown, /data-shown="true" data-current="true"/);
   assert.match(hidden, /data-shown="false"/);
@@ -66,7 +66,7 @@ test("desktop close slots keep their width and only the focused pane's shown chi
   assert.doesNotMatch(other, /data-current/);
 });
 
-test("close slot and preview chip CSS preserve hover, unsent-dot, and shown-state precedence", async () => {
+test("close slot and preview tab CSS preserve hover, unsent-dot, and shown-state precedence", async () => {
   const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
   assert.match(css, /\.chat-tab\[data-shown="false"\]:not\(:hover\):not\(:focus-visible\) \.chat-tab-close:not\(\[data-dirty\]\) \{\s*opacity: 0;/);
   assert.match(css, /\.chat-tab-close\[data-dirty\]:not\(:hover\) \.chat-tab-close-x,\s*\.chat-tab-close\[data-dirty\]:hover \.chat-tab-close-dot \{\s*display: none;/);
@@ -99,7 +99,7 @@ test("unsent drafts have accessible labels, a close-slot dot when shown and a ba
   assert.doesNotMatch(shown, /data-chat-tab-draft-dot/);
 });
 
-test("desktop chips compress evenly without rules; dragging is desktop-only and opt-in", () => {
+test("desktop tabs compress evenly without inline rules; dragging is desktop-only and opt-in", () => {
   const desktop = render(pair, { unifiedHeader: true, onMoveTab: noop });
   const styles = [...desktop.matchAll(/class="chat-tab"[^>]*style="([^"]*)"/g)].map(([, style]) => style);
   assert.equal(styles.length, 2);

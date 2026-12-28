@@ -18,14 +18,14 @@ export function SubagentIcon({
       fill="none"
       stroke="currentColor"
       strokeWidth={iconStroke(size)}
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      strokeLinecap="square"
+      strokeLinejoin="miter"
       aria-hidden="true"
       className={className}
       style={{ flexShrink: 0, ...style }}
     >
-      <rect x="2" y="8" width="14" height="14" rx="2" />
-      <path d="M8 2h12a2 2 0 0 1 2 2v12" />
+      <rect x="2" y="8" width="14" height="14" />
+      <path d="M8 2h14v14" />
     </svg>
   );
 }

@@ -28,7 +28,7 @@ export function ToolIcon({
   if (name.startsWith("mcp__")) {
     return (
       <SvgFrame size={size} className="shrink-0" style={{ display: "block" }}>
-        <path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z" />
+        <path d="M12 22v-5M9 8V2M15 8V2M6 8h12v9H6Z" />
       </SvgFrame>
     );
   }
@@ -37,7 +37,7 @@ export function ToolIcon({
   if (name === "codemode") {
     return (
       <SvgFrame size={size} className="shrink-0" style={{ display: "block" }}>
-        <path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 21h1a2 2 0 0 0 2-2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1" />
+        <path d="M8 3H5v7l-2 2 2 2v7h3M16 21h3v-7l2-2-2-2V3h-3" />
       </SvgFrame>
     );
   }
@@ -57,7 +57,7 @@ export function ToolIcon({
   if (name === "read" || name.includes("read_file") || name.includes("view")) {
     return (
       <SvgFrame size={size} className="shrink-0" style={{ display: "block" }}>
-        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <path d="M14 2H4v20h16V8Z" />
         <polyline points="14 2 14 8 20 8" />
         <line x1="9" y1="13" x2="15" y2="13" />
         <line x1="9" y1="17" x2="13" y2="17" />
@@ -69,8 +69,8 @@ export function ToolIcon({
   if (name.includes("write") || name.includes("edit") || name.includes("patch") || name.includes("apply")) {
     return (
       <SvgFrame size={size} className="shrink-0" style={{ display: "block" }}>
-        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+        <path d="M11 4H2v18h18v-9" />
+        <path d="M18.5 2.5l3 3L12 15l-4 1 1-4Z" />
       </SvgFrame>
     );
   }
@@ -79,7 +79,7 @@ export function ToolIcon({
   if (name.includes("todo") || name.includes("task")) {
     return (
       <SvgFrame size={size} className="shrink-0" style={{ display: "block" }}>
-        <rect x="3" y="5" width="6" height="6" rx="1" />
+        <rect x="3" y="5" width="6" height="6" />
         <path d="m3 17 2 2 4-4" />
         <path d="M13 6h8" />
         <path d="M13 12h8" />

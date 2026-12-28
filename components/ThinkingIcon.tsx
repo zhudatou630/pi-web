@@ -20,8 +20,8 @@ export function ThinkingIcon({
       fill="none"
       stroke="currentColor"
       strokeWidth={iconStroke(size) * 0.8} // 24-unit stroke rescaled to the 19.2 crop
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      strokeLinecap="square"
+      strokeLinejoin="miter"
       aria-hidden="true"
       className={className}
       style={{

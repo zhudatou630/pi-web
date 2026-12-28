@@ -48,7 +48,7 @@ export function subscribeTerminalTheme(listener: () => void): () => void {
 export const TERMINAL_THEMES = {
   dark: {
     background: "#1c1c1c", foreground: "#e6e6e6", cursor: "#e6e6e6",
-    selectionBackground: "#365b8a",
+    selectionBackground: "#4a4a4a",
     black: "#1d222b", red: "#f87171", green: "#4ade80", yellow: "#facc15",
     blue: "#60a5fa", magenta: "#c084fc", cyan: "#22d3ee", white: "#e5e7eb",
     brightBlack: "#6b7280", brightRed: "#fca5a5", brightGreen: "#86efac",
@@ -58,7 +58,7 @@ export const TERMINAL_THEMES = {
   // Start with the app's light semantic colors; ANSI whites must be grey on white.
   light: {
     background: "#ffffff", foreground: "#1c1c1c", cursor: "#1c1c1c",
-    cursorAccent: "#ffffff", selectionBackground: "#bfd7fb",
+    cursorAccent: "#ffffff", selectionBackground: "#d4d4d4",
     black: "#1a1a1a", red: "#dc2626", green: "#15803d", yellow: "#b45309",
     blue: "#2563eb", magenta: "#7c3aed", cyan: "#0e7490", white: "#565e6b",
     brightBlack: "#3b4452", brightRed: "#b91c1c", brightGreen: "#047857",

@@ -988,7 +988,7 @@ test("renders a displayed custom message as a folded step row", () => {
   assert.match(header(folded), /class="step-preview">a message with details</);
   // The 140-unit cut lands inside an emoji: drop it whole.
   const emojiCut = custom({ content: [{ type: "text", text: `${"x".repeat(139)}😀 tail` }] });
-  assert.match(header(emojiCut), new RegExp(`class="step-preview">${"x".repeat(139)}\\.\\.\\.<`));
+  assert.match(header(emojiCut), new RegExp(`class="step-preview">${"x".repeat(139)}…<`));
   assert.match(folded, /data-step-action=""/);
   // Body and details mount only once opened.
   assert.doesNotMatch(folded, /markdown-custom-message|Show details|a\.ts/);

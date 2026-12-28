@@ -106,13 +106,13 @@ export function deleteRefusalText(t: ReturnType<typeof useI18n>["t"], data: { co
 
 
 
-const toolbarButtonStyle = { position: "relative", width: 22, height: 22, transition: "color var(--motion-slow), background var(--motion-slow)" } as const;
+const toolbarButtonStyle = { position: "relative", width: 22, height: 22 } as const;
 
 function PinIcon({ size }: { size: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true" style={{ flexShrink: 0 }}>
       <line x1="12" y1="17" x2="12" y2="22" />
-      <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" />
+      <path d="M5 17h14v-3l-4-2V6h2V2H7v4h2v6l-4 2Z" />
     </svg>
   );
 }
@@ -131,8 +131,8 @@ function ProjectFolderIcon({ open, pinnedLabel }: { open: boolean; pinnedLabel?:
     <span className="sidebar-section-gutter workspace-folder-icon">
       <Icon size={14}>
         {open
-          ? <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-1.94V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
-          : <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />}
+          ? <path d="M20 10V6h-9L9 3H2v17L6 10h16l-3.5 10H2" />
+          : <path d="M2 3h7l2 3h11v14H2Z" />}
       </Icon>
     </span>
   );
@@ -145,13 +145,13 @@ function FolderGroupIcon({ open }: { open: boolean }) {
       <Icon size={14}>
         {open ? (
           <>
-            <path d="M2 9v10a2 2 0 0 0 2 2h13" />
-            <path d="m7.5 14 1.3-2.5A1.6 1.6 0 0 1 10.2 10.5h10.3a1.5 1.5 0 0 1 1.45 1.9l-1.2 4.4A1.6 1.6 0 0 1 19.2 18H6.5A1.5 1.5 0 0 1 5 16.5v-11A1.5 1.5 0 0 1 6.5 4h3.2a1.5 1.5 0 0 1 1.3.75l.6 1a1.5 1.5 0 0 0 1.3.75H18a1.5 1.5 0 0 1 1.5 1.5v2.5" />
+            <path d="M2 9v12h15" />
+            <path d="M19.5 10.5v-4h-7l-2-2.5H5v14l3-7.5h14L19.5 18H5" />
           </>
         ) : (
           <>
-            <path d="M20 17a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3.9a2 2 0 0 1-1.69-.9l-.81-1.2a2 2 0 0 0-1.67-.9H8a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2Z" />
-            <path d="M2 8v11a2 2 0 0 0 2 2h14" />
+            <path d="M6 4h6l2 3h8v10H6Z" />
+            <path d="M2 8v13h16" />
           </>
         )}
       </Icon>
@@ -2232,7 +2232,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           >
             <Icon size={16}>
               {/* Three dots: the lightest mark in the row (a gear, sliders and blocks read heavy). */}
-              <circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" />
+              <rect x="11" y="4" width="2" height="2" /><rect x="11" y="11" width="2" height="2" /><rect x="11" y="18" width="2" height="2" />
             </Icon>
           </button>
         )}
@@ -2252,7 +2252,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           <button type="button" className="sidebar-nav-item" aria-pressed={routinesOpen} onClick={onToggleRoutines}>
             <span className="sidebar-section-gutter">
               {/* Cursor's Automations glyph: a small robot, its body raised so the ink's centre meets the label's. */}
-              <Icon size={16}><rect x="3.5" y="7" width="17" height="13" rx="2.5" /><path d="M12 7V2.5" /><path d="M9 12v3M15 12v3" /></Icon>
+              <Icon size={16}><rect x="3.5" y="7" width="17" height="13" /><path d="M12 7V2.5" /><path d="M9 12v3M15 12v3" /></Icon>
             </span>
             <span>{t("routines.title")}</span>
           </button>
@@ -2281,7 +2281,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
         // Selecting turns the section header into the selection's toolbar, above the rows it acts on.
         <div className="sidebar-section-row sidebar-selection-bar" role="toolbar" aria-label={t("sidebar.selectionActions")} aria-busy={selectionBusy}>
           <label className="sidebar-selection-count" title={t("sidebar.selectAllSessions")}>
-            <input type="checkbox" className="sidebar-session-checkbox"
+            <input type="checkbox"
               ref={(input) => { if (input) input.indeterminate = selectionSummary.indeterminate; }}
               checked={selectionSummary.all}
               aria-label={t("sidebar.selectAllSessions")} disabled={selectionBusy || !eligibleSelectionIds.length}
@@ -2684,8 +2684,7 @@ const RENAME_INPUT_STYLE: CSSProperties = {
   fontFamily: "inherit",
   lineHeight: 1.4,
   padding: "1px 6px",
-  border: "1px solid var(--accent)",
-  borderRadius: 4,
+  border: "1px solid var(--text)",
   outline: "none",
   background: "var(--bg)",
   color: "var(--text)",
@@ -2757,7 +2756,7 @@ export function SessionActivitySummary({ activity, showStatus = true }: { activi
 
 function RoutineClockIcon({ size = 12 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true" style={{ flexShrink: 0 }}>
       <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
     </svg>
   );
@@ -2836,7 +2835,7 @@ export function SessionItem({
   const worktree = session.isWorktree && session.branch ? (
     <span role="img" className="session-row-worktree" title={`Worktree: ${session.branch}\n${session.cwd}`} aria-label={`Worktree: ${session.branch}`}>
       <Icon size={12}>
-        <line x1="6" y1="3" x2="6" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" />
+        <line x1="6" y1="3" x2="6" y2="15" /><rect x="15" y="3" width="6" height="6" /><rect x="3" y="15" width="6" height="6" /><path d="M18 9v9H9" />
       </Icon>
     </span>
   ) : null;
@@ -3014,7 +3013,6 @@ export function SessionItem({
         background: pendingDelete
           ? "color-mix(in srgb, var(--danger) 6%, transparent)"
           : selection?.checked || isSelected ? "var(--bg-selected)" : hovered || menuAt ? "var(--bg-hover)" : "transparent",
-        borderRadius: 4,
         transition: "background var(--motion-fast)",
         color: deleting ? "var(--text-dim)" : undefined,
         gap: 6,
@@ -3031,7 +3029,7 @@ export function SessionItem({
         <>
           {selection && (
             <span className="session-selection-checkbox" style={{ left: indent - 9 }} title={selection.disabled ? t(isRunning ? "sidebar.runningNotSelectable" : "sidebar.sessionNotSelectable") : undefined}>
-              <input type="checkbox" className="sidebar-session-checkbox" checked={selection.checked} disabled={selection.disabled}
+              <input type="checkbox" checked={selection.checked} disabled={selection.disabled}
                 aria-label={t("sidebar.selectSession", { title })}
                 onChange={() => {}}
                 onClick={(event) => { event.stopPropagation(); if (!selection.disabled) selection.onToggle(event.shiftKey); }} />
@@ -3114,7 +3112,7 @@ export function SessionItem({
                 style={{
                   display: "flex", alignItems: "center", justifyContent: "center",
                   width: 20, height: 20, padding: 0,
-                  border: "none", borderRadius: 4, cursor: "pointer", flexShrink: 0,
+                  border: "none", cursor: "pointer", flexShrink: 0,
                 }}
               >
                 <PinIcon size={13} />

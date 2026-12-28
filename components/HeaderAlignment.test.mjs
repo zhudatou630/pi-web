@@ -25,12 +25,13 @@ function render(component, props) {
   return renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(component, props)));
 }
 
-test("conversation and file headers keep the aligned 40px row (Cursor)", () => {
+test("conversation and file headers share one 34px row", () => {
   const header = declarations(".workspace-header");
-  assert.equal(declarations(":root")["--workspace-header-height"], "40px");
+  assert.match(css.toString(), /--workspace-header-height: 34px;/);
   assert.equal(header.height, "calc(var(--workspace-header-height) + env(safe-area-inset-top))");
   assert.equal(header["padding-top"], "env(safe-area-inset-top)");
   assert.equal(header["box-shadow"], "inset 0 -1px 0 var(--border)");
+  assert.equal(declarations(".sidebar-top-row")["box-shadow"], header["box-shadow"]);
   assert.equal((shell.match(/className="workspace-header"/g) ?? []).length, 2);
   const action = declarations(".workspace-header-action");
   assert.equal(action.width, "30px");
@@ -57,7 +58,7 @@ test("sidebar starts with a toolbar row (Settings last), nav rows, then sections
   // PINNED, PROJECTS, and the status grouping's section rows.
   assert.equal((sidebar.match(/className="sidebar-section-row"/g) ?? []).length, 3);
   // The top row (search, filter) is as tall as a section header, like the chat's top bar.
-  assert.equal(declarations(".sidebar-top-row").height, "var(--workspace-header-height, 40px)");
+  assert.equal(declarations(".sidebar-top-row").height, "var(--workspace-header-height)");
   assert.ok(sidebar.indexOf('className="sidebar-top-row"') < sidebar.indexOf("{/* Pinned sessions, across all projects */}"));
   assert.doesNotMatch(sidebar, /className="sidebar-switcher"|Workspace context bar/);
   assert.doesNotMatch(shell + css.toString(), /sidebar-footer/);
@@ -80,7 +81,7 @@ test("sidebar starts with a toolbar row (Settings last), nav rows, then sections
   assert.doesNotMatch(shell, /toUpperCase\(\)/);
 });
 
-test("top-bar buttons: one selected look, a 26px rounded block, no accent line (docs/ui.md)", () => {
+test("top-bar buttons: one selected look, a 26px square block, no accent line (docs/ui.md)", () => {
   const icon = declarations(".workspace-header-action > svg");
   assert.equal(icon.display, "block");
   assert.equal(icon.width, undefined);
@@ -89,7 +90,7 @@ test("top-bar buttons: one selected look, a 26px rounded block, no accent line (
   const block = declarations(".workspace-header-action::before");
   assert.equal(block.width, "26px");
   assert.equal(block.height, "26px");
-  assert.equal(block["border-radius"], "var(--ui-radius-md)");
+  assert.equal(block["border-radius"], "var(--ui-radius)");
   // Menu triggers show open as the pressed block; the two panel toggles never rest pressed.
   const pressed = '.workspace-header-action:not(.workspace-panel-toggle):is([aria-pressed="true"], [aria-expanded="true"])';
   assert.equal(declarations(pressed).color, "var(--text)");
@@ -103,7 +104,7 @@ test("top-bar buttons: one selected look, a 26px rounded block, no accent line (
   }
   // Both ends of the bar are panel glyphs (left: the sidebar, right: the file panel); the glyph never swaps.
   assert.match(shell, /aria-controls="session-sidebar"\s*aria-expanded=\{sidebarOpen\}/);
-  assert.match(shell, /<rect x="2\.5" y="5" width="19" height="14" rx="2\.5" \/><line x1="15" y1="5" x2="15" y2="19" \/>/);
+  assert.match(shell, /<rect x="2\.5" y="5" width="19" height="14" \/><line x1="15" y1="5" x2="15" y2="19" \/>/);
   const fileToggle = shell.slice(shell.indexOf("const renderMainFileToggle"), shell.indexOf("const renderDesktopHeaderActions"));
   assert.doesNotMatch(fileToggle, /rightPanelOpen \? \(/);
 });
@@ -119,22 +120,24 @@ test("inline branch controls keep identical geometry when their panel opens", ()
   }
 });
 
-test("file tabs are chips centered in the header row, like chat tabs", () => {
+test("file tabs fill the header row and underline the current one, like chat tabs", () => {
   const html = render(TabBar, {
     tabs: [{ id: "a", label: "a.ts", filePath: "/project/a.ts" }],
     activeTabId: "a", onSelectTab() {}, onCloseTab() {},
   });
   const strip = html.match(/<div[^>]*role="tablist"[^>]*>/)?.[0];
   assert.match(strip, /height:100%/);
-  assert.match(strip, /align-items:center/);
+  assert.match(strip, /align-items:stretch/);
   assert.doesNotMatch(html.match(/<div[^>]*role="tab"[^>]*>/)?.[0], /height:/);
   const chip = declarations(".chat-tab,\n.panel-view-tab,\n.panel-file-tab");
-  assert.equal(chip.height, "26px");
-  assert.equal(chip["border-radius"], "var(--ui-radius-md)");
-  assert.equal(declarations(".chat-tab[data-current=\"true\"],\n.panel-view-tab[aria-selected=\"true\"],\n.panel-file-tab[aria-selected=\"true\"]").background, "var(--bg-selected)");
-  // One surface: the chat top bar and the file panel header are the chat's --bg, unruled.
+  assert.equal(chip.height, "100%");
+  assert.equal(chip.background, "none");
+  const current = declarations(".chat-tab[data-current=\"true\"],\n.panel-view-tab[aria-selected=\"true\"],\n.panel-file-tab[aria-selected=\"true\"]");
+  assert.equal(current.background, undefined);
+  assert.equal(current["box-shadow"], "inset 0 -1px 0 var(--text)");
+  // The file panel header keeps the shared bottom hairline of .workspace-header.
   assert.match(shell, /<div ref=\{topBarRef\} style=\{\{ flexShrink: 0, background: "var\(--bg\)",/);
-  assert.match(shell, /className="workspace-header" style=\{\{ background: "var\(--bg\)", paddingLeft: 8, boxShadow: "none" \}\}/);
+  assert.match(shell, /className="workspace-header" style=\{\{ paddingLeft: 8 \}\}/);
   // Preview tabs: a quieter title instead of italic or an underline.
   assert.equal(declarations(".chat-tab[data-preview=\"true\"]:not(:hover),\n.panel-file-tab[data-preview=\"true\"]:not(:hover)").color, "var(--text-muted)");
 });

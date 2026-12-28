@@ -155,7 +155,6 @@ export function ChatTabBar({
   useEffect(() => {
     if (activeTabRef.current) {
       activeTabRef.current.scrollIntoView({
-        behavior: "smooth",
         block: "nearest",
         inline: "nearest",
       });
@@ -334,10 +333,9 @@ export function ChatTabBar({
       style={{
         display: "flex",
         alignItems: "stretch",
-        background: unifiedHeader ? "transparent" : "var(--bg)",
-        height: "var(--workspace-header-height, 40px)",
-        minHeight: "var(--workspace-header-height, 40px)",
-        maxHeight: "var(--workspace-header-height, 40px)",
+        height: "var(--workspace-header-height)",
+        minHeight: "var(--workspace-header-height)",
+        maxHeight: "var(--workspace-header-height)",
         width: unifiedHeader ? "auto" : "100%",
         maxWidth: "100%",
         minWidth: 0,
@@ -356,9 +354,8 @@ export function ChatTabBar({
         }}
         style={{
           display: "flex",
-          alignItems: "center",
+          alignItems: "stretch",
           gap: 4,
-          // Chips keep Cursor's 8px from the pane edge.
           paddingLeft: isMobile ? 4 : 8,
           flex: "0 1 auto",
           minWidth: 0,
@@ -465,12 +462,12 @@ export function ChatTabBar({
                   });
                 }
               }}
-              // One tab look (docs/ui.md, Tabs and top bars): a quiet chip, no lines. The focused
-              // pane's shown tab is filled; the other pane's shown tab keeps --text, no fill.
+              // One tab look (docs/ui.md, Tabs and top bars): full bar height, no fill. The focused
+              // pane's shown tab is underlined; the other pane's shown tab keeps --text, no underline.
               className="chat-tab"
               data-shown={isVisible ? "true" : "false"}
               data-current={isCurrentPane ? "true" : undefined}
-              // Preview (unpinned): a quieter title, where Cursor and VS Code use italic (no italic here).
+              // Preview (unpinned): a quieter title (no italic here).
               data-preview={tab.preview ? "true" : undefined}
               style={{
                 display: "flex",
@@ -511,8 +508,8 @@ export function ChatTabBar({
                   }}
                 />
               )}
-              {/* Session state dot, as on the sidebar row. Drafts carry no icon: a "+" there read as
-                  the New tab button, and their unsent dot sits in the close slot. */}
+              {/* Session state mark, as on the sidebar row. Drafts carry no icon: a "+" there read as
+                  the New tab button, and their unsent mark sits in the close slot. */}
               {state && (
                 <span style={{ flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
                   <SessionStatusDot status={state} />
@@ -525,9 +522,9 @@ export function ChatTabBar({
               </span>
 
               {/* Close slot (VS Code): the shown tab keeps its ×, others show it on hover; the slot
-                  never collapses, so widths do not jump. An unsent draft shows a dot there until
+                  never collapses, so widths do not jump. An unsent draft shows a square there until
                   the button itself is hovered. Phones render it on the shown tab only; other
-                  unsent drafts keep the bare dot (no ×). */}
+                  unsent drafts keep the bare square (no ×). */}
               {(!isMobile || isVisible) && (
                 <button
                   type="button"
@@ -547,7 +544,7 @@ export function ChatTabBar({
                   title={t("chatTabs.closeTab", { defaultValue: "关闭标签" })}
                   aria-label={`${t("chatTabs.closeTab", { defaultValue: "关闭标签" })}: ${tab.title}`}
                 >
-                  <svg className="chat-tab-close-x" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden="true">
+                  <svg className="chat-tab-close-x" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" aria-hidden="true">
                     <line x1="2" y1="2" x2="8" y2="8" />
                     <line x1="8" y1="2" x2="2" y2="8" />
                   </svg>
@@ -590,7 +587,7 @@ export function ChatTabBar({
             {hiddenTabs.length > 0 ? (
               <span aria-hidden="true">+{hiddenTabs.length}</span>
             ) : (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="square" aria-hidden="true">
                 <path d="M8 6h13M8 12h13M8 18h13" />
                 <path d="M3 6h.01M3 12h.01M3 18h.01" />
               </svg>
@@ -602,12 +599,12 @@ export function ChatTabBar({
           type="button"
           onClick={onNewTab}
           className="workspace-header-action"
-          // The visible block sits 4px after the last tab, the tabs' own gap.
+          // The hover block sits 4px after the last tab, the tabs' own gap.
           style={{ marginLeft: 2 }}
           title={t("chatTabs.newTab", { defaultValue: "新建对话标签" })}
           aria-label={t("chatTabs.newTab", { defaultValue: "新建对话标签" })}
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
             <line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" />
           </svg>
         </button>
@@ -754,7 +751,7 @@ export function ChatTabBar({
                     ) : (
                       <span
                         aria-hidden="true"
-                        style={{ width: 8, height: 8, borderRadius: "50%", flexShrink: 0, background: tab.dirty ? "var(--text-dim)" : "transparent" }}
+                        style={{ width: 6, height: 6, flexShrink: 0, background: tab.dirty ? "var(--text-dim)" : "transparent" }}
                       />
                     )}
                     <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tab.title}</span>
@@ -776,7 +773,7 @@ export function ChatTabBar({
                     aria-label={`${t("chatTabs.closeTab")}: ${tab.title}`}
                     className="menu-surface-row-action"
                   >
-                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden="true">
+                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="square" aria-hidden="true">
                       <path d="M2 2l6 6M8 2 2 8" />
                     </svg>
                   </button>

@@ -2,8 +2,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 // Direct theme imports: the styles/prism barrel pulls in all ~44 themes.
-import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
-import { lightCodeTheme } from "@/lib/code-theme";
+import { darkCodeTheme, lightCodeTheme } from "@/lib/code-theme";
 import { useFontScheme } from "@/hooks/useFontScheme";
 import { useTheme } from "@/hooks/useTheme";
 import { useI18n } from "@/hooks/useI18n";
@@ -95,7 +94,7 @@ export function MermaidBlock({ code, isStreaming, defaultPreview = false }: Merm
         securityLevel: "strict",
         suppressErrorRendering: true,
         fontFamily,
-        theme: isDark ? "dark" : "default",
+        theme: isDark ? "dark" : "neutral",
         themeVariables: { fontFamily },
       });
 
@@ -253,7 +252,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
                 title={t("i18n.zoomOut")}
                 aria-label={t("i18n.zoomOut")}
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true">
                   <path d="M5 12h14" />
                 </svg>
               </button>
@@ -265,7 +264,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
                 title={t("i18n.zoomIn")}
                 aria-label={t("i18n.zoomIn")}
               >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true">
                   <path d="M12 5v14M5 12h14" />
                 </svg>
               </button>
@@ -277,7 +276,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
               title={t("i18n.fitToWidth")}
               aria-label={t("i18n.fitToWidth")}
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true">
                 <path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5" />
               </svg>
             </button>
@@ -288,7 +287,7 @@ function MermaidZoomDialog({ svg, onClose }: { svg: string; onClose: () => void 
               title={t("i18n.close")}
               aria-label={t("i18n.close")}
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="square" aria-hidden="true">
                 <path d="M6 6l12 12M18 6 6 18" />
               </svg>
             </button>
@@ -355,7 +354,7 @@ export function MarkdownWrapToggle({ table = false }: { table?: boolean }) {
   return (
     <button type="button" className={table ? "markdown-table-copy" : "markdown-code-action"}
       aria-pressed={wrap} title={title} aria-label={t(table ? "chat.tableFitWidth" : "chat.wordWrap")} onClick={toggle}>
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><WrapGlyph /></svg>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={iconStroke(12)} strokeLinecap="square" strokeLinejoin="miter" aria-hidden="true"><WrapGlyph /></svg>
     </button>
   );
 }
@@ -444,7 +443,6 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
             whiteSpace: "pre",
             overflowX: "auto",
             border: "none",
-            borderRadius: 0,
             background: "transparent",
             backgroundColor: "transparent",
           }}
@@ -454,7 +452,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
       ) : (
         <SyntaxHighlighter
           language={highlighted && languageReady && !plain ? language : "text"}
-          style={isDark ? vscDarkPlus : lightCodeTheme}
+          style={isDark ? darkCodeTheme : lightCodeTheme}
           showLineNumbers
           lineNumberStyle={{ color: "var(--text-dim)", fontStyle: "normal", paddingRight: "0.8em", userSelect: "none", flexShrink: 0 }}
           renderer={renderCodeLines}
@@ -463,9 +461,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
             padding: "6px 10px",
             fontSize: "calc(13px + var(--chat-font-size-offset, 0px))",
             lineHeight: 1.54,
-            borderRadius: 0,
             border: "none",
-            boxShadow: "none",
             background: "transparent",
             backgroundColor: "transparent",
             fontFamily: "var(--font-mono)",

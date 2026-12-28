@@ -11,7 +11,7 @@ import {
   type PointerEvent,
 } from "react";
 import { readStorage, writeStorage } from "@/lib/client-storage";
-import { clampPanelWidth, getPanelTransitionMs, PANEL_RESIZE_END_EVENT } from "@/lib/panel-layout";
+import { clampPanelWidth, PANEL_RESIZE_END_EVENT } from "@/lib/panel-layout";
 
 interface DragState {
   pointerId: number;
@@ -90,21 +90,15 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
     element?.setAttribute("aria-valuenow", String(widthRef.current));
     element?.setAttribute("aria-valuetext", `${widthRef.current} px`);
   }, [widthRef]);
-  // Once per settled width, not per drag frame: the variable is inherited, so a change restyles the panel subtree.
-  const settleWidth = useCallback((nextWidth: number) => {
-    applyLiveWidth(nextWidth);
-    panelRef.current?.style.setProperty("--panel-transition", `${getPanelTransitionMs(nextWidth)}ms`);
-  }, [applyLiveWidth]);
-
   const commitWidth = useCallback((candidate: number, commitOptions: CommitOptions = {}) => {
     const { forcePersist = false, persist = true } = commitOptions;
     const nextWidth = clampWidth(candidate);
     const changed = nextWidth !== widthRef.current;
-    settleWidth(nextWidth);
+    applyLiveWidth(nextWidth);
     setWidth(nextWidth);
     if (persist && (changed || forcePersist)) writeStorage(storageKey, String(nextWidth));
     return nextWidth;
-  }, [clampWidth, settleWidth, storageKey, widthRef]);
+  }, [clampWidth, applyLiveWidth, storageKey, widthRef]);
 
   // Drag state lives on the DOM, not in React: a state flip re-rendered the whole app at grab and release.
   const setResizingClasses = useCallback((target: HTMLElement, resizing: boolean) => {
@@ -129,7 +123,7 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
     dragRef.current = null;
     // Release settles the width on the DOM only; no React state (see applyLiveWidth).
     const finalWidth = clampWidth(widthRef.current);
-    settleWidth(finalWidth);
+    applyLiveWidth(finalWidth);
     writeStorage(storageKey, String(finalWidth));
     restoreBodyState(drag);
 
@@ -140,7 +134,7 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
     } catch {
       // The browser may have already released capture after pointer cancellation.
     }
-  }, [clampWidth, restoreBodyState, settleWidth, storageKey, widthRef]);
+  }, [clampWidth, restoreBodyState, applyLiveWidth, storageKey, widthRef]);
 
   const onPointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
     if (event.pointerType === "mouse" && event.button !== 0) return;

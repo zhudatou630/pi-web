@@ -168,7 +168,7 @@ test("the notice countdown waits on a hidden page and survives closing another n
   assert.deepEqual(shown(), ["a", "b", "c"]);
   f.get().dismissNotice("b"); await f.flush();
   assert.deepEqual(shown(), ["a", "c"]);
-  await f.flush(180);
+  await f.flush(120);
   assert.deepEqual(f.get().notices.map(({ id }) => id), ["a", "c"]);
   await f.flush(1999);
   assert.deepEqual(shown(), ["a", "c"]);
