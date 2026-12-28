@@ -105,6 +105,10 @@ interface Props {
   queuedMessages?: QueuedMessages | null;
   extensionUiOpen?: boolean;
   extensionUiWaiting?: boolean;
+  /** An extension's question is unanswered: nothing is sent past it. */
+  questionWaiting?: boolean;
+  /** PageUp (-1) and PageDown (1) scroll the transcript of this pane. */
+  onPageTranscript?: (step: -1 | 1) => void;
   /** What needs you, docked above the composer at its width: extension dialogs, the run error. */
   attention?: React.ReactNode;
   inputHistory?: string[];
@@ -120,7 +124,7 @@ interface Props {
   draftPersistenceWarning?: boolean;
   /** Session working directory — enables the @ file autocomplete menu */
   cwd?: string | null;
-  /** Files picked with the attach button, handled like files dropped onto the chat. */
+  /** Files picked with the attach button or pasted, handled like files dropped onto the chat. */
   onAttachFiles?: (files: File[]) => void;
 }
 
@@ -433,6 +437,13 @@ export function canRecoverNativePaste(textarea: HTMLTextAreaElement, current: HT
   return !prevented && textarea.isConnected && textarea === current && textarea.value === before;
 }
 
+/** What a paste attaches. Beside text, a file that is no image is only another rendering of that text (Word, spreadsheets). */
+export function pastedFiles(data: Pick<DataTransfer, "items" | "getData">): File[] {
+  const files = Array.from(data.items).filter((item) => item.kind === "file")
+    .map((item) => item.getAsFile()).filter((file): file is File => file !== null);
+  return data.getData("text/plain") ? files.filter((file) => file.type.startsWith("image/")) : files;
+}
+
 export function selectPromptImageFiles(files: File[], occupied: number): File[] {
   return files.filter((file) => file.type.startsWith("image/") && file.size <= MAX_ATTACHED_IMAGE_BYTES)
     .slice(0, Math.max(0, MAX_ATTACHED_IMAGES - occupied));
@@ -447,6 +458,13 @@ export function composerKeyIntent(event: Pick<KeyboardEvent<HTMLTextAreaElement>
     composing: composing || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229,
     recentlyComposed: sinceCompositionMs < COMPOSITION_END_ENTER_GRACE_MS,
   };
+}
+
+/** Which way a page key scrolls the transcript; 0 leaves the key to the draft. */
+export function transcriptPageStep(event: Pick<KeyboardEvent<HTMLTextAreaElement>, "key" | "shiftKey" | "ctrlKey" | "metaKey" | "altKey" | "currentTarget">): -1 | 0 | 1 {
+  const step = event.key === "PageUp" ? -1 : event.key === "PageDown" ? 1 : 0;
+  if (!step || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return 0;
+  return event.currentTarget.scrollHeight > event.currentTarget.clientHeight ? 0 : step;
 }
 
 export function moveListboxIndex(index: number, step: -1 | 1, count: number, wrap: boolean): number {
@@ -917,7 +935,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   onCompact, onAbortCompaction, isCompacting, compactError, onDismissCompactError, compactResult, toolPreset, onToolPresetChange,
   contextUsage, cacheHitRate, sessionCost, modelTiming, onOpenSessionStats, statsOpen,
   modelThinking,
-  retryInfo, queuedMessages, inputHistory = [], onRecallQueue, extensionUiOpen = false, extensionUiWaiting = false, attention,
+  retryInfo, queuedMessages, inputHistory = [], onRecallQueue, extensionUiOpen = false, extensionUiWaiting = false, questionWaiting = false, onPageTranscript, attention,
   slashCommands, slashCommandsLoading, onLoadSlashCommands, onLoadArgumentCompletions,
   onBuiltinCommand,
   onAudioUnlock,
@@ -1448,7 +1466,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, [isEditing, attachedImages.length, quotes.length, attachedSkills.length, clearInput, onBuiltinCommand]);
 
   const handleSend = useCallback(async () => {
-    if (disabled) return;
+    if (disabled || questionWaiting) return;
     const msg = value.trim();
     if (exceedsAttachedImageSendLimit(attachedImages.length)) return;
     const outgoing = buildComposerPrompt(attachedSkills, quotes, prependImageMentions(msg, mentionedImages));
@@ -1462,7 +1480,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     onSend(outgoing, images);
     // Touch: dismiss the keyboard so the reply is readable; desktop keeps focus for follow-ups.
     if (window.matchMedia("(hover: none)").matches) (document.activeElement as HTMLElement | null)?.blur();
-  }, [disabled, value, attachedSkills, quotes, attachedImages, mentionedImages, isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
+  }, [disabled, questionWaiting, value, attachedSkills, quotes, attachedImages, mentionedImages, isStreaming, runBuiltinCommand, onSend, clearInput, onAudioUnlock]);
 
   // `/Users/` from the @ menu starts the draft with a slash while that menu goes on inside it.
   const slashQuery = !compact && !atQuery?.folder && value.startsWith("/") && !/\s/.test(value.slice(1))
@@ -1561,7 +1579,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const imageSendBlocked = exceedsAttachedImageSendLimit(attachedImages.length);
   const hasAttachments = attachedImages.length > 0 || mentionedImages.length > 0 || quotes.length > 0 || attachedSkills.length > 0;
   const canQueueStreamingMessage = !imageSendBlocked && (hasInputText || hasAttachments);
-  const canSendMessage = !disabled && !imageSendBlocked && (hasInputText || hasAttachments);
+  const canSendMessage = !disabled && !questionWaiting && !imageSendBlocked && (hasInputText || hasAttachments);
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
   const showImageUnsupportedWarning = (
@@ -1780,7 +1798,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, [argumentItems, argumentResult, displayedSlashCommands, applySlashCommand, closeArgumentMenu, syncFromTextarea]);
 
   const sendQueued = useCallback((mode: "steer" | "followup") => {
-    if (isEditing) return;
+    if (isEditing || questionWaiting) return;
     const msg = value.trim();
     if (exceedsAttachedImageSendLimit(attachedImages.length)) return;
     const outgoing = buildComposerPrompt(attachedSkills, quotes, prependImageMentions(msg, mentionedImages));
@@ -1808,7 +1826,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     } else if (mode === "followup" && onFollowUp) {
       onFollowUp(outgoing, images);
     }
-  }, [isEditing, value, attachedSkills, quotes, attachedImages, mentionedImages, onBuiltinCommand, onPromptWithStreamingBehavior, onSend, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand]);
+  }, [isEditing, questionWaiting, value, attachedSkills, quotes, attachedImages, mentionedImages, onBuiltinCommand, onPromptWithStreamingBehavior, onSend, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1909,6 +1927,14 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         return;
       }
 
+      const menuOpen = showHistoryMenu || showSlashMenu || (showAtMenu && atQuery !== null) || imageMenuOpen || controlsMenuOpen || sendMenuOpen;
+      const pageStep = onPageTranscript && !menuOpen && !isComposing ? transcriptPageStep(e) : 0;
+      if (pageStep) {
+        e.preventDefault();
+        onPageTranscript?.(pageStep);
+        return;
+      }
+
       // Esc stops the agent when no slash/@/history menu or IME composition is active.
       if (e.key === "Escape" && !isComposing && isStreaming && !extensionUiWaiting && onAbort) {
         e.preventDefault();
@@ -1929,17 +1955,15 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         }
       }
     },
-    [isMobile, navigateHistory, navigateSlash, navigateAt, setHistoryActiveIndex, isStreaming, canQueueStreamingMessage, onSteer, onFollowUp, onAbort, extensionUiWaiting, imageMenuOpen, controlsMenuOpen, sendMenuOpen, showSlashMenu, slashItemCount, argumentItems, displayedSlashCommands, slashActiveIndex, applySlashCommand, applySlashSuggestion, closeArgumentMenu, sendQueued, handleSend, showAtMenu, atQuery, atMatches, atActiveIndex, applyAtCompletion, showHistoryMenu, inputHistory, historyActiveIndex, applyHistoryInput, dismissHistoryMenu, value]
+    [isMobile, navigateHistory, navigateSlash, navigateAt, setHistoryActiveIndex, isStreaming, canQueueStreamingMessage, onSteer, onFollowUp, onAbort, onPageTranscript, extensionUiWaiting, imageMenuOpen, controlsMenuOpen, sendMenuOpen, showSlashMenu, slashItemCount, argumentItems, displayedSlashCommands, slashActiveIndex, applySlashCommand, applySlashSuggestion, closeArgumentMenu, sendQueued, handleSend, showAtMenu, atQuery, atMatches, atActiveIndex, applyAtCompletion, showHistoryMenu, inputHistory, historyActiveIndex, applyHistoryInput, dismissHistoryMenu, value]
   );
 
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     pendingPasteRef.current = null;
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const imageItems = items.filter((item) => item.type.startsWith("image/"));
-    if (!compact && imageItems.length) {
+    const files = compact ? [] : pastedFiles(e.clipboardData);
+    if (files.length) {
       e.preventDefault();
-      const files = imageItems.map((item) => item.getAsFile()).filter((f): f is File => f !== null);
-      processImageFiles(files);
+      onAttachFiles?.(files);
       return;
     }
 
@@ -1988,7 +2012,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     setHistoryMenuOpen(false);
     updateAtQuery(nextValue, start + markdown.length);
     focusTextareaAt(textareaRef, start + markdown.length, ta);
-  }, [compact, processImageFiles, syncFromTextarea, syncText, updateAtQuery]);
+  }, [compact, onAttachFiles, syncFromTextarea, syncText, updateAtQuery]);
 
   useEffect(() => {
     setSlashMenuOpen(slashQuery !== null);
@@ -2279,7 +2303,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       type="button"
       className="composer-send"
       aria-label={t("chat.send")}
-      title={imageSendBlocked ? t("chat.tooManyImagesTitle") : t("chat.send")}
+      title={questionWaiting ? t("chat.answerFirst") : imageSendBlocked ? t("chat.tooManyImagesTitle") : t("chat.send")}
       // Clicking send must not move focus: it ends up where Enter would leave it.
       onMouseDown={(e) => e.preventDefault()}
       onClick={handleSend}
@@ -2306,6 +2330,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         aria-label={!queueStreamingActions ? t("chat.stop") : chooseDelivery || bashMode ? t("chat.send") : onSteer ? t("chat.steer") : t("chat.followUp")}
         title={!queueStreamingActions
           ? `${t("chat.stopAgent")} (Esc)`
+          : questionWaiting
+            ? t("chat.answerFirst")
           : bashMode
             ? t("chat.bashBusy")
           : chooseDelivery
@@ -2314,6 +2340,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
         aria-keyshortcuts={queueStreamingActions ? steerShortcut : "Escape"}
         aria-haspopup={chooseDelivery ? "menu" : undefined}
         aria-expanded={chooseDelivery ? sendMenuOpen : undefined}
+        disabled={queueStreamingActions && questionWaiting}
         onClick={!queueStreamingActions
           ? onAbort
           : bashMode
@@ -2325,7 +2352,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
       >
         {queueStreamingActions ? sendIcon : stopIcon}
       </button>
-      {sendMenuOpen && chooseDelivery && (
+      {sendMenuOpen && chooseDelivery && !questionWaiting && (
         <div role="menu" className="chat-input-menu menu-surface" style={{ right: 0, minWidth: 180 }} onKeyDown={closeMenuOnEscape}>
           <button type="button" role="menuitem" title={t("chat.steerHint")} aria-keyshortcuts={steerShortcut} onClick={() => { setSendMenuOpen(false); sendQueued("steer"); }}>
             <span>steer</span>
@@ -2787,6 +2814,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
             disabled={disabled}
             placeholder={disabled ? t("agentSwitcher.status.queued")
               : compact ? t("chat.sideChatPlaceholder")
+              : questionWaiting ? t("chat.answerFirst")
               : isCompacting ? t("chat.compactingQueueHint")
               // Enter steers while a run streams: the message joins the current turn.
               : isStreaming && onSteer ? t(isMobile ? "chat.composerHintRunningCompact" : "chat.composerHintRunning")

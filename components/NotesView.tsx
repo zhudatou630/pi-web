@@ -421,6 +421,8 @@ function NoteEditor({ note, kind, tags, onCreated, onBack, onInsert }: {
   const [conflict, setConflict] = useState<Note | null>(null);
   // The error line: what failed and its Retry. A later save clears only a save's error.
   const [failed, setFailed] = useState<{ kind: "save" | "tag"; retry: () => void } | null>(null);
+  const failedRef = useRef(failed);
+  failedRef.current = failed;
   // Back in progress: the text is read-only, so nothing typed now is lost when the editor closes.
   const [closing, setClosing] = useState(false);
   const [copied, copy] = useCopied();
@@ -516,12 +518,18 @@ function NoteEditor({ note, kind, tags, onCreated, onBack, onInsert }: {
   useEffect(() => {
     const flush = () => { if (document.visibilityState === "hidden") void save(true); };
     const onPageHide = () => void save(true);
+    // That save cannot rescue text the server refused, nor text typed while a new note is being created.
+    const guard = (event: BeforeUnloadEvent) => {
+      if (conflictRef.current || failedRef.current?.kind === "save" || (!baseRef.current && draftRef.current.trim())) event.preventDefault();
+    };
     document.addEventListener("visibilitychange", flush);
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("beforeunload", guard);
     return () => {
       document.removeEventListener("visibilitychange", flush);
       window.removeEventListener("pagehide", onPageHide);
-      void save(true);
+      // Opening a file or terminal unmounts the editor: guard until its last save is done.
+      void save(true).then(() => window.removeEventListener("beforeunload", guard));
     };
   }, [save]);
 

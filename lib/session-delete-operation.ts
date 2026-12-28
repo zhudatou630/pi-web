@@ -8,6 +8,7 @@ import { getRpcSession, reserveRpcSessionFileMutation } from "./rpc-manager";
 import { isPathWithinRoots } from "./path-security";
 import { sessionPathKey } from "./paths";
 import { writePrivateFileAtomicSync } from "./atomic-file";
+import { getGlobalSingleton } from "./server-singleton";
 import { removeSidebarSessions, SESSION_ID_PATTERN } from "./sidebar-state";
 
 class DeleteRefusal extends Error {
@@ -125,12 +126,18 @@ export async function deleteSessionById(id: string) {
   }
 }
 
-async function finishDeletion(deletedSessionIds: string[]) {
-  for (const id of deletedSessionIds) invalidateSessionPathCache(id);
+/** Ids deleted by this server process: an unknown id alone may be a session pi has not written yet. */
+export const deletedSessionIds = getGlobalSingleton("__piDeletedSessionIds", () => new Set<string>());
+
+async function finishDeletion(ids: string[]) {
+  for (const id of ids) {
+    deletedSessionIds.add(id);
+    invalidateSessionPathCache(id);
+  }
   // A cleanup error must not disguise committed deletes: clients still close their tabs.
   let warning: string | undefined;
-  try { await removeSidebarSessions(deletedSessionIds); }
+  try { await removeSidebarSessions(ids); }
   catch (error) { warning = String(error); }
   invalidateSessionListCache();
-  return NextResponse.json({ ok: true, deletedSessionIds, ...(warning ? { warning } : {}) });
+  return NextResponse.json({ ok: true, deletedSessionIds: ids, ...(warning ? { warning } : {}) });
 }

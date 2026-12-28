@@ -6,6 +6,7 @@ import { Icon } from "./Icons";
 import type { MessageKey } from "@/lib/i18n/types";
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { isImeComposing } from "@/lib/ime";
+import { watchCloseRequest } from "@/lib/close-watcher";
 import { attentionExpiresIn, hasRecentAttention, parseUnreadMarks, sameUnreadMarks, withoutReadMarks, UNREAD_SESSIONS_STORAGE_KEY, type UnreadMarks } from "@/lib/unread-state";
 import type { SessionInfo } from "@/lib/types";
 import { selectionFamilies, reconcileSessionSelection, toggleSessionSelection, sessionSelectionSummary } from "@/lib/session-selection";
@@ -708,27 +709,30 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   // Global click-outside listener to dismiss row menus.
   useEffect(() => {
     if (!sessionMenu && !projectMenu && !deleteConfirm) return;
-    const handleGlobalPointerDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest(".project-context-menu")) return;
+    const dismiss = () => {
       setSessionMenu(null);
       setProjectMenu(null);
       setDeleteConfirm(null);
+    };
+    const handleGlobalPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".project-context-menu")) return;
+      dismiss();
     };
     // Bubbling on document, before the phone drawer's window listener: the menu takes the Escape
     // (preventDefault), so one Escape closes it and leaves the drawer open (docs/ui.md, Menus).
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || isImeComposing(e) || isModalDialogOpen()) return;
       e.preventDefault();
-      setSessionMenu(null);
-      setProjectMenu(null);
-      setDeleteConfirm(null);
+      dismiss();
     };
     window.addEventListener("pointerdown", handleGlobalPointerDown, true);
     document.addEventListener("keydown", handleKeyDown);
+    const stopWatching = watchCloseRequest(dismiss);
     return () => {
       window.removeEventListener("pointerdown", handleGlobalPointerDown, true);
       document.removeEventListener("keydown", handleKeyDown);
+      stopWatching();
     };
   }, [sessionMenu, projectMenu, deleteConfirm]);
 

@@ -150,6 +150,11 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
   return parsed.length > 0 ? parsed : null;
 }
 
+/** A new or deleted file: one of two columns would be empty. An edit has context on both sides. */
+export function isOneSidedDiff(rows: readonly SplitDiffRow[]): boolean {
+  return (["left", "right"] as const).some((side) => rows.every((row) => row.type !== "line" || row[side].type === "empty"));
+}
+
 export type UnifiedDiffRow =
   | Extract<SplitDiffRow, { type: "hunk" }>
   | { type: "line"; cell: SplitDiffCell; oldLineNo: number | null; newLineNo: number | null };

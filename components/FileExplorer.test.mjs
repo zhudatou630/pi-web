@@ -4,7 +4,7 @@ import React from "react";
 import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import * as hooks from "../hooks/__fixtures__/react-hook-shim.mjs";
 
-const { FileExplorer, shownExplorerTarget, staleExplorerTree } = await jitiJsx.import("@/components/FileExplorer.tsx");
+const { FileExplorer, firstShownFile, shownExplorerTarget, staleExplorerTree } = await jitiJsx.import("@/components/FileExplorer.tsx");
 const file = new File(["a"], "a.txt");
 const flushTasks = () => new Promise(setImmediate);
 const root = "/project", directory = `${root}/src/deep`;
@@ -20,8 +20,10 @@ function event(path, types = ["Files"], items) {
     preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; },
   };
 }
-function explorer(t, { listMode = false, check = () => ({}), upload = () => [200, { uploaded: ["a.txt"] }] } = {}) {
-  const clicks = [], mentions = [], busy = [], requests = [], uploads = [], listings = [], moves = [];
+function explorer(t, { listMode = false, check = () => ({}), upload = () => [200, { uploaded: ["a.txt"] }], search = () => [] } = {}) {
+  const clicks = [], mentions = [], busy = [], requests = [], uploads = [], listings = [], moves = [], opened = [];
+  const network = { offline: false };
+  globalThis.window = new EventTarget();
   for (const name of ["useState", "useRef", "useEffect", "useMemo", "useCallback"]) t.mock.method(React, name, hooks[name]);
   t.mock.method(React, "useContext", () => ({ t: (key) => key }));
   t.mock.method(React, "useImperativeHandle", (ref, create) => { ref.current = create(); });
@@ -39,19 +41,21 @@ function explorer(t, { listMode = false, check = () => ({}), upload = () => [200
     if (url.startsWith("/api/git/status")) return Response.json({ isGitRepository: false });
     if (url.endsWith("?type=list")) {
       listings.push(url);
+      if (network.offline) throw new TypeError("Failed to fetch");
       return Response.json({ entries: [{ name: "src", isDir: true }, { name: "a.txt", isDir: false }] });
     }
+    if (url.startsWith("/api/file-index")) return Response.json({ matches: await search(new URL(url, "http://x").searchParams.get("q")) });
     if (url.endsWith("?type=upload-check")) { requests.push(url); return Response.json(await check()); }
     moves.push([url, JSON.parse(opts.body)]);
     return Response.json({});
   });
   const props = {
-    cwd: root, onOpenFile() {}, onOpenDirectory: listMode ? () => {} : undefined,
+    cwd: root, onOpenFile: (path) => opened.push(path), onOpenDirectory: listMode ? () => {} : undefined,
     onAtMentions: (...args) => mentions.push(args), onUploadBusyChange: (value) => busy.push(value),
   };
   const handle = { current: null };
   const view = hooks.renderHook((props) => FileExplorer.render(props, handle), props);
-  t.after(() => { view.unmount(); delete globalThis.XMLHttpRequest; });
+  t.after(() => { view.unmount(); delete globalThis.XMLHttpRequest; delete globalThis.window; });
   const find = (predicate) => [...nodes(view.result)].find((node) => predicate(node.props));
   const input = () => find((props) => props.type === "file").props;
   const flush = async () => { await flushTasks(); view.flush(); };
@@ -59,7 +63,7 @@ function explorer(t, { listMode = false, check = () => ({}), upload = () => [200
   const click = (label) => find((p) => p.children === label || p.title === label || p['aria-label'] === label).props.onClick();
   const ctx = () => find((p) => Boolean(p.treeCtx)).props.treeCtx;
   const pick = () => { input().ref.current = { click: () => clicks.push("picked") }; handle.current.openUploadPicker(); };
-  return { view, props, mentions, busy, clicks, requests, uploads, listings, moves, flush, act, click, ctx, pick, input, find };
+  return { view, props, handle, network, opened, mentions, busy, clicks, requests, uploads, listings, moves, flush, act, click, ctx, pick, input, find };
 }
 
 for (const [label, target, listMode] of [["nested folder", directory, false], ["root", null, false], ["list view", directory, true]]) {
@@ -190,4 +194,86 @@ test("a project switch keeps the old tree until the new listing arrives, except 
   assert.equal(staleExplorerTree({ cwd: "/a", roots: [] }, "/b", true, null), null);
   assert.equal(staleExplorerTree(a, "/a", true, null), a);
   assert.equal(staleExplorerTree(a, "/a", false, null), null);
+});
+
+test("the first file shown skips folded folders", () => {
+  const leaf = (fullPath) => ({ fullPath, isDir: false });
+  const tree = [{ fullPath: "a", isDir: true, children: [] }, { fullPath: "b", isDir: true, children: [leaf("b/x")] }, leaf("c")];
+  assert.equal(firstShownFile(tree)?.fullPath, "b/x");
+  assert.equal(firstShownFile(tree, new Set(["b"]))?.fullPath, "b/x");
+  assert.equal(firstShownFile(tree, new Set(["a"]))?.fullPath, "c");
+  assert.equal(firstShownFile([]), undefined);
+});
+
+test("Enter in the search opens the first file of the typed query only", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = explorer(t, { search: (query) => query === "none" ? [] : [{ path: `src/${query}.ts`, isDir: false }, { path: `${query}.md`, isDir: false }] });
+  f.handle.current.toggleSearch();
+  f.view.flush();
+  const input = () => f.find((props) => props.className === "file-search-input");
+  const type = (value) => { input().props.onChange({ target: { value } }); f.view.flush(); };
+  const press = (key, extra) => { input().props.onKeyDown({ key, preventDefault() {}, stopPropagation() {}, ...extra }); f.view.flush(); };
+  const results = async () => { t.mock.timers.tick(150); await f.flush(); await f.flush(); };
+
+  type("one");
+  press("Enter");
+  assert.deepEqual(f.opened, []);
+  await results();
+  assert.deepEqual(f.opened.splice(0), [`${root}/src/one.ts`]);
+  press("Enter", { keyCode: 229 });
+  assert.deepEqual(f.opened, []);
+  press("Enter");
+  assert.deepEqual(f.opened.splice(0), [`${root}/src/one.ts`]);
+
+  // Typing on drops the wait; the shown results of the previous query never open.
+  type("two");
+  press("Enter");
+  type("three");
+  await results();
+  assert.deepEqual(f.opened, []);
+  type("none");
+  press("Enter");
+  await results();
+  type("four");
+  press("Enter");
+  press("Escape");
+  await results();
+  assert.deepEqual(f.opened, []);
+});
+
+test("listings that failed offline load on `online`, and the error stays until then", async (t) => {
+  const f = explorer(t);
+  f.network.offline = true;
+  await f.flush();
+  f.view.rerender({ ...f.props, cwd: "/other" });
+  await f.flush();
+  const rootError = () => f.find((props) => props.children === "Failed to fetch");
+  assert.ok(rootError());
+  window.dispatchEvent(new Event("online"));
+  f.view.flush();
+  assert.ok(rootError(), "kept while retrying");
+  await f.flush();
+  assert.ok(rootError(), "kept when the retry fails");
+  f.network.offline = false;
+  window.dispatchEvent(new Event("online"));
+  f.view.flush();
+  await f.flush();
+  assert.equal(rootError(), undefined);
+
+  const row = f.find((props) => props.node?.name === "src");
+  const treeCtx = (refreshToken) => ({ ...row.props.treeCtx, expandedPaths: new Set(["/other/src"]), refreshToken });
+  f.network.offline = true;
+  const folder = hooks.renderHook((props) => row.type.type(props), { ...row.props, treeCtx: treeCtx("1") });
+  t.after(folder.unmount);
+  const folderError = () => [...nodes(folder.result)].find((node) => node.props.title === "Failed to fetch");
+  await flushTasks();
+  folder.flush();
+  assert.ok(folderError());
+  f.network.offline = false;
+  folder.rerender({ ...row.props, treeCtx: treeCtx("2") });
+  assert.ok(folderError(), "kept while retrying");
+  await flushTasks();
+  folder.flush();
+  assert.equal(folderError(), undefined);
+  assert.ok([...nodes(folder.result)].some((node) => node.props.node?.name === "a.txt"));
 });

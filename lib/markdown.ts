@@ -243,7 +243,7 @@ export function normalizeDisplayMath(markdown: string): string {
       const startsInCode = inlineCodeMarkerSize > 0;
       inlineCodeMarkerSize = updateInlineCodeMarker(line, inlineCodeMarkerSize);
       // Code spans that open and close on this line: rewrite only the prose around them.
-      normalized.push(startsInCode || inlineCodeMarkerSize ? line : normalizeInlineLineOutsideCode(line));
+      normalized.push(startsInCode || inlineCodeMarkerSize ? line : normalizeInlineLine(line));
       continue;
     }
 
@@ -447,31 +447,30 @@ function updateInlineCodeMarker(
   return markerSize;
 }
 
-function normalizeInlineLine(line: string): string {
-  if (!line.includes("$") && !line.includes("\\(")) return line;
-  return escapeTableMathPipes(normalizeInlineLatexMath(line));
-}
+// Every alternative stops at its own next opener, so a line of unclosed ones stays cheap.
+const VERBATIM_INLINE = new RegExp([
+  /(`+)[^`][\s\S]*?(?<!`)\1(?!`)/, // code span
+  /<!--.*?(?:-->|$)/,
+  /<\/?[a-z][\w:-]*(?=[\s/>])(?:"[^"]*"|'[^']*'|[^<>"'\\])*>/, // HTML tag
+  // Link destination, also one still streaming; `[0, 1](where …)` is prose.
+  /(?<!\\)\]\((?:<[^<>]*>|(?:\\.|[^\s\\()]|\((?:\\.|[^\s\\()])*\))*)(?=\s*\)|\s+["'(]|$)/,
+  /\b(?:https?|file|mailto):[^\s<>、。，；：！？（）]*/,
+].map((pattern) => pattern.source).join("|"), "gi");
 
-// Swap complete code spans for placeholders so their `$`, `|` and `\(` stay verbatim.
-function normalizeInlineLineOutsideCode(line: string): string {
+// Swap verbatim spans for placeholders so their `$`, `|` and `\(` stay as written.
+function normalizeInlineLine(line: string): string {
   if (!line.includes("$") && !line.includes("\\(")) return line;
   if (line.includes("\uE000")) return line;
   const spans: string[] = [];
-  const masked = line.replace(/(`+)[^`][\s\S]*?(?<!`)\1(?!`)/g, (span) => `\uE000${spans.push(span) - 1}\uE000`);
-  return normalizeInlineLine(masked).replace(/\uE000(\d+)\uE000/g, (_match, index: string) => spans[Number(index)]);
+  const masked = line.replace(VERBATIM_INLINE, (span) => `\uE000${spans.push(span) - 1}\uE000`);
+  return escapeTableMathPipes(normalizeInlineLatexMath(masked)).replace(/\uE000(\d+)\uE000/g, (_match, index: string) => spans[Number(index)]);
 }
 
-const INLINE_LATEX_MATH = /(?<!\\)\\\(((?:\\\$|[^`\r\n$])+?)(?<!\\)\\\)/g;
+// Escapes are read in pairs: `\\(` is a TeX line break before a parenthesis, a second `\(` ends the attempt.
+const INLINE_LATEX_MATH = /(?<!\\)\\\(((?:\\[^()`\uE000]|[^\\`$\uE000])+)\\\)/g;
 
 function normalizeInlineLatexMath(line: string): string {
-  if (
-    /^\s{0,3}\[[^\]]+\]:/.test(line) ||
-    /]\s*\(/.test(line) ||
-    /<(?:!--|\/?[A-Za-z][^>]*>)/.test(line) ||
-    /\b(?:https?|file|mailto):/i.test(line)
-  ) {
-    return line;
-  }
+  if (/^\s{0,3}\[[^\]]+\]:/.test(line)) return line;
   // A map such as \(F:\Sigma\to S^3\) is not a drive path: look for one only
   // outside paired math, keeping the delimiters so C:\(draft\) stays a path.
   if (/\b[A-Za-z]:\\/.test(line.replace(INLINE_LATEX_MATH, "\\( \\)"))) return line;
@@ -483,7 +482,7 @@ function normalizeInlineLatexMath(line: string): string {
     INLINE_LATEX_MATH,
     (match, math: string) => (!math.trim() ? match : math.includes("$") ? `$$${math}$$` : `$${math}$`),
   ).replace(
-    /(?<![\\$])\$(?!\$)((?:\\\$|[^$\r\n])*?\\\$(?:\\\$|[^$\r\n])*?)(?<!\\)\$(?!\$)/g,
+    /(?<![\\$])\$(?!\$)((?:\\[^$\uE000]|[^\\$\uE000])*\\\$(?:\\[^\uE000]|[^\\$\uE000])*)\$(?!\$)/g,
     (match, math: string) => (isLikelyMathExpression(math) || /^\\\$.*\S$/.test(math) ? `$$${math}$$` : match),
   );
 }
@@ -769,21 +768,17 @@ function rehypeDisplayMathSource() {
   };
 }
 
-function hasRawHastNode(node: HastRoot | HastContent): boolean {
-  if (node.type === "raw") return true;
-  if ("children" in node) {
-    for (const child of node.children) {
-      if (hasRawHastNode(child)) return true;
-    }
-  }
-  return false;
-}
-
 // Skip parse5 HTML5 reparsing when the HAST contains no raw HTML nodes; rehypeSanitize still runs.
 function rehypeRawIfNeeded() {
   const rawTransformer = rehypeRaw();
   return (tree: HastRoot, file: unknown) => {
-    if (!hasRawHastNode(tree)) return tree;
+    let hasRaw = false;
+    visit(tree, "raw", (node) => {
+      hasRaw = true;
+      // parse5 7 throws a RangeError on two lone low surrogates in a row.
+      node.value = node.value.toWellFormed();
+    });
+    if (!hasRaw) return tree;
     return (rawTransformer as (tree: HastRoot, file: unknown) => HastRoot | void)(tree, file);
   };
 }

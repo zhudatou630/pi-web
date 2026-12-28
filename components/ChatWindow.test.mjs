@@ -9,7 +9,7 @@ import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 const css = registerHooks({ load: (url, context, next) => url.endsWith("/ChatMinimap.module.css")
   ? { shortCircuit: true, format: "module", source: "export default {}" } : next(url, context) });
 const { buildChatGroups, getChatMountRange, beginLocate, formatLocateError, uploadChatDrop, pickedFileItems,
-  liveProcessSummary, latchedLiveProcessSummary, NewSessionCwdControl, ChatWindow } = await jitiJsx.import("@/components/ChatWindow.tsx").finally(() => css.deregister());
+  liveProcessSummary, latchedLiveProcessSummary, NewSessionCwdControl, NoticeShelf, noticeHoldHandlers, ChatWindow } = await jitiJsx.import("@/components/ChatWindow.tsx").finally(() => css.deregister());
 const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
 const { partitionAssistantMessage, getMessageGroupBoundaries, isWaitingReply } = await jiti.import("@/lib/message-display.ts");
 const { decideSearchScrollCommit, isLocateAbortError, loadOutlineEntry, OutlineLocateError, resolveActiveLocateEntryId,
@@ -321,6 +321,32 @@ test("the draft cwd chip prefers its own detached checkout and hides branch choi
   assert.match(html, /new-session-pick-label">linked/);
   const sub = render(NewSessionCwdControl, { ...props, cwd: "/repo/sub", worktreeInfo: { ...worktreeInfo, forCwd: "/repo/sub", isTopLevel: false } });
   assert.doesNotMatch(sub, /is-secondary/);
+});
+
+test("a mouse over a notice or keyboard focus holds it; a click or tap does not", () => {
+  let held = null;
+  const setHeld = (next) => { held = typeof next === "function" ? next(held) : next; };
+  const [a, b] = ["a", "b"].map((id) => noticeHoldHandlers(id, setHeld));
+  const event = ({ pointerType = "mouse", keyboard = false, hovered = false } = {}) => ({
+    nativeEvent: { pointerType }, target: { matches: () => keyboard },
+    currentTarget: { matches: () => hovered, querySelector: () => keyboard ? {} : null },
+  });
+  a.onPointerEnter(event({ pointerType: "touch" })); a.onFocus(event());
+  assert.equal(held, null, "tap");
+  a.onPointerEnter(event()); a.onFocus(event());
+  assert.equal(held, "a", "mouse");
+  a.onPointerLeave(event());
+  assert.equal(held, null, "clicked, then left");
+  a.onFocus(event({ keyboard: true })); a.onPointerLeave(event({ keyboard: true }));
+  assert.equal(held, "a", "keyboard focus outlasts the mouse");
+  b.onPointerEnter(event()); a.onBlur(event());
+  assert.equal(held, "b", "a's blur leaves b's hold");
+});
+
+test("each notice can be closed, except the permanent session-ended one", () => {
+  const html = render(NoticeShelf, { onPauseChange() {}, onDismiss() {}, notices: ["n1", "n2", "session-ended"].map((id) => ({ id, type: "info", message: id })) });
+  assert.equal((html.match(/<button[^>]*aria-label="Close"/g) ?? []).length, 2);
+  assert.doesNotMatch(html.slice(html.indexOf("session-ended")), /<button/);
 });
 
 test("the new session page keeps its cwd picker and composer when there are no messages", () => {

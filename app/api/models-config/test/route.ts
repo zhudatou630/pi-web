@@ -108,7 +108,8 @@ export async function POST(req: Request) {
         maxTokens: 16,
         timeoutMs: TEST_TIMEOUT_MS,
         maxRetries: 0,
-        cacheRetention: "none",
+        // As in chat: "none" also drops the session headers some gateways require.
+        cacheRetention: "short",
         // Use chat's runtime preparation, including gateway-specific session headers.
         sessionId: randomUUID(),
         signal: controller.signal,

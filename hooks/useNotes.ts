@@ -131,6 +131,10 @@ export function setNoteDraft(base: Note, text: string) {
   else drafts.set(base.id, { base, text });
 }
 
+export function hasNoteDraft(): boolean {
+  return drafts.size > 0;
+}
+
 export function getNoteDraft(id: string): { base: Note; text: string } | undefined {
   return drafts.get(id);
 }

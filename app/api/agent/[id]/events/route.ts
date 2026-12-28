@@ -1,5 +1,6 @@
 import { UNBUFFERED_SSE_HEADERS } from "@/lib/sse";
 import { createAgentEventStream } from "@/lib/agent-event-stream";
+import { deletedSessionIds } from "@/lib/session-delete-operation";
 import { resolveSessionPath } from "@/lib/session-reader";
 import { getRpcSession, startRpcSession } from "@/lib/rpc-manager";
 
@@ -21,7 +22,12 @@ export async function GET(
     sessionPromise = Promise.resolve(session);
   } else {
     const filePath = await resolveSessionPath(id);
-    if (!filePath) return new Response("Session not found", { status: 404 });
+    if (!filePath) {
+      if (!deletedSessionIds.has(id)) return new Response("Session not found", { status: 404 });
+      // EventSource hides the status of a 404, so the page would retry it forever.
+      const ended = { type: "session_ended", sessionId: id, deleted: true };
+      return new Response(`data: ${JSON.stringify(ended)}\n\n`, { headers: UNBUFFERED_SSE_HEADERS });
+    }
     if (req.signal.aborted) return new Response(null, { status: 204 });
     sessionPromise = startRpcSession(id, filePath, undefined).then((result) => result.session);
   }

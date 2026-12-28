@@ -2542,7 +2542,7 @@ function BashExecutionView({ message, sessionId, expanded, live = false }: { mes
     ? `/api/agent/${encodeURIComponent(sessionId)}/bash-output?path=${encodeURIComponent(message.fullOutputPath)}`
     : null;
   const showFullButton = message.truncated && fullOutputUrl && fullOutput === null;
-  const displayOutput = live ? message.output.replace(/\n+$/, "").split("\n").slice(-20).join("\n") : fullOutput ?? message.output;
+  const displayOutput = fullOutput ?? message.output;
 
   async function loadFullOutput() {
     if (!fullOutputUrl) return;

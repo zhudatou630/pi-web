@@ -376,6 +376,7 @@ test("live detail and state routes work without a persisted JSONL file", async (
   const sessionManager = {
     getHeader: () => ({ type: "session", id, cwd: "/tmp", timestamp }),
     getEntries: () => [entry],
+    getSessionId: () => id,
     getLeafId: () => entry.id,
     getTree: () => [],
     getSessionName: () => undefined,
@@ -394,6 +395,9 @@ test("live detail and state routes work without a persisted JSONL file", async (
   assert.equal(detail.info.projectRoot, "/tmp");
   assert.equal(typeof detail.info.projectKey, "string");
   assert.deepEqual(detail.context.messages.map((message) => message.content), ["hello live"]);
+  assert.equal(detail.info.firstMessage, "hello live");
+  entry.message = { role: "user", content: [{ type: "image", data: "aW1n", mimeType: "image/png" }] };
+  assert.equal((await (await getSessionDetail(request(id), params(id))).json()).info.firstMessage, "(no messages)");
   assert.deepEqual(await readJson(await getSessionState(request(id, "/state"), params(id))), [200, { running: true, state: { isStreaming: true } }]);
 });
 

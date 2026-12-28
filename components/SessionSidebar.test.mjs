@@ -519,6 +519,27 @@ test("archive actions are optimistic, reload once, clear the pin and surface a r
   assert.equal(h.row("root").isArchived, true);
 });
 
+test("Android Back closes a row's menu or delete confirm", async (t) => {
+  const h = renderSidebar(t);
+  const watchers = new Set();
+  h.window.CloseWatcher = class { constructor() { watchers.add(this); } destroy() { watchers.delete(this); } };
+  await h.settled();
+  const confirm = () => h.find((node) => node.props.role === "alertdialog");
+  for (const [open, isOpen] of [
+    [() => h.row("root").onOpenMenu(10, 10), () => Boolean(h.row("root").menuAt)],
+    [() => h.openMenu(), () => Boolean(h.action("sidebar.selectSessions"))],
+    [() => h.row("root").onRequestDelete(10, 10), () => Boolean(confirm())],
+  ]) {
+    assert.equal(watchers.size, 0);
+    open(); h.flush();
+    assert.equal(isOpen(), true);
+    assert.equal(watchers.size, 1);
+    [...watchers][0].onclose(); h.flush();
+    assert.equal(isOpen(), false);
+  }
+  assert.equal(watchers.size, 0);
+});
+
 test("project selection is scoped, Escape respects busy state, and bulk delete reconciles only successful ids", async (t) => {
   const sessions = [session("a"), session("b", "/p", { name: "Parent" }), session("other", "/other")];
   const deleting = Promise.withResolvers();

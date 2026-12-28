@@ -1,6 +1,6 @@
 import { isContextOverflow, isRetryableAssistantError, type AssistantMessage } from "@earendil-works/pi-ai";
 
-// shortcut: pi's RETRYABLE_PROVIDER_ERROR_PATTERN (pi-ai utils/retry.ts, 1.4.0) covers
+// shortcut: pi's RETRYABLE_PROVIDER_ERROR_PATTERN (pi-ai utils/retry.ts, as of 1.12.0) covers
 // "HTTP/2 stream failed" but misses a bare "stream_read_error" and other HTTP/2 stream
 // failure words ("dropped", "closed"), so such a dropped stream ends the run. Delete this file and its AgentSessionWrapper call once pi's list
 // covers them. Adds cases only: an HTTP/2 *stream* plus a failure word in one clause.

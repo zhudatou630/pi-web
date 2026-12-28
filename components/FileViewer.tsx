@@ -43,7 +43,7 @@ import { FileFindBar, scrollIntoScroller } from "./FileFindBar";
 import { ImageViewer as ImageLightbox } from "./ImageViewer";
 import { ImagePreview } from "./ImagePreview";
 import { MarkdownMedia } from "./MarkdownMedia";
-import { parseUnifiedPatch, type SplitDiffCell } from "@/lib/patch";
+import { isOneSidedDiff, parseUnifiedPatch, type SplitDiffCell } from "@/lib/patch";
 import type { GitFileDiffResponse } from "@/lib/git-types";
 import { readTextChunks, type TextChunk } from "@/lib/text-chunk-reader";
 import { useI18n } from "@/hooks/useI18n";
@@ -426,6 +426,7 @@ export function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, l
   const rootRef = useRef<HTMLDivElement>(null);
   const wrapLines = split || preferWrap;
   const diff = useMemo(() => parseUnifiedPatch(patch)?.flatMap((file) => file.rows) ?? [], [patch]);
+  const oneSided = useMemo(() => isOneSidedDiff(diff), [diff]);
   const metadata = useMemo(() => diffMetadataLines(patch), [patch]);
   const lineCount = useMemo(() => diff.reduce((n, row) => n + (row.type === "line" && row.left.type === "removed" && row.right.type === "added" ? 2 : 1), 0), [diff]);
   const [page, setPage] = useState({ patch, limit: 400 });
@@ -451,12 +452,12 @@ export function DiffView({ patch, split, onSplitChange, wrapLines: preferWrap, l
       onSplitChange(false);
       return;
     }
-    const update = () => onSplitChange(box.offsetWidth >= DIFF_SPLIT_MIN_WIDTH);
+    const update = () => onSplitChange(!oneSided && box.offsetWidth >= DIFF_SPLIT_MIN_WIDTH);
     update();
     const observer = new ResizeObserver(update);
     observer.observe(box);
     return () => observer.disconnect();
-  }, [hasChanges, onSplitChange]);
+  }, [hasChanges, oneSided, onSplitChange]);
   if (!hasChanges) {
     return (
       <div style={{ padding: "12px 16px", fontSize: 12, color: "var(--text-dim)" }}>

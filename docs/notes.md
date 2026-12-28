@@ -18,7 +18,7 @@ Global quick notes and snippets shared by every client of one Pi Web server. Del
 - The editor saves 600 ms after typing stops, on blur, on leaving (unmount) and on a hidden page (`keepalive`, best effort). Saves run one at a time. Back waits for the save and stays put on failure or conflict (the error / conflict line says why); while it runs the text is read-only.
 - A new note is created by its first non-empty save; going back from an empty one leaves nothing. Emptying an existing note then going back deletes it with `?baseUpdatedAt=`, so a version saved elsewhere since is kept (409, conflict line).
 - A note deleted elsewhere while this editor holds unsaved text stays open and is saved as a new note; until then its draft stays listed.
-- Known limit: drafts are page memory. Unsaved text whose save keeps failing is lost on reload.
+- Known limit: drafts are page memory. Text whose save failed or conflicted, or of a new note not created yet, is lost on reload; the open editor makes the browser ask first.
 
 ## UI
 - The file panel's third fixed view, `Changes | Files | Notes`, also in `⋯`'s panel shortcuts. Unlike the other two it follows no cwd, project or session.

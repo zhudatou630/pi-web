@@ -27,8 +27,9 @@ import {
   preferUserShellExtensions,
 } from "./project-command-env";
 import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, invalidateSessionPathCache, openSessionForRead, probeLatestEntryId, resolveSessionPath, takeCachedSessionForRpc } from "./session-reader";
-import { forkLeafWithSettings, forkSessionBefore, forkSessionBranch, getForkLeafId, SessionForkError, writeSessionCopy } from "./session-fork";
-import { getSessionFirstMessagePreview } from "./session-display-title";
+import { forkLeafWithSettings, forkSessionBefore, forkSessionBranch, getForkLeafId, SessionForkError, sessionTitleSource, writeSessionCopy } from "./session-fork";
+import { isAbortedAssistantError } from "./message-display";
+import { getSessionDisplayTitle, getSessionFirstMessagePreview } from "./session-display-title";
 import { computeSessionStats } from "./session-stats";
 import { TimingRecorder } from "./model-timing";
 import { StreamingToolInput, type BashOutputEvent } from "./agent-event-wire";
@@ -107,8 +108,7 @@ type EventSubscription = {
   listener: EventListener;
   keepAlive: boolean;
 };
-/** `sessionName`: the live session's own title (its newest `session_info`), read without a disk scan. */
-type AgentRunCompleteListener = (sessionId: string, sessionName: string | undefined) => void;
+type AgentRunCompleteListener = (sessionId: string, failed: boolean) => void;
 type AgentRunCompletionGate = (sessionId: string) => boolean;
 
 type PendingUiResponse = {
@@ -373,7 +373,10 @@ export class AgentSessionWrapper {
   private activeMutatingCommands = 0;
   private sessionReplacement: "fork" | "clone" | null = null;
   private agentRunNeedsCompletion = false;
-  private lastRunAborted = false;
+  /** Both undefined until this runtime accepts a run: a new one cannot say how an earlier run ended. */
+  private lastRunAborted?: boolean;
+  /** The last assistant reply is an error, or the prompt rejected after acceptance. A Stop outranks it. */
+  private lastRunFailed?: boolean;
   /** Set by markRoutineRun() until the run's prompt surfaces as a user message. */
   private pendingRoutineRun: RoutineRunTag | null = null;
   /** The marker entry and run of the routine run in progress, for endRoutineRun(). */
@@ -614,6 +617,10 @@ export class AgentSessionWrapper {
       if (event.type === "agent_start") {
         this.agentRunNeedsCompletion = true;
         this.lastRunAborted = false;
+        this.lastRunFailed = false;
+      }
+      if (sdkEvent.type === "message_end" && sdkEvent.message.role === "assistant") {
+        this.lastRunFailed = sdkEvent.message.stopReason === "error" && !isAbortedAssistantError(sdkEvent.message);
       }
       if (event.type === "agent_settled") this.lastRunAborted = event.aborted === true;
       // session_info_changed: an extension (e.g. auto-naming) may set the title after agent_end.
@@ -669,7 +676,7 @@ export class AgentSessionWrapper {
         // A copy: pi persists its own message object.
         event = { ...event, message: { ...(event.message as object), routineRun } };
       }
-      this.emit(event.type === "agent_settled" ? this.withSubagentsActive(event) : event);
+      this.emit(event.type === "agent_settled" ? this.withRunOutcome(event) : event);
       if (event.type === "agent_settled") this.notifyAgentRunCompleteIfIdle();
       this.checkExtensionShutdown();
     });
@@ -698,16 +705,18 @@ export class AgentSessionWrapper {
     this.agentRunNeedsCompletion = false;
     if (this.suppressCompletionNotifications || this.routineRunMarker) return;
     try {
-      this.onAgentRunComplete?.(this.sessionId, this.inner.sessionManager.getSessionName());
+      this.onAgentRunComplete?.(this.sessionId, this.lastRunFailed === true);
     } catch (error) {
       console.error("[pi-web] completion listener failed:", error instanceof Error ? error.message : error);
     }
   }
 
-  private withSubagentsActive(event: AgentEvent): AgentEvent {
-    // A report can start before the original prompt's prompt_done is emitted.
-    return hasUnsettledSubagents(this.sessionId) || this.isRunning()
-      ? { ...event, subagentsActive: true } : event;
+  private withRunOutcome(event: AgentEvent): AgentEvent {
+    return {
+      ...event, aborted: this.lastRunAborted === true, failed: this.lastRunFailed === true,
+      // A report can start before the original prompt's prompt_done is emitted.
+      subagentsActive: hasUnsettledSubagents(this.sessionId) || this.isRunning(),
+    };
   }
 
   beginExtensionBinding(): void {
@@ -892,7 +901,7 @@ export class AgentSessionWrapper {
         images: (item.command.images as PromptImage[] | undefined) ?? [],
       });
       item.settle();
-      if (item.notifyDone) this.emit(this.withSubagentsActive({ type: "prompt_done", aborted: this.lastRunAborted }));
+      if (item.notifyDone) this.emit(this.withRunOutcome({ type: "prompt_done" }));
     }
     if (pending.length) this.emit({ type: "queue_update" });
     return recalled;
@@ -1234,6 +1243,11 @@ export class AgentSessionWrapper {
             acceptPreflight = () => {
               if (preflightAccepted) return;
               preflightAccepted = true;
+              // An extension command may already have had its own run or been stopped: keep that outcome.
+              if (!this.agentRunNeedsCompletion && this.runStopGeneration === runStopGeneration) {
+                this.lastRunAborted = false;
+                this.lastRunFailed = false;
+              }
               getPausedAutomaticFollowUps().delete(this.sessionId);
               if (preflightSettled) return;
               preflightSettled = true;
@@ -1255,7 +1269,6 @@ export class AgentSessionWrapper {
           };
 
           this.pendingPromptCount += 1;
-          if (!streamingBehavior) this.lastRunAborted = false;
           let prompt: Promise<void>;
           try {
             const promptMessage = this.expandSkills(command.message as string);
@@ -1293,7 +1306,7 @@ export class AgentSessionWrapper {
             // An extension-only command (no agent_end) may have renamed the session;
             // browsers reload the list on prompt_done without forcing a rescan.
             invalidateSessionListCache();
-            if (!streamingBehavior || (compactionDelivery && started)) this.emit(this.withSubagentsActive({ type: "prompt_done", aborted: this.lastRunAborted }));
+            if (!streamingBehavior || (compactionDelivery && started)) this.emit(this.withRunOutcome({ type: "prompt_done" }));
           }, (error) => {
             // Only the SDK's pre-input manual-compaction refusal is safe to park.
             if (!preflightAccepted && error instanceof Error
@@ -1306,6 +1319,7 @@ export class AgentSessionWrapper {
               return;
             }
             rejectPreflight(error);
+            if (preflightAccepted) this.lastRunFailed = true; // Before finishPrompt() sends the push.
             finishPrompt();
             invalidateSessionListCache();
             // A preflight rejection is returned by the POST itself. Only an
@@ -1315,7 +1329,7 @@ export class AgentSessionWrapper {
                 type: "prompt_error",
                 errorMessage: error instanceof Error ? error.message : String(error),
               });
-              if (!streamingBehavior || (compactionDelivery && started)) this.emit(this.withSubagentsActive({ type: "prompt_done", aborted: this.lastRunAborted }));
+              if (!streamingBehavior || (compactionDelivery && started)) this.emit(this.withRunOutcome({ type: "prompt_done" }));
             }
           }).catch((error) => {
             console.error(
@@ -1364,6 +1378,7 @@ export class AgentSessionWrapper {
           isStreaming: this.inner.isStreaming,
           isPromptRunning: this.pendingPromptCount > 0,
           lastRunAborted: this.lastRunAborted,
+          lastRunFailed: this.lastRunFailed,
           subagentsActive: hasUnsettledSubagents(this.sessionId),
           isBashRunning: this.shellRunning,
           isCompacting: this.inner.isCompacting,
@@ -1501,8 +1516,7 @@ export class AgentSessionWrapper {
           if (!clonedPath || !existsSync(clonedPath)) throw new Error("Failed to clone current session branch");
           writeSessionCopy(sourceManager, clonedPath, sideParentId);
 
-          const newSessionId = SessionManager.open(clonedPath, sessionDir).getSessionId();
-          return this.finishSessionReplacement("clone", newSessionId, clonedPath);
+          return this.finishSessionReplacement("clone", sourceManager.getSessionId(), clonedPath);
         });
       }
 
@@ -3356,8 +3370,8 @@ export async function startRpcSession(
       beforeAgentRunComplete: (completedSessionId) => (
         SUBAGENT_CONTROLLER.flushParentNotifications(completedSessionId)
       ),
-      onAgentRunComplete: (completedSessionId, sessionName) => {
-        void notifySessionComplete(completedSessionId, sessionName).catch((error) => {
+      onAgentRunComplete: (completedSessionId, failed) => {
+        void notifySessionComplete(completedSessionId, getSessionDisplayTitle(sessionTitleSource(inner.sessionManager)), failed).catch((error) => {
           console.error("[pi-web] failed to send completion push:", error instanceof Error ? error.message : error);
         });
       },

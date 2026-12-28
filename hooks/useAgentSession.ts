@@ -46,7 +46,7 @@ import {
   isScrollAtTail,
 } from "@/lib/chat-lazy-load";
 import { mergeLoadedHistory } from "@/lib/chat-history-merge";
-import { isHiddenCustomMessage } from "@/lib/message-display";
+import { isAbortedAssistantError, isHiddenCustomMessage } from "@/lib/message-display";
 import { toolPresentation } from "@/lib/tool-names";
 import { carryMessageKeys, messageRenderKeys } from "@/lib/message-keys";
 import {
@@ -111,6 +111,7 @@ type AgentStateResponse = {
   isStreaming?: boolean;
   isPromptRunning?: boolean;
   lastRunAborted?: boolean;
+  lastRunFailed?: boolean;
   subagentsActive?: boolean;
   isBashRunning?: boolean;
   isCompacting?: boolean;
@@ -201,7 +202,7 @@ type NoticeState = {
 
 type NoticeAction =
   | { type: "add"; notice: NoticeItem }
-  | { type: "mark_oldest_exiting" }
+  | { type: "exit"; id: string }
   | { type: "remove"; id: string };
 
 export interface CompactResultInfo {
@@ -230,6 +231,8 @@ export type BuiltinSlashCommandResult =
 export interface AgentEndInfo {
   /** A stopped run is not a finished task. */
   aborted: boolean;
+  /** The run's last reply is an error; an error a retry replaced does not count. */
+  failed: boolean;
   /** Background work or an undelivered wave still keeps this task open. */
   subagentsActive?: boolean;
 }
@@ -279,20 +282,31 @@ function createNoticeId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+/** From a terminal event, or the polled state that stands in for a missed one. */
+function agentEndInfo(end: Record<string, unknown>): AgentEndInfo {
+  return { aborted: end.aborted === true, failed: end.failed === true, subagentsActive: end.subagentsActive === true };
+}
+
+/** A server that did not see the run leaves only the history to tell how it ended: no final reply means it was cut off. */
+function historyEndInfo(messages: AgentMessage[]) {
+  const last = messages.findLast((message) => message.role === "user" || message.role === "assistant");
+  const reply = last?.role === "assistant" && last.stopReason !== "toolUse" ? last : null;
+  return {
+    aborted: !reply || reply.stopReason === "aborted" || isAbortedAssistantError(reply),
+    failed: reply?.stopReason === "error",
+  };
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function markOldestNoticeExiting(notices: NoticeItem[]): NoticeItem[] {
-  const index = notices.findIndex((notice) => !notice.exiting);
-  if (index === -1) return notices;
-  return notices.map((notice, i) => (
-    i === index ? { ...notice, exiting: true } : notice
-  ));
+function markNoticeExiting(notices: NoticeItem[], id: string): NoticeItem[] {
+  return notices.map((notice) => notice.id === id ? { ...notice, exiting: true } : notice);
 }
 
 export function noticeReducer({ visible, pending }: NoticeState, action: NoticeAction): NoticeState {
-  if (action.type === "mark_oldest_exiting") return { visible: markOldestNoticeExiting(visible), pending };
+  if (action.type === "exit") return { visible: markNoticeExiting(visible, action.id), pending };
   if (action.type === "remove") visible = visible.filter((notice) => notice.id !== action.id);
   else pending = [...pending, action.notice];
   const exiting = visible.some((notice) => notice.exiting);
@@ -301,7 +315,7 @@ export function noticeReducer({ visible, pending }: NoticeState, action: NoticeA
     visible = [...visible, ...pending.slice(0, take)];
     pending = pending.slice(take);
   }
-  return { visible: pending.length && !exiting ? markOldestNoticeExiting(visible) : visible, pending };
+  return { visible: pending.length && !exiting ? markNoticeExiting(visible, visible[0].id) : visible, pending };
 }
 
 function readCompactResult(result: unknown, reason: string): CompactResultInfo | null {
@@ -397,6 +411,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   streamStateRef.current = streamState;
   const [agentRunning, setAgentRunning] = useState(false);
   const [sessionEnded, setSessionEnded] = useState(false);
+  const [sessionDeleted, setSessionDeleted] = useState(false);
   const [bashRunning, setBashRunning] = useState(false);
   const [pendingBash, setPendingBash] = useState<{ id?: string; command: string; excludeFromContext: boolean; startedAt: number; liveOutput?: string } | null>(null);
   const [directImageRunning, setDirectImageRunning] = useState(false);
@@ -476,6 +491,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const newSessionModelOverrideRef = useRef<SelectedModel | null>(null);
   const thinkingLevelOverrideRef = useRef<ThinkingLevelOption | null>(null);
   const promptRunIdRef = useRef(0);
+  // Every start seen, also those that keep the run id of our pending prompt: older state reads are void.
+  const runStartRef = useRef(0);
   const promptRunGateRef = useRef(new PromptRunGate());
   const pendingPromptRef = useRef<(PromptSubmission & { runId: number }) | null>(null);
   const unconfirmedPromptsRef = useRef(new Map<number, PromptSubmission & {
@@ -678,7 +695,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const captureAgentRead = useCallback((sid: string) => {
     const read = { sid, runId: promptRunIdRef.current, mountId: sessionHookMountIdRef.current, requestId: ++contextUsageRequestIdRef.current };
-    return { ...read, isCurrent: () => sessionHookMountedRef.current
+    const runStart = runStartRef.current;
+    return { ...read, isCurrent: () => sessionHookMountedRef.current && runStartRef.current === runStart
       && isCurrentAgentRead(read, sessionIdRef.current, promptRunIdRef.current, sessionHookMountIdRef.current) };
   }, []);
 
@@ -714,7 +732,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // server probe the file tail for writes made by another pi process: ordinary
       // reads keep serving the live snapshot instead of stat-ing on every poll.
       if (includeState) params.set("force", "1");
-      const anchor = idleOnly || endedSessionRef.current === sid ? loadedHistoryRef.current.entryIds.at(-1) : undefined;
+      // A reader who scrolled up keeps the history above them: the page must overlap it.
+      const anchor = idleOnly || endedSessionRef.current === sid || !isNearBottomRef.current ? loadedHistoryRef.current.entryIds.at(-1) : undefined;
       if (anchor) params.set("anchor", anchor);
       const historyPromise = fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
       const read = includeState ? captureAgentRead(sid) : null;
@@ -1271,10 +1290,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return wasRunning;
   }, [flushStreamDeltas]);
 
-  const notifyPromptStage = useCallback((runId: number, aborted = false, subagentsActive = false) => {
+  const notifyPromptStage = useCallback((runId: number, end: AgentEndInfo) => {
     if (notifiedPromptRunIdRef.current === runId) return false;
     notifiedPromptRunIdRef.current = runId;
-    onAgentEnd?.({ aborted, subagentsActive });
+    onAgentEnd?.(end);
     return true;
   }, [onAgentEnd]);
 
@@ -1312,7 +1331,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     schedule(EVENT_STREAM_IDLE_GRACE_MS);
   }, [cancelEventStreamGrace, closeEvents, resumeAgentStage]);
 
-  const recoverUnconfirmedPrompt = useCallback(async (sid: string, runId: number) => {
+  const recoverUnconfirmedPrompt = useCallback(async (sid: string, runId: number, isCurrent: () => boolean) => {
     const submission = unconfirmedPromptsRef.current.get(runId);
     if (!submission?.ambiguous) return;
     if (submission.received) {
@@ -1336,26 +1355,25 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch {
       // No positive proof: return the submission with a warning, never retry it.
     }
-    if (promptRunIdRef.current !== runId || sessionIdRef.current !== sid
-      || unconfirmedPromptsRef.current.get(runId) !== submission) return;
+    if (!isCurrent() || unconfirmedPromptsRef.current.get(runId) !== submission) return;
     unconfirmedPromptsRef.current.delete(runId);
     if (received || submission.received) return;
+    // It never ran: claim the run's one notification before a parallel settlement calls it finished.
+    sdkAgentActiveRef.current = false;
+    notifyPromptStage(runId, agentEndInfo({ aborted: true }));
     restoreSubmission(submission.message, submission.images, submission.draftKey);
     addNotice({ type: "warning", message: t("chat.promptUnconfirmed") });
     if (historyRead) setMessages((prev) => prev.filter((msg) => msg !== submission.userMsg));
-  }, [addNotice, restoreSubmission, t]);
+  }, [addNotice, notifyPromptStage, restoreSubmission, t]);
 
-  const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId = promptRunIdRef.current, aborted = false, subagentsActive = false) => {
+  const finishPromptWithoutStream = useCallback(async (sid: string, runId: number, isCurrent: () => boolean, state?: AgentStateResponse) => {
     // Bail out before loadSession too: a stale finish for a previous run
     // must not overwrite the messages of the run currently streaming.
-    const isCurrent = () => promptRunIdRef.current === runId && sessionIdRef.current === sid;
     if (!isCurrent()) return;
     try {
-      if (sid) {
-        await recoverUnconfirmedPrompt(sid, runId);
-        if (!isCurrent()) return;
-        await loadSession(sid);
-      }
+      await recoverUnconfirmedPrompt(sid, runId, isCurrent);
+      if (!isCurrent()) return;
+      await loadSession(sid);
     } finally {
       if (!isCurrent()) return;
       const promptWasPending = rpcPromptPendingRef.current;
@@ -1364,9 +1382,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       sdkAgentActiveRef.current = false;
       optimisticUserMessageRef.current = null;
       const wasRunning = settleUiStage();
-      if (promptWasPending) notifyPromptStage(runId, aborted, subagentsActive);
-      else if (agentWasActive && wasRunning) onAgentEnd?.({ aborted, subagentsActive });
-      if (sid) scheduleEventStreamClose(sid);
+      const end = agentEndInfo({
+        ...(state?.lastRunAborted === undefined ? historyEndInfo(loadedHistoryRef.current.messages)
+          : { aborted: state.lastRunAborted, failed: state.lastRunFailed }),
+        subagentsActive: state?.subagentsActive,
+      });
+      if (promptWasPending) notifyPromptStage(runId, end);
+      else if (agentWasActive && wasRunning) onAgentEnd?.(end);
+      scheduleEventStreamClose(sid);
     }
   }, [loadSession, notifyPromptStage, onAgentEnd, recoverUnconfirmedPrompt, scheduleEventStreamClose, settleUiStage]);
 
@@ -1377,12 +1400,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     await delay(PROMPT_SETTLE_INITIAL_DELAY_MS);
     const deadline = Date.now() + PROMPT_SETTLE_MAX_MS;
     while (isCurrent() && Date.now() < deadline) {
+      const runStart = runStartRef.current;
+      const isFresh = () => isCurrent() && runStartRef.current === runStart;
       try {
         const snapshot = await fetchAgentState(sid);
-        if (!isCurrent()) return;
         if (!isAgentStateBusy(snapshot)) {
-          await finishPromptWithoutStream(sid, runId, snapshot.state?.lastRunAborted === true, snapshot.state?.subagentsActive === true);
-          return;
+          await finishPromptWithoutStream(sid, runId, isFresh, snapshot.state);
+          if (isFresh()) return;
         }
       } catch {
         // SSE remains the primary completion path.
@@ -1434,6 +1458,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // SSE is primary; status polling also settles runs whose terminal events were lost.
   const reconcileAgentState = useCallback(async (sid: string) => {
     if (!agentRunningRef.current || sessionIdRef.current !== sid) return;
+    // The server may not have a prompt whose POST is unsent or unanswered; one whose delivery
+    // stayed unconfirmed is settled by this read.
+    if (pendingPromptRef.current || unconfirmedPromptsRef.current.get(promptRunIdRef.current)?.ambiguous === false) return;
     const read = captureAgentRead(sid);
     try {
       const snapshot = await fetchAgentState(sid);
@@ -1446,7 +1473,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         sdkAgentActiveRef.current = Boolean(state?.isStreaming);
         rpcPromptPendingRef.current = Boolean(state?.isPromptRunning);
       } else if (agentRunningRef.current) {
-        await finishPromptWithoutStream(sid, read.runId, state?.lastRunAborted === true, state?.subagentsActive === true);
+        await finishPromptWithoutStream(sid, read.runId, read.isCurrent, state);
         // Read the full prompt only when recovering a missed completion.
         if (!state || !read.isCurrent()) return;
         const full = await fetchAgentState(sid, true);
@@ -1491,6 +1518,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (event.type === "session_ended" && event.sessionId === sessionIdRef.current) {
       endedSessionRef.current = sessionIdRef.current;
       setSessionEnded(true);
+      setSessionDeleted(event.deleted === true);
       setLoading(false);
       setError(null);
       localAppendSeqRef.current += 1;
@@ -1545,13 +1573,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         setToolClocks(endedToolClocks);
         setBashCommands(NO_BASH_COMMANDS); // Running ones are replayed next.
         if (event.isStreaming === true) {
+          runStartRef.current += 1;
           cancelEventStreamGrace();
           sdkAgentActiveRef.current = true;
           showAgentStage(handshakePhase(event.runningTools));
-        } else if (sid && !pendingPromptRef.current && !unconfirmedPromptsRef.current.has(promptRunIdRef.current)) {
+        } else if (sid) {
           // The run may have ended while the stream was down, its end sent to nobody:
-          // confirm now instead of at the next poll. Skipped while our prompt POST is unsent
-          // or in flight; the server may not have it yet.
+          // confirm now instead of at the next poll.
           void reconcileAgentState(sid);
         }
         break;
@@ -1559,6 +1587,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "agent_start":
         // Runs started by another tab/extensions also fence reads from the previous run.
         if (!rpcPromptPendingRef.current) promptRunIdRef.current += 1;
+        runStartRef.current += 1;
         cancelEventStreamGrace();
         sdkAgentActiveRef.current = true;
         showAgentStage({ kind: "waiting_model" });
@@ -1601,7 +1630,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           void loadSession(sid);
           scheduleEventStreamClose(sid);
         }
-        if (wasRunning) onAgentEnd?.({ aborted: event.aborted === true, subagentsActive: event.subagentsActive === true });
+        if (wasRunning) onAgentEnd?.(agentEndInfo(event));
         break;
       }
       case "prompt_done":
@@ -1612,7 +1641,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
           // Keep the optimistic message: an extension command's
           // pi.sendUserMessage() run starts after prompt_done, and its user
           // message_end must replace the command bubble (/x -> /skill:x).
-          const firstNotification = notifyPromptStage(runId, event.aborted === true, event.subagentsActive === true);
+          const firstNotification = notifyPromptStage(runId, agentEndInfo(event));
           if (!promptWasPending && !firstNotification) break;
 
           const sid = sessionIdRef.current;
@@ -1887,7 +1916,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         setPendingBash((pending) => ({
           id, command, startedAt: pending?.id === id ? pending.startedAt : startedAt,
-          excludeFromContext: excludeFromContext === true, liveOutput: stripAnsi(output),
+          excludeFromContext: excludeFromContext === true, liveOutput: output,
         }));
         break;
       }
@@ -1930,10 +1959,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (reconcileSid) {
       void reconcileAgentState(reconcileSid);
     } else {
-      if (reconcileSid === null) closeEvents();
       settleUiStage();
     }
-  }, [closeEvents, composerDraftKey, reconcileAgentState, restoreSubmission, settleUiStage]);
+  }, [composerDraftKey, reconcileAgentState, restoreSubmission, settleUiStage]);
 
   const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
     const trimmedMessage = message.trim();
@@ -2831,9 +2859,17 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return () => clearTimeout(t);
   }, [compactResult]);
 
-  // Pause notice expiry while hovered or focused.
+  // Pause notice expiry while hovered, focused by keyboard, or on a hidden page.
   // Resume the remaining time rather than restarting expiry.
   const [pausedNoticeId, setPausedNoticeId] = useState<string | null>(null);
+  const [pageHidden, setPageHidden] = useState(false);
+  useEffect(() => {
+    const update = () => setPageHidden(document.visibilityState === "hidden");
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  const dismissNotice = useCallback((id: string) => dispatchNotice({ type: "exit", id }), []);
   const noticeRemainingMsRef = useRef(NOTICE_VISIBLE_MS);
   const noticeOldestIdRef = useRef<string | null>(null);
 
@@ -2857,14 +2893,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         ? NOTICE_LINK_VISIBLE_MS
         : oldest.message.split("\n").length >= 3 ? NOTICE_LONG_VISIBLE_MS : NOTICE_VISIBLE_MS;
     }
-    if (noticeState.visible.some((notice) => notice.id === pausedNoticeId)) return;
+    if (pageHidden || noticeState.visible.some((notice) => notice.id === pausedNoticeId)) return;
     const started = Date.now();
-    const timer = setTimeout(() => dispatchNotice({ type: "mark_oldest_exiting" }), noticeRemainingMsRef.current);
+    const timer = setTimeout(() => dispatchNotice({ type: "exit", id: oldest.id }), noticeRemainingMsRef.current);
     return () => {
       clearTimeout(timer);
       noticeRemainingMsRef.current = Math.max(0, noticeRemainingMsRef.current - (Date.now() - started));
     };
-  }, [noticeState.visible, pausedNoticeId]);
+  }, [noticeState.visible, pageHidden, pausedNoticeId]);
 
   useEffect(() => {
     setSessionStatsOverride(null);
@@ -2878,7 +2914,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   return {
     // State
     data, loading, error, activeLeafId, messages, activeToolResults, toolClocks, bashCommands, entryIds, liveUserEntryIds, messageKeys, historyCursor, hasEarlierMessages, streamState,
-    agentRunning, sessionEnded, directImageRunning, modelNames, modelList, allModelList, providerNames, modelError, missingCwd: promptMissingCwd ?? modelsMissingCwd, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, thinkingLevelAfterSwitch, newSessionModel, toolPreset, thinkingLevel,
+    agentRunning, sessionEnded, sessionDeleted, directImageRunning, modelNames, modelList, allModelList, providerNames, modelError, missingCwd: promptMissingCwd ?? modelsMissingCwd, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, thinkingLevelAfterSwitch, newSessionModel, toolPreset, thinkingLevel,
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting,
     compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats,
@@ -2898,7 +2934,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior: sendStreamingPrompt, handleAbortCompaction, dismissCompactError,
     handleRecallQueue, handleStopCommand,
     handleBuiltinSlashCommand,
-    addNotice,
+    addNotice, dismissNotice,
     setNoticePaused: setPausedNoticeId,
     handleToolPresetChange, handleThinkingLevelChange, loadTools, loadSlashCommands, loadArgumentCompletions, setActiveLeafId, setData, setMessages, loadContext, isOlderPageRequested,
     scrollToBottom, scrollToLatest, scrollToMessage, syncFollowAfterReflow,

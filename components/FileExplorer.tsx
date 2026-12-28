@@ -262,11 +262,11 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
   const loadChildren = useCallback(async (force = false) => {
     if (loaded && !force) return;
     setLoading(true);
-    setLoadError(null);
     try {
       const entries = await fetchEntries(node.fullPath);
       setChildren(entries);
       setLoaded(true);
+      setLoadError(null);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -274,10 +274,10 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
     }
   }, [loaded, node.fullPath]);
 
-  // Re-fetch children when the tree refreshes and the directory is open; a folded one
-  // forgets its listing and loads afresh when opened again.
+  // Re-fetch children when the tree refreshes and the directory is open, also after a failed
+  // listing; a folded one forgets its listing and loads afresh when opened again.
   useEffect(() => {
-    if (refreshToken !== undefined && loaded) {
+    if (refreshToken !== undefined && (loaded || loadError)) {
       if (open) loadChildren(true);
       else setLoaded(false);
     }
@@ -509,6 +509,15 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
   );
 });
 
+/** The topmost file on screen in the search results: a folded folder hides its files. Without `expanded` all are open. */
+export function firstShownFile(nodes: readonly FileNode[], expanded?: ReadonlySet<string>): FileNode | undefined {
+  for (const node of nodes) {
+    if (!node.isDir) return node;
+    const file = !expanded || expanded.has(node.fullPath) ? firstShownFile(node.children ?? [], expanded) : undefined;
+    if (file) return file;
+  }
+}
+
 type OpenFileOptions = { sourceSessionId?: string | null; modeHint?: "diff"; cwd?: string; preview?: boolean };
 
 /**
@@ -592,6 +601,8 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState(false);
   const [searchExpanded, setSearchExpanded] = useState<Set<string>>(new Set());
+  // Enter came before the results: open the first file once they are in.
+  const openOnResultsRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const prevCwdRef = useRef<string | null>(null);
   const prevListModeRef = useRef(listMode);
@@ -610,6 +621,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   // Only a manual refresh forces a rebuild: run-time refreshKey bumps (up to 1/s)
   // would re-walk large repos; the index's 10 s TTL covers agent edits.
   useEffect(() => {
+    openOnResultsRef.current = false;
     const query = searchQuery.trim();
     if (!query) {
       setSearchMatches([]);
@@ -670,6 +682,17 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     });
     return buildSearchTree(searchMatches, { preserveOrder: true }).map(toFileNode);
   }, [cwd, searchMatches]);
+
+  const openFirstMatch = useCallback((expanded?: ReadonlySet<string>) => {
+    const file = firstShownFile(searchRoots, expanded);
+    if (file) onOpenFile(file.fullPath, file.name, { cwd, preview: true });
+  }, [cwd, onOpenFile, searchRoots]);
+  useEffect(() => {
+    if (searchLoading || !openOnResultsRef.current) return;
+    openOnResultsRef.current = false;
+    // New results open every folder holding a match; searchExpanded only follows in the next render.
+    openFirstMatch();
+  }, [openFirstMatch, searchLoading]);
 
   const gitStatusByPath = useMemo(() => new Map(
     gitFiles.map((status) => [normalizeFilePathSlashes(status.filePath), status]),
@@ -1007,14 +1030,25 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     }
 
     setLoading(cwdChanged);
-    setError(null);
+    if (cwdChanged) setError(null);
     let cancelled = false;
     fetchEntries(cwd)
-      .then((entries) => { if (!cancelled) setTree({ cwd, roots: entries }); })
+      .then((entries) => {
+        if (cancelled) return;
+        setTree({ cwd, roots: entries });
+        setError(null);
+      })
       .catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [cwd, refreshKey, treeRefreshKey, listMode]);
+
+  // Listings that failed offline load once the network is back.
+  useEffect(() => {
+    const refresh = () => setTreeRefreshKey((key) => key + 1);
+    window.addEventListener("online", refresh);
+    return () => window.removeEventListener("online", refresh);
+  }, []);
 
   // Docked beside an open file: open the folders down to it, once per file (a later collapse sticks).
   useEffect(() => {
@@ -1282,6 +1316,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
                 event.stopPropagation();
                 setSearchQuery("");
                 setSearchOpen(false);
+              } else if (event.key === "Enter" && !isImeComposing(event)) {
+                if (searchLoading) openOnResultsRef.current = true;
+                else openFirstMatch(searchExpanded);
               }
             }}
             placeholder={t("sidebar.searchFilesPlaceholder")}

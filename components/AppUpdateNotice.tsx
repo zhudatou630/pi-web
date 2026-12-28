@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
 import type { AppUpdateResponse } from "@/lib/api-types";
+import { fetchRunningVersion } from "./load-page-part";
 import { SettingsRow } from "./SettingsUi";
 
 export function AppUpdateNotice({ showCurrentVersion = false }: { showCurrentVersion?: boolean }) {
@@ -22,30 +23,20 @@ export function AppUpdateNotice({ showCurrentVersion = false }: { showCurrentVer
     let stopped = false;
     let pollTimer: ReturnType<typeof setTimeout>;
     const poll = async () => {
-      try {
-        const response = await fetch("/api/app-update?status=1", {
-          cache: "no-store",
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (response.ok) {
-          const result = await response.json() as AppUpdateResponse;
-          if (stopped) return;
-          if (!result.updating) {
-            // Compare with this page's build: `update` may already come from the new server.
-            if (result.currentVersion !== process.env.NEXT_PUBLIC_APP_VERSION) {
-              window.location.reload();
-              return;
-            }
-            requesting.current = false;
-            setError(t("appUpdate.notUpdated"));
-            setStatus("idle");
-            return;
-          }
-        }
-      } catch {
-        // The server is expected to be unavailable while restarting.
+      const running = await fetchRunningVersion();
+      if (stopped) return;
+      if (!running) {
+        pollTimer = setTimeout(() => { void poll(); }, 2000);
+        return;
       }
-      if (!stopped) pollTimer = setTimeout(() => { void poll(); }, 2000);
+      // Compare with this page's build: `update` may already come from the new server.
+      if (running !== process.env.NEXT_PUBLIC_APP_VERSION) {
+        window.location.reload();
+        return;
+      }
+      requesting.current = false;
+      setError(t("appUpdate.notUpdated"));
+      setStatus("idle");
     };
     void poll();
     return () => {

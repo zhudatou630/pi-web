@@ -54,9 +54,12 @@ const WEB_SEARCH_TITLE_KINDS = new Set(["search", "fetch"]);
 const MOVE_TARGET_KEYS = ["destination", "Destination", "DestinationPath", "TargetPath", "NewPath", "newPath", "to", "To", "file_path", "path", "Path", "AbsolutePath"] as const;
 const DELETE_TARGET_KEYS = ["file_path", "path", "Path", "AbsolutePath", "TargetFile"] as const;
 
+/** A bridge's catch-all tool (`<source>_tool`), which names its action in its arguments. */
+const BRIDGE_TOOL = /^[a-z][a-z0-9]*_tool$/;
+
 /** Target path for a catch-all bridge (`*_tool`) move or delete call; supports both normalized and legacy keys. */
 export function bridgeMutationPath(toolName: string, input: Record<string, unknown> | undefined): string | null {
-  if (!input || !/^[a-z][a-z0-9]*_tool$/.test(toolName)) return null;
+  if (!input || !BRIDGE_TOOL.test(toolName)) return null;
   const kind = input.kind;
   const keys = kind === "move" ? MOVE_TARGET_KEYS : kind === "delete" ? DELETE_TARGET_KEYS : null;
   if (!keys) return null;
@@ -154,4 +157,9 @@ export function toolPresentation(toolName: string, input?: Record<string, unknow
     return { label: input.title, source: match[1], as: ACP_KIND_AS[String(input.kind)] ?? toolName };
   }
   return { label: displayToolName(toolName), as: toolName };
+}
+
+/** The arguments toolPresentation() reads, for sending a call without the rest. */
+export function toolPresentationInput(toolName: string, input?: Record<string, unknown>): Record<string, unknown> | undefined {
+  return BRIDGE_TOOL.test(toolName) ? { title: input?.title, kind: input?.kind } : undefined;
 }

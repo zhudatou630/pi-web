@@ -14,6 +14,8 @@ import {
 } from "@/lib/session-reader";
 import { getRpcSession, getSubagentRun, getRunningRpcSessionIds, getRpcSessionInfos, evictRpcSessionIfDiskAhead, renameRpcSession } from "@/lib/rpc-manager";
 import { projectTreeForResponse } from "@/lib/project-tree";
+import { getSessionFirstMessagePreview } from "@/lib/session-display-title";
+import { sessionTitleSource } from "@/lib/session-fork";
 import { computeSessionTotalActiveMs } from "@/lib/session-timing";
 import { computeSessionStats } from "@/lib/session-stats";
 import { computeSessionContextUsage } from "@/lib/session-context-usage";
@@ -79,8 +81,6 @@ export async function GET(
     const header = sm.getHeader();
     const contextUsage = liveRpc?.inner?.getContextUsage?.()
       ?? await computeSessionContextUsage(sm, leafId);
-    const firstUserEntry = entries.find((entry) => entry.type === "message" && entry.message.role === "user");
-    const firstUserMessage = firstUserEntry?.type === "message" ? firstUserEntry.message : undefined;
 
     let modified = header?.timestamp ?? new Date().toISOString();
     try { modified = statSync(filePath).mtime.toISOString(); } catch { /* use header timestamp */ }
@@ -102,12 +102,7 @@ export async function GET(
       created: header.timestamp,
       modified,
       messageCount: stats.totalMessages,
-      firstMessage: firstUserMessage
-        ? (() => {
-            const c = (firstUserMessage as { content: unknown }).content;
-            return typeof c === "string" ? c : (Array.isArray(c) ? (c.find((b: { type: string }) => b.type === "text") as { text: string } | undefined)?.text ?? "" : "") || "(no messages)";
-          })()
-        : "(no messages)",
+      firstMessage: getSessionFirstMessagePreview(sessionTitleSource(sm).firstMessage || "(no messages)"),
       parentSessionId,
       ...(subagent
         ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: activeSubagent?.status ?? subagent.status } }

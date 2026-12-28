@@ -147,11 +147,12 @@ async function resolveUncachedProject(cwd: string, cache: ReturnType<typeof getP
       cache.set(cwd, { info, expiresAt: Date.now() + PROJECT_CACHE_TTL_MS });
       return info;
     }
-    const out = await runGit(cwd, [
-      "rev-parse", "--path-format=absolute",
-      "--git-common-dir", "--git-dir", "--show-toplevel",
-      "--abbrev-ref", "HEAD",
-    ]);
+    const pathArgs = ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir", "--show-toplevel"];
+    const out = await runGit(cwd, [...pathArgs, "--abbrev-ref", "HEAD"]).catch(async (error: { stderr?: string }) => {
+      // Before the first commit HEAD names a branch but no revision, which fails the whole run.
+      if (!error.stderr?.includes("ambiguous argument 'HEAD'")) throw error;
+      return `${await runGit(cwd, pathArgs)}\n${await runGit(cwd, ["symbolic-ref", "--short", "HEAD"])}`;
+    });
     const [commonDirRaw, gitDirRaw, toplevelRaw, ref] = out.split("\n").map((l) => l.trim());
     // Only the first three lines are paths — `ref` is a branch name and must
     // keep its forward slashes (`feature/foo`).

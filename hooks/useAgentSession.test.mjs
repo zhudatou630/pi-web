@@ -157,6 +157,25 @@ test("transcript identity and pane-local bounded notice deduplication", () => {
   assert.deepEqual(state.visible.map(({ id }) => id), ["b", "c", "d", "e", "f"]);
 });
 
+test("the notice countdown waits on a hidden page and survives closing another notice", async (t) => {
+  const f = await opened(t);
+  const show = (visibilityState) => { f.document.visibilityState = visibilityState; f.document.dispatchEvent(new Event("visibilitychange")); return f.flush(); };
+  const shown = () => f.get().notices.filter(({ exiting }) => !exiting).map(({ message }) => message);
+  for (const id of ["a", "b", "c"]) f.get().addNotice({ id, message: id });
+  await f.flush();
+  await f.flush(3000);
+  await show("hidden"); await f.flush(60_000); await show("visible");
+  assert.deepEqual(shown(), ["a", "b", "c"]);
+  f.get().dismissNotice("b"); await f.flush();
+  assert.deepEqual(shown(), ["a", "c"]);
+  await f.flush(180);
+  assert.deepEqual(f.get().notices.map(({ id }) => id), ["a", "c"]);
+  await f.flush(1999);
+  assert.deepEqual(shown(), ["a", "c"]);
+  await f.flush(1);
+  assert.deepEqual(shown(), ["c"]);
+});
+
 test("all handshakes reload persisted steps and clear stale partials", async (t) => {
   const f = await opened(t), reads = f.count("history"), tools = [{ id: "c1", name: "bash" }];
   const partial = { ...assistant(), content: [{ type: "text", text: "stale" }] };
@@ -193,7 +212,7 @@ test("a reconnect settles a run that ended offline at once; an older read never 
   f.transcript(final); f.server.history = () => Response.json(f.server.snapshot);
   f.ready(); await f.flush();
   assert.equal(f.get().agentRunning, false);
-  assert.deepEqual(f.ends, [{ aborted: false, subagentsActive: false }]);
+  assert.deepEqual(f.ends, [{ aborted: false, failed: false, subagentsActive: false }]);
   held.resolve(old); await f.flush();
   assert.deepEqual(f.get().messages, final);
 });
@@ -260,11 +279,11 @@ test("first agent_end only ends the turn; retry and both compaction spellings pr
   f.emit(evt("agent_settled")); assert.deepEqual(f.ends, []);
   f.emit(evt("prompt_done")); f.emit(evt("prompt_done"));
   assert.equal(f.get().agentRunning, false);
-  assert.deepEqual(f.ends, [{ aborted: false, subagentsActive: false }]);
+  assert.deepEqual(f.ends, [{ aborted: false, failed: false, subagentsActive: false }]);
   assert.equal(f.source.readyState, 1, "idle grace starts only after logical completion");
 });
 
-for (const outcome of ["busy", "aborted", "children", "run", "session", "unmount", "http", "network"]) test(`reconcile from a missed terminal event: ${outcome}`, async (t) => {
+for (const outcome of ["busy", "aborted", "failed", "children", "run", "session", "unmount", "http", "network"]) test(`reconcile from a missed terminal event: ${outcome}`, async (t) => {
   const f = await opened(t), pending = Promise.withResolvers();
   f.server.agent = (full) => full ? Response.json(status({ systemPrompt: "updated" })) : pending.promise;
   f.emit(evt("agent_start")); f.emit(evt("compaction_start")); f.online();
@@ -274,16 +293,126 @@ for (const outcome of ["busy", "aborted", "children", "run", "session", "unmount
   if (outcome === "session") f.get().sessionIdRef.current = "other";
   if (outcome === "unmount") f.view.stop();
   if (outcome === "network") pending.reject(new Error("offline"));
-  else pending.resolve(outcome === "http" ? error("unavailable") : Response.json(status({ isPromptRunning: outcome === "busy", contextUsage: usage(3), lastRunAborted: outcome === "aborted", subagentsActive: outcome === "children" })));
+  else pending.resolve(outcome === "http" ? error("unavailable") : Response.json(status({ isPromptRunning: outcome === "busy", contextUsage: usage(3), lastRunAborted: outcome === "aborted", lastRunFailed: outcome === "failed", subagentsActive: outcome === "children" })));
   await f.flush();
-  const idle = ["aborted", "children"].includes(outcome), accepted = idle || outcome === "busy";
+  const idle = ["aborted", "failed", "children"].includes(outcome), accepted = idle || outcome === "busy";
   assert.equal(f.get().agentRunning, !idle);
   assert.equal(f.get().isCompacting, !accepted);
   assert.deepEqual(f.get().contextUsage, accepted ? usage(3) : null);
   assert.equal(f.count("agent"), idle ? 2 : 1);
-  assert.deepEqual(f.ends, idle ? [{ aborted: outcome === "aborted", subagentsActive: outcome === "children" }] : []);
+  assert.deepEqual(f.ends, idle ? [{ aborted: outcome === "aborted", failed: outcome === "failed", subagentsActive: outcome === "children" }] : []);
   assert.equal(f.get().systemPrompt, idle ? "updated" : null);
   if (idle) { f.ready(); f.emit(evt("message_end", { message: assistant() })); assert.deepEqual(f.get().messages, []); }
+});
+
+test("an idle read cannot end a prompt whose POST is unanswered", async (t) => {
+  const f = await opened(t), post = Promise.withResolvers();
+  f.server.status = status({ lastRunFailed: true });
+  f.server.command = () => post.promise;
+  const sending = f.get().handleSend("keep me"); await f.flush();
+  f.online(); await f.flush(15_000); f.ready(); await f.flush();
+  assert.equal(f.get().agentRunning, true); assert.deepEqual(f.ends, []);
+  post.resolve(reply({})); await sending;
+  f.emit(evt("agent_start")); f.emit(evt("agent_settled")); f.emit(evt("prompt_done"));
+  assert.deepEqual(f.ends.map((end) => end.failed), [false]);
+});
+
+for (const [during, text] of [["state", "hello"], ["history", "hello"], ["settlement poll", "/command"]]) test(`a run start voids an older idle read: ${during}`, async (t) => {
+  const f = await opened(t), held = Promise.withResolvers();
+  await f.get().handleSend(text); // Its prompt_done is lost, so a new run keeps this run id.
+  f.server.status = status({ lastRunFailed: true });
+  if (during === "history") f.server.history = () => held.promise.then(() => Response.json(f.server.snapshot));
+  else f.server.agent = () => held.promise.then(() => Response.json(f.server.status));
+  if (during === "settlement poll") await f.flush(800); else { f.online(); await f.flush(); }
+  f.emit(evt("agent_start"));
+  held.resolve(); await f.flush();
+  assert.equal(f.get().agentRunning, true); assert.deepEqual(f.ends, []);
+  if (during === "settlement poll") { await f.flush(600); assert.equal(f.ends.length, 1, "it keeps polling with fresh reads"); }
+});
+
+test("a run start voids an older delivery check, which leaves the prompt to the next one", async (t) => {
+  const f = await opened(t), held = Promise.withResolvers();
+  f.server.command = () => { throw new TypeError("offline"); };
+  await f.get().handleSend("keep me");
+  f.server.history = (url) => url.searchParams.has("force") ? held.promise : Response.json(f.server.snapshot);
+  f.online(); await f.flush();
+  f.ready({ isStreaming: true });
+  held.resolve(Response.json(f.server.snapshot)); await f.flush();
+  assert.deepEqual(f.restored, []); assert.deepEqual(f.ends, []); assert.equal(f.get().agentRunning, true);
+  f.server.history = () => Response.json(f.server.snapshot);
+  f.online(); await f.flush(); assertRestored(f);
+});
+
+test("parallel settlements of a returned prompt report one end, never a finished task", async (t) => {
+  const f = await opened(t), held = Promise.withResolvers();
+  f.server.status = status({ lastRunAborted: false, lastRunFailed: false });
+  f.server.command = () => { throw new TypeError("offline"); };
+  await f.get().handleSend("keep me");
+  let reloads = 0;
+  f.server.history = (url) => !url.searchParams.has("force") && ++reloads === 1 ? held.promise : Response.json(f.server.snapshot);
+  f.online(); await f.flush(); assertRestored(f);
+  f.ready(); await f.flush(); // Settles first, without the record of the returned prompt.
+  held.resolve(Response.json(f.server.snapshot)); await f.flush(800);
+  assert.equal(f.get().agentRunning, false); assertRestored(f);
+  assert.deepEqual(f.ends, [{ aborted: true, failed: false, subagentsActive: false }]);
+});
+
+for (const [server, state] of [["no runtime", undefined], ["a runtime that ran nothing", {}]]) for (const [name, last, aborted, failed] of [
+  ["error", { ...assistant(), stopReason: "error", errorMessage: "quota" }, false, true],
+  ["abort text", { ...assistant(), stopReason: "error", errorMessage: "Request was aborted." }, true, true],
+  ["finished", { ...assistant(), stopReason: "stop" }, false, false],
+  ["cut off in a tool", { ...assistant(), stopReason: "toolUse" }, true, false],
+  ["no reply", user("next", 3), true, false],
+]) test(`the history tells how the run ended: ${server}, ${name}`, async (t) => {
+  const f = await opened(t);
+  f.server.status = status(state);
+  f.emit(evt("agent_start"));
+  f.transcript([user(), { ...assistant(), stopReason: "stop" }, last]);
+  f.online(); await f.flush();
+  assert.equal(f.get().agentRunning, false);
+  assert.deepEqual(f.ends, [{ aborted, failed, subagentsActive: false }]);
+});
+
+test("terminal events carry a failed run to the page", async (t) => {
+  const f = await opened(t);
+  f.emit(evt("agent_start")); f.emit(evt("agent_settled", { failed: true }));
+  await f.get().handleSend("hello"); f.emit(evt("prompt_done", { failed: true }));
+  assert.deepEqual(f.ends.map((end) => end.failed), [true, true]);
+});
+
+test("only a reader who scrolled up asks for history down to the loaded end", async (t) => {
+  const f = await opened(t, {}, (f) => f.transcript([user("1"), user("2")]));
+  const anchor = () => f.requests.filter((r) => r.kind === "history").at(-1).url.searchParams.get("anchor");
+  f.emit(evt("agent_start")); f.emit(evt("message_end", { message: assistant() })); f.emit(evt("agent_end"));
+  assert.equal(anchor(), null);
+  f.get().isNearBottomRef.current = false; f.emit(evt("agent_end"));
+  assert.equal(anchor(), "2", "the last persisted entry, not the live tail");
+});
+
+test("an unsent prompt keeps an existing session reconnecting; a draft without a session opens no stream", async (t) => {
+  const f = await opened(t);
+  f.source.onerror();
+  const sending = f.get().handleSend("keep me"); await f.flush();
+  f.source.onerror(); await sending; f.view.flush();
+  assertRestored(f); assert.equal(f.get().agentRunning, false); assert.deepEqual(f.commands(), []);
+  const count = f.sources.length;
+  await f.flush(1000); assert.equal(f.sources.length, count + 1);
+  f.ready(); f.view.stop();
+
+  f.server.create = () => { throw new TypeError("offline"); };
+  const fresh = draft(f); await fresh.result.handleSend("keep me"); await f.flush(5000);
+  assert.equal(f.sources.length, count + 1);
+});
+
+test("a session deleted elsewhere ends read-only on the reconnect that reports it", async (t) => {
+  const f = await opened(t, {}, (f) => f.transcript([user()])), { messages } = f.get();
+  f.server.history = () => error("gone", {}, 404);
+  f.source.onerror(); await f.flush(1000);
+  f.emit(evt("session_ended", { sessionId: f.sid, deleted: true }));
+  const count = f.sources.length; await f.flush(5000);
+  assert.equal(f.sources.length, count);
+  assert.equal(f.get().sessionEnded && f.get().sessionDeleted, true);
+  assert.equal(f.get().messages, messages);
 });
 
 for (const edge of ["same run", "new run", "session", "unmount", "404"]) test(`agent_end live reload fence: ${edge}`, async (t) => {
@@ -356,8 +485,12 @@ test("nested bash events keep codemode as the live step and still notify file ch
 test("tool progress batches one paint, preserves labels and elapsed clocks, and drops completed or disconnected tools", async (t) => {
   const f = await opened(t);
   const tool = (suffix, id, props) => evt(`tool_execution_${suffix}`, { toolCallId: id, toolName: "bash", ...props });
+  const start = toClientAgentEvent(tool("start", "a", { toolName: "agy_tool", args: { title: "pi agent: review", kind: "other", prompt: "long" } }));
+  f.ready({ isStreaming: true }); f.emit(start);
+  assert.deepEqual(f.get().agentPhase.tools.map((v) => v.label), ["pi agent: review"]);
+  // A reconnect mid-call names the tool first, then replays its start.
   f.ready({ isStreaming: true, runningTools: [{ id: "a", name: "agy_tool" }] });
-  f.emit(tool("start", "a", { toolName: "agy_tool", args: { title: "pi agent: review", kind: "other" } })); f.emit(tool("start", "b"));
+  f.emit({ ...start, elapsedMs: 5 }); f.emit(tool("start", "b"));
   assert.deepEqual(f.get().agentPhase.tools.map((v) => v.label), ["pi agent: review", "bash"]);
   for (const [id, value] of [["p", "old"], ["b", "ended"], ["p", "latest"], ["c", "other"]]) f.emit(tool("update", id, { partialResult: { content: [value] } }));
   f.emit(tool("end", "b", { durationMs: 215 })); assert.equal(f.frames.size, 1); assert.equal(f.get().activeToolResults.size, 0);
@@ -586,7 +719,7 @@ for (const outcome of ["none", "old entry", "new entry", "previous SSE append", 
   else if (["new entry", "queue before reply", "user SSE"].includes(outcome)) assert.deepEqual(f.restored, []);
   else { assertRestored(f, "keep me", [image]); assert.equal(f.get().notices.at(-1).type, "warning"); }
   assert.equal(f.commands().filter((cmd) => cmd.type === "prompt").length, 1);
-  if (outcome === "none") assert.deepEqual(f.get().messages, []);
+  if (outcome === "none") { assert.deepEqual(f.get().messages, []); assert.deepEqual(f.ends.map((end) => end.aborted), [true], "an undelivered prompt is no finished task"); }
 });
 
 for (const edge of ["queued", "delivered", "new run"]) test(`queued ACK rolls back only its own optimistic bubble: ${edge}`, async (t) => {
@@ -892,7 +1025,7 @@ test("completion always refreshes AppShell, but only a settled, non-aborted run 
   f.document.documentElement.classList = { toggle() {} };
   f.document.querySelectorAll = () => [{ removeAttribute() {} }];
   f.document.querySelector = () => null;
-  const notification = class { static permission = "granted"; constructor(title) { notified.push(title); } };
+  const notification = class { static permission = "granted"; constructor(title, { body }) { notified.push([title, body]); } };
   f.window.Notification = globalThis.Notification = notification;
   t.after(() => { delete globalThis.Notification; });
   const session = { id: f.sid, cwd: f.cwd, name: "Task", firstMessage: "Hello" };
@@ -912,15 +1045,17 @@ test("completion always refreshes AppShell, but only a settled, non-aborted run 
   const onAgentEnd = t.mock.fn(chat.onAgentEnd);
   const view = hooks.renderHook(ChatWindow, { ...chat, onAgentEnd, playDoneSound });
   f.cleanup(view); f.ready(); await f.flush();
-  for (const end of [{ aborted: true }, { subagentsActive: true }, {}]) {
+  let expected = 0;
+  for (const end of [{ aborted: true, failed: true }, { subagentsActive: true }, {}, { failed: true }]) {
     const refresh = sidebar().refreshKey;
     f.emit(evt("agent_start")); f.emit(evt("agent_settled", end)); app.flush();
     assert.equal(sidebar().refreshKey, refresh + 1);
-    assert.deepEqual(onAgentEnd.mock.calls.at(-1).arguments[1], { aborted: !!end.aborted, subagentsActive: !!end.subagentsActive });
-    const expected = Object.keys(end).length ? 0 : 1;
+    assert.deepEqual(onAgentEnd.mock.calls.at(-1).arguments[1], { aborted: !!end.aborted, failed: !!end.failed, subagentsActive: !!end.subagentsActive });
+    if (!end.aborted && !end.subagentsActive) expected += 1;
     assert.equal(playDoneSound.mock.callCount(), expected);
     assert.equal(notified.length, expected);
   }
+  assert.deepEqual(notified, [["Task", "i18n.taskFinished"], ["Task", "i18n.taskFailed"]]);
   const { onForkSession } = findElement(app.result, (p) => p.onToggleCacheKeepalive);
   f.emit(evt("session_ended", { sessionId: f.sid })); app.flush();
   onForkSession(); await f.flush(); app.flush();

@@ -8,7 +8,7 @@ const {
   ChatInput, buildSlashCommandLayout, canRecoverNativePaste, composerKeyIntent, focusTextareaEnd, measureComposerTextarea, moveListboxIndex,
   selectPromptImageFiles, scrollTextareaCaretIntoView, ModelErrorBanner, ModelScopeWarningBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming,
   compressImageFile, filterSlashCommands, getSlashArgumentTarget, isCurrentSlashArgumentSnapshot, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages,
-  isExactSlashCommand, modelSupportsImageInput, prependImageMentions, readPromptImageFile, replaceLinksWithMarkdown, shouldCompressImageFile,
+  isExactSlashCommand, modelSupportsImageInput, pastedFiles, prependImageMentions, transcriptPageStep, readPromptImageFile, replaceLinksWithMarkdown, shouldCompressImageFile,
 } = await jitiJsx.import("@/components/ChatInput.tsx");
 const { BranchTreeList } = await jitiJsx.import("@/components/BranchNavigator.tsx");
 const { ModelSelector } = await jitiJsx.import("@/components/ModelSelector.tsx");
@@ -306,6 +306,25 @@ test("names both delivery shortcuts on the run-time send button", () => {
   } finally {
     clearDraft(draftKey);
   }
+});
+
+test("an unanswered extension question keeps the draft and disables Send, never Stop", (t) => {
+  const draftKey = "test:question-waiting";
+  setDraft(draftKey, { value: "my answer", images: [] });
+  t.after(() => clearDraft(draftKey));
+  const button = (html, label) => html.match(new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`))[0];
+  const run = { onSteer() {}, onFollowUp() {}, isStreaming: true, questionWaiting: true };
+  for (const props of [run, { ...run, onFollowUp: undefined }, { questionWaiting: true }]) {
+    const html = renderInput({ draftKey, ...props });
+    assert.match(html, />my answer<\/textarea>/);
+    const send = button(html, props.onSteer && !props.onFollowUp ? "Steer" : "Send");
+    assert.match(send, /title="Answer the question above first"/);
+    assert.match(send, /disabled=""/);
+    if (props.isStreaming) assert.doesNotMatch(button(html, "Stop"), /disabled|inert/);
+  }
+  // Without a draft the slot is Stop as usual; a custom() panel alone holds nothing.
+  assert.doesNotMatch(button(renderInput(run), "Stop"), /disabled/);
+  assert.doesNotMatch(button(renderInput({ ...run, draftKey, questionWaiting: false, extensionUiWaiting: true }), "Send"), /disabled/);
 });
 
 test("renders the upstream model error", () => {
@@ -978,6 +997,26 @@ test("a phone sends on Enter only once Enter is chosen there; Settings shows the
   assert.equal(getStoredSendKey(), "enter");
   const enterOnPhone = composerKeyIntent({ key: "Enter", shiftKey: false, nativeEvent: { isComposing: false } }, effectiveSendKey(getStoredSendKey(), true), false, 200);
   assert.equal(enterOnPhone.send, true);
+});
+
+test("a paste attaches its files; beside text only images", () => {
+  const image = { type: "image/png" }, pdf = { type: "application/pdf" };
+  const paste = (files, text = "") => pastedFiles({
+    items: [{ kind: "string", type: "text/plain" }, ...files.map((file) => ({ kind: "file", getAsFile: () => file }))], getData: () => text,
+  });
+  assert.deepEqual(paste([pdf]), [pdf]);
+  assert.deepEqual(paste([image, pdf, null]), [image, pdf]);
+  assert.deepEqual(paste([image, pdf], "cells"), [image]);
+  assert.deepEqual(paste([pdf], "cells"), []);
+});
+
+test("page keys scroll the transcript unless modified or the draft overflows", () => {
+  const step = (event, scrollHeight = 24) => transcriptPageStep({ key: "PageUp", currentTarget: { scrollHeight, clientHeight: 24 }, ...event });
+  assert.equal(step(), -1);
+  assert.equal(step({ key: "PageDown" }), 1);
+  assert.equal(step({ key: "ArrowUp" }), 0);
+  for (const modifier of ["shiftKey", "ctrlKey", "metaKey", "altKey"]) assert.equal(step({ [modifier]: true }), 0);
+  assert.equal(step({}, 25), 0);
 });
 
 test("native paste recovery leaves edits, a detached textarea and prevented paste alone", () => {

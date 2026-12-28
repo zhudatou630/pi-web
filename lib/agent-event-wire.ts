@@ -1,5 +1,7 @@
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { stripAnsi } from "./ansi";
 import { projectContentBlockForBrowser, projectMessageForBrowser } from "./normalize";
+import { toolPresentationInput } from "./tool-names";
 import { withoutRepeatedToolDetails } from "./tool-result-display";
 
 export interface AgentEventLike {
@@ -69,6 +71,13 @@ function toolCallMetadata(
   return id !== null && toolName !== null ? { id, toolName } : null;
 }
 
+/** What the card of a running `!` command shows: its last 20 lines, trailing blank ones aside. */
+function liveBashOutput(output: string): string {
+  const lines = stripAnsi(output).split("\n");
+  const end = lines.findLastIndex(Boolean) + 1;
+  return lines.slice(Math.max(0, end - 20), end).join("\n");
+}
+
 /** A `message_start` / `message_end` for a transcript system message (prompt and tool loadout). */
 export function isSystemMessageEvent(event: AgentEventLike): boolean {
   return (event.type === "message_start" || event.type === "message_end")
@@ -132,6 +141,13 @@ export function toClientAgentEvent(
     } as ClientMessageUpdateEvent;
   }
 
+  // The reply's tool call already brought the arguments; a `write` holds the whole file.
+  if (event.type === "tool_execution_start") {
+    const { args, ...start } = event;
+    const input = toolPresentationInput(event.toolName as string, args as Record<string, unknown> | undefined);
+    return input ? { ...start, args: input } : start;
+  }
+
   if (event.type === "tool_execution_update") {
     return {
       type: "tool_execution_update",
@@ -142,9 +158,13 @@ export function toClientAgentEvent(
   }
 
   if (event.type === "tool_execution_end") {
-    const result = withoutRepeatedToolDetails(event.toolName, event.result);
-    return result === event.result ? event : { ...event, result };
+    // The page takes the result from the tool result's message_end.
+    const { result: _result, ...end } = event;
+    void _result;
+    return end;
   }
+
+  if (event.type === "bash_output") return { ...event, output: liveBashOutput((event as BashOutputEvent).output) };
 
   if (event.type === "agent_end") return { type: "agent_end" };
   return event;

@@ -7,6 +7,7 @@ import { notificationIconUrl } from "./app-identity";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { enLocale } from "./i18n/messages/en";
 import { zhCNLocale } from "./i18n/messages/zh-CN";
+import type { MessageKey } from "./i18n/types";
 import { getAgentDir } from "./session-reader";
 
 export interface PushSubscriptionRecord {
@@ -47,8 +48,7 @@ export interface WebPushNotifier {
   getVapidPublicKey: () => string;
   addSubscription: (subscription: PushSubscriptionRecord) => void;
   removeSubscription: (endpoint: string) => void;
-  /** `sessionName` titles the notification; without one it reads "Session complete". */
-  notifySessionComplete: (sessionId: string, sessionName?: string) => Promise<void>;
+  notifySessionComplete: (sessionId: string, title: string, failed: boolean) => Promise<void>;
   /** Any notification: text per subscriber locale, the page a click opens, a tag that replaces earlier ones. */
   notify: (
     build: (locale: string) => { title: string; body: string },
@@ -134,13 +134,8 @@ function pushStatusCode(error: unknown): number | undefined {
  * Locale lookup for push payloads. The browser reports its UI locale when it
  * subscribes; unknown locales fall back to English.
  */
-export function localeText(locale: string, key: "sessionComplete" | "taskFinished"): string {
-  if (locale === "zh-CN") {
-    const message = zhCNLocale.messages[key === "sessionComplete" ? "i18n.sessionComplete" : "i18n.taskFinished"];
-    if (message) return message;
-  }
-  const message = enLocale.messages[key === "sessionComplete" ? "i18n.sessionComplete" : "i18n.taskFinished"];
-  return message ?? (key === "sessionComplete" ? "Session complete" : "Task finished.");
+export function localeText(locale: string, key: MessageKey): string {
+  return (locale === "zh-CN" ? zhCNLocale : enLocale).messages[key];
 }
 
 export function createWebPushNotifier(environment: WebPushEnvironment): WebPushNotifier {
@@ -171,10 +166,10 @@ export function createWebPushNotifier(environment: WebPushEnvironment): WebPushN
       state.subscriptions = next;
       saveState();
     },
-    async notifySessionComplete(sessionId, sessionName) {
+    async notifySessionComplete(sessionId, title, failed) {
       await this.notify((locale) => ({
-        title: sessionName ?? localeText(locale, "sessionComplete"),
-        body: localeText(locale, "taskFinished"),
+        title,
+        body: localeText(locale, failed ? "i18n.taskFailed" : "i18n.taskFinished"),
       }), `/?session=${encodeURIComponent(sessionId)}`, `pi-session-complete:${sessionId}`);
     },
     async notify(build, url, tag, options) {
@@ -227,9 +222,9 @@ export function removeSubscription(endpoint: string): Promise<void> {
   return getNotifier().then((notifier) => notifier.removeSubscription(endpoint));
 }
 
-export async function notifySessionComplete(sessionId: string, sessionName?: string): Promise<void> {
+export async function notifySessionComplete(sessionId: string, title: string, failed: boolean): Promise<void> {
   const notifier = await getNotifier();
-  await notifier.notifySessionComplete(sessionId, sessionName);
+  await notifier.notifySessionComplete(sessionId, title, failed);
 }
 
 export async function sendNotification(

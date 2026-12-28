@@ -17,6 +17,7 @@ const { cacheSessionPath, invalidateSessionPathCache, invalidateSessionListCache
 
 const { GET, PATCH: bulkPatch, DELETE } = await jiti.import("./route.ts");
 const { AgentSessionWrapper } = await jiti.import("@/lib/rpc-manager.ts");
+const { GET: events } = await jiti.import("../agent/[id]/events/route.ts");
 const { updateSidebarState, readSidebarState, getSidebarStatePath } = await jiti.import("@/lib/sidebar-state.ts");
 const { readSessionFileRecord } = await jiti.import("@/lib/session-delete.ts");
 const { listSessionFamilies, isFamilyArchived } = await jiti.import("@/lib/session-family.ts");
@@ -40,11 +41,11 @@ function makeSessionAgentDir(t, ids = []) {
   return dir;
 }
 const params = (id) => ({ params: Promise.resolve({ id }) });
-function transcript(t, id, count, fn, alternating = false) {
+function transcript(t, id, count, fn, alternating = false, firstPadding = "") {
   const cwd = makeSessionAgentDir(t, [id]);
   const timestamp = new Date(1000).toISOString();
   const entries = Array.from({ length: count }, (_, i) => ({
-    type: "message", id: `e${i}`, parentId: i ? `e${i - 1}` : null, timestamp, message: alternating && i % 2 ? { role: "assistant", content: [{ type: "text", text: `message ${i}` }], timestamp: i } : { role: "user", content: `message ${i}`, timestamp: i },
+    type: "message", id: `e${i}`, parentId: i ? `e${i - 1}` : null, timestamp, message: alternating && i % 2 ? { role: "assistant", content: [{ type: "text", text: `message ${i}` }], timestamp: i } : { role: "user", content: `message ${i}${i ? "" : firstPadding}`, timestamp: i },
   }));
   cacheSessionPath(id, writeJsonl(join(cwd, "sessions", id + ".jsonl"), [{ type: "session", version: 3, id, cwd, timestamp }, ...entries]));
   return fn((route, suffix = "") => route(jsonReq(`/api/sessions/${id}${suffix}`, "GET"), params(id)));
@@ -62,6 +63,12 @@ test("detail bounds the tail but keeps full stats, and idle state has no state p
   }
   assert.deepEqual(await readJson(await get(state, "/state")), [200, { running: false }]);
 }));
+
+test("detail sends the first prompt as a title, and tail=1 one message", (t) => transcript(t, "title-test", 30, async (get) => {
+  const [, data] = await readJson(await get(detail, "?tail=1&deferThinking=1&deferMedia=1"));
+  assert.equal(data.info.firstMessage, "message 0".padEnd(500, "x"));
+  assert.equal(data.context.messages.length, 1);
+}, false, "x".repeat(50_000)));
 
 test("context pages before the boundary without repeating it and stops at the root", (t) => transcript(t, "context-test", 100, async (get) => {
   const page = async (query) => {
@@ -249,6 +256,11 @@ test("single and bulk root deletion cascade subagent families, reparent forks, a
     assert.equal(result.ok, true);
     assert.deepEqual(new Set(result.deletedSessionIds), new Set(["root", "child", "nested", "child-fork"]));
     for (const path of [root, child, nested, childFork]) await assert.rejects(readFile(path), { code: "ENOENT" });
+    const stream = (id) => events(new Request(`http://localhost/api/agent/${id}/events`), { params: Promise.resolve({ id }) });
+    for (const id of ["root", "nested"]) {
+      assert.equal(await (await stream(id)).text(), `data: ${JSON.stringify({ type: "session_ended", sessionId: id, deleted: true })}\n\n`);
+    }
+    assert.equal((await stream("not-written-yet")).status, 404);
     assert.equal(JSON.parse((await readFile(fork, "utf8")).split("\n")[0]).parentSession, undefined);
     assert.equal(await readFile(other, "utf8"), otherBytes);
     assert.deepEqual(readSidebarState().archived, {});

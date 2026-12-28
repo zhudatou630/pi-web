@@ -4,7 +4,7 @@ import { hasParentDirectorySegment } from "./path-security";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSessionWrapper } from "./rpc-manager";
-import { getForkSessionName } from "./session-display-title";
+import { getForkSessionName, type SessionTitleSource } from "./session-display-title";
 import { probeLatestEntryId, userMessagePreview } from "./session-reader";
 import { SIDE_CHAT_BOUNDARY, SIDE_CHAT_HEADER_KEY, SIDE_CHAT_TYPE, sideChatParentId, type SideChatHeader } from "./side-chat";
 import { readSubagentRun } from "./subagents";
@@ -71,7 +71,7 @@ export function forkSessionBranch(sourcePath: string, liveLeafId?: string | null
   if (!manager.getBranch(leafId).some((entry) => entry.type === "message")) {
     throw new SessionForkError("empty", "Nothing to fork: the session has no messages");
   }
-  const forkName = name?.trim() || nameFromSession(manager, "Fork: ");
+  const forkName = name?.trim() || getForkSessionName(sessionTitleSource(manager), "Fork: ");
   // Read before branching, which repoints the manager at the copy.
   const sourceSideParentId = sideChatParentId(manager.getHeader());
   const sideParentId = side ? sourceSideParentId ?? manager.getSessionId() : sourceSideParentId;
@@ -109,7 +109,7 @@ export function forkSessionIntoCwd(sourcePath: string, target: unknown, prefix: 
   if (sideChatParentId(source.getHeader())) throw new SessionForkError("side", "A side chat cannot be moved to another folder");
   if (!entries.some((entry) => entry.type === "message")) throw new SessionForkError("empty", "Nothing to fork: the session has no messages");
 
-  const name = nameFromSession(source, prefix);
+  const name = getForkSessionName(sessionTitleSource(source), prefix);
   const copy = SessionManager.forkFrom(sourcePath, cwd);
   const path = copy.getSessionFile();
   if (!path) throw new Error("Failed to fork the session");
@@ -119,12 +119,12 @@ export function forkSessionIntoCwd(sourcePath: string, target: unknown, prefix: 
   return { sessionId: copy.getSessionId(), path, cwd };
 }
 
-function nameFromSession(manager: SessionManager, prefix: string): string {
+export function sessionTitleSource(manager: SessionManager): SessionTitleSource {
   const firstUser = manager.getEntries().find((entry) => entry.type === "message" && entry.message.role === "user");
-  return getForkSessionName({
+  return {
     id: manager.getSessionId(), name: manager.getSessionName(), parentSessionId: manager.getHeader()?.parentSession,
     firstMessage: firstUser?.type === "message" && firstUser.message.role === "user" ? userMessagePreview(firstUser.message.content, 500) : undefined,
-  }, prefix);
+  };
 }
 
 export function forkSessionBefore(sourcePath: string, entryId: string, name?: string) {

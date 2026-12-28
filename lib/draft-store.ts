@@ -119,6 +119,12 @@ export function getDraftEditTarget(key: string): string | undefined {
   return editTargets.get(key);
 }
 
+/** A draft only this page holds: its write failed, or it edits a sent message (kept out of storage). */
+export function hasUnstoredDraft(): boolean {
+  const storage = getBrowserStorage("sessionStorage");
+  return [...drafts.keys()].some((key) => !storage?.getItem(storageKey(key)) || imageWrites.get(key)?.ok === false);
+}
+
 export function setDraftEditTarget(key: string, entryId: string | null): void {
   if (entryId) {
     getDraft(key);

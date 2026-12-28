@@ -205,7 +205,8 @@ export class CacheKeepalive {
     let result: ReplayResult | undefined;
     try {
       // shortcut: replays through pi's stream function (same headers/identity/payload hooks), which also
-      // restarts pi's own CacheWarmer on the replay; harmless while models declare no `promptCache`.
+      // restarts pi's own CacheWarmer on the replay. Our next replay supersedes it, so at most one extra
+      // refresh follows the last replay; cancel the warmer here if pi ever exposes it.
       const stream = await this.base(run.model, run.context, { ...run.options, maxTokens: 1, maxRetries: 0, signal: run.controller.signal }) as { result(): Promise<ReplayResult> };
       result = await stream.result();
     } catch {

@@ -52,13 +52,15 @@ import { SystemPromptPanel } from "./SystemPromptPanel";
 import { ToolDefinitionsDialog } from "./ToolDefinitionsPanel";
 import { AgentSessionPanel } from "./AgentSessionPanel";
 import { ContextMeter } from "./ContextMeter";
+import { loadPagePart } from "./load-page-part";
 const loadSettingsPanel = () => import("./SettingsPanel").then((m) => m.SettingsPanel);
 const loadRoutinesView = () => import("./RoutinesView").then((m) => m.RoutinesView);
 const loadNotesView = () => import("./NotesView").then((m) => m.NotesView);
-const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false });
-const SettingsPanel = dynamic(loadSettingsPanel, { ssr: false });
-const RoutinesView = dynamic(loadRoutinesView, { ssr: false });
-const NotesView = dynamic(loadNotesView, { ssr: false });
+// Only the parts themselves go through loadPagePart: a prefetch on hover must not reload the page.
+const FileViewer = dynamic(() => loadPagePart(() => import("./FileViewer").then((m) => m.FileViewer)), { ssr: false });
+const SettingsPanel = dynamic(() => loadPagePart(loadSettingsPanel), { ssr: false });
+const RoutinesView = dynamic(() => loadPagePart(loadRoutinesView), { ssr: false });
+const NotesView = dynamic(() => loadPagePart(loadNotesView), { ssr: false });
 
 function prefetchSettings(cwd: string | null) {
   void loadSettingsPanel().catch(() => {});
@@ -75,7 +77,7 @@ const prefetchNotes = () => { void loadNotesView().catch(() => {}); };
 
 // xterm (~80 KB gzip) loads only once a terminal tab exists; the placeholder is
 // the panel's own dark surface, so opening one does not flash the light theme.
-const TerminalPanel = dynamic(() => import("./TerminalPanel").then((module) => module.TerminalPanel), {
+const TerminalPanel = dynamic(() => loadPagePart(() => import("./TerminalPanel").then((module) => module.TerminalPanel)), {
   ssr: false,
   loading: () => <div className="terminal-panel" />,
 });
@@ -87,6 +89,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useTheme } from "@/hooks/useTheme";
 import { useViewportHeight } from "@/hooks/useViewportHeight";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
+import type { AgentEndInfo } from "@/hooks/useAgentSession";
 import { useAudio } from "@/hooks/useAudio";
 import { useOpenSessionLeases } from "@/hooks/useOpenSessionLeases";
 import { copyText } from "@/lib/clipboard";
@@ -402,6 +405,8 @@ export function AppShell() {
   }, [playDoneSound, soundEnabledRef]);
   const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
   const [sessionCatalog, setSessionCatalog] = useState<SessionInfo[]>([]);
+  const sessionCatalogRef = useRef(sessionCatalog);
+  sessionCatalogRef.current = sessionCatalog;
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const handleSessionsChange = useCallback((sessions: SessionInfo[]) => {
     setSessionCatalog(sessions);
@@ -1634,11 +1639,16 @@ export function AppShell() {
   /** Opens a session by id: in place within its family (sub-agent links), or as a normal pick (routine runs). */
   const handleOpenSession = useCallback(async (sessionId: string, inPlace = true) => {
     try {
-      const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { cache: "no-store" });
-      const data = await response.json() as { info?: SessionInfo; error?: string };
-      if (!response.ok || !data.info) throw new Error(data.error ?? `HTTP ${response.status}`);
-      if (inPlace) handleSwitchFamilySession(data.info);
-      else handleSelectSession(data.info);
+      let info = sessionCatalogRef.current.find((row) => row.id === sessionId);
+      if (!info) {
+        // Only `info` is read; the chat loads its own history.
+        const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}?tail=1&deferThinking=1&deferMedia=1`, { cache: "no-store" });
+        const data = await response.json() as { info?: SessionInfo; error?: string };
+        if (!response.ok || !data.info) throw new Error(data.error ?? `HTTP ${response.status}`);
+        info = data.info;
+      }
+      if (inPlace) handleSwitchFamilySession(info);
+      else handleSelectSession(info);
     } catch (error) {
       console.error("[pi-web] failed to open session:", error instanceof Error ? error.message : error);
     }
@@ -1702,7 +1712,7 @@ export function AppShell() {
   const handleAutoNameRef = useRef<(options?: { sessionId?: string }) => Promise<void>>(undefined);
   const namingSessionIdsRef = useRef<Set<string>>(new Set());
 
-  const handleAgentEnd = useCallback((paneSession?: SessionInfo | null, end?: { aborted: boolean; subagentsActive?: boolean }) => {
+  const handleAgentEnd = useCallback((paneSession?: SessionInfo | null, end?: AgentEndInfo) => {
     // The sidebar's reload merges the selected session's new row into it
     // (the sessionCatalog effect), so no list fetch of its own here.
     setRefreshKey((k) => k + 1);
@@ -1732,10 +1742,11 @@ export function AppShell() {
       setFinishedWhileHidden((previous) => previous.has(id) ? previous : new Set(previous).add(id));
     }
 
+    const body = translate(end?.failed ? "i18n.taskFailed" : "i18n.taskFinished");
     deliverSessionNotification({
       targetSession,
-      title: targetSession?.name ?? translate("i18n.sessionComplete"),
-      body: translate("i18n.taskFinished"),
+      title: targetSession ? getSessionDisplayTitle(targetSession) : body,
+      body,
       tag: targetSession ? `pi-session-complete:${targetSession.id}` : "pi-session-complete",
     });
   }, [deliverSessionNotification, selectedSession, translate]);

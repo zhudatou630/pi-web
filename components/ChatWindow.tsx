@@ -8,7 +8,7 @@ import { AGY_TODO_TOOL, splitAgyTodo, type AgyTodoPlan } from "@/lib/agy-todo";
 import { encodeFilePathForApi, getFileName, joinFilePath } from "@/lib/file-paths";
 import { getImageGenerationResult, imageToolDisplayKind, IMAGE_RESULT_TYPE, type ImageConfigView, type ImageGenerationRequest, type ImageGenerationResult } from "@/lib/image-generation";
 import type { AttachedImage, Base64ImageAttachment } from "@/lib/image-attachments";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type HTMLAttributes, type ReactNode, type SetStateAction } from "react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, ExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
 import { normalizeCustomPanelLines, stripAnsi } from "@/lib/ansi";
 import type { ThinkingLevel } from "@/lib/thinking-level";
@@ -47,7 +47,9 @@ import { ChatInput, getUserMessageDraftImages, getUserMessageText, type ChatInpu
 import { DirectoryPicker } from "./DirectoryPicker";
 import { isModalDialogOpen } from "./ModalDialog";
 import { MenuCheck } from "./MenuCheck";
+import { isMousePointer } from "@/lib/menu-flyout";
 import { Icon } from "./Icons";
+import { IconButton } from "./PanelViews";
 import { ChatMinimap } from "./ChatMinimap";
 import { MobileOutlineSync, type MobileOutlineView } from "./MobileChatNav";
 import { AnsiText } from "./AnsiText";
@@ -1384,11 +1386,11 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
 
   const {
     data, loading, error, messages, activeToolResults, toolClocks, bashCommands, entryIds, liveUserEntryIds, messageKeys, historyCursor, hasEarlierMessages, streamState,
-    agentRunning, sessionEnded, directImageRunning, bashRunning, pendingBash, modelNames, modelList, allModelList, providerNames, modelError, missingCwd, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, thinkingLevelAfterSwitch, toolPreset, thinkingLevel,
+    agentRunning, sessionEnded, sessionDeleted, directImageRunning, bashRunning, pendingBash, modelNames, modelList, allModelList, providerNames, modelError, missingCwd, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, thinkingLevelAfterSwitch, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, extensionDialog, extensionCustomUi, respondToExtensionUi, sendExtensionCustomInput, addNotice, setNoticePaused,
+    notices, extensionDialog, extensionCustomUi, respondToExtensionUi, sendExtensionCustomInput, addNotice, dismissNotice, setNoticePaused,
     isAutoModelSelection,
     agentPhase,
     isNew, editEntryId, handleEditContent, cancelEdit,
@@ -2006,6 +2008,14 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   }), [addNotice, onFilesChanged, t]);
   const onAttachFiles = useCallback((files: File[]) => { void onDrop(pickedFileItems(files)); }, [onDrop]);
 
+  const onPageTranscript = useCallback((step: -1 | 1) => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    container.scrollBy({ top: step * container.clientHeight * 0.9 });
+    // Leave follow mode now: a streamed update can land before the scroll event and pull the view back down.
+    if (step < 0) isNearBottomRef.current = isScrollAtTail(container.scrollTop, container.clientHeight, container.scrollHeight);
+  }, [isNearBottomRef, scrollContainerRef]);
+
   const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
 
   const messageCwd = session?.cwd ?? newSessionCwd ?? undefined;
@@ -2513,6 +2523,8 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       ref={setChatInputElement}
       extensionUiOpen={extensionUiOpen}
       extensionUiWaiting={extensionUiWaiting}
+      questionWaiting={Boolean(extensionDialog)}
+      onPageTranscript={isEmptyNew ? undefined : onPageTranscript}
       isEditing={editEntryId !== null}
       onSend={handleChatSend}
       onOpenImageGeneration={imageConfig && !sessionEnded && !isSessionLoading && !sessionBusy && !isQueuedSubagent ? handleOpenImageGeneration : undefined}
@@ -2663,7 +2675,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
             pointerEvents: "none",
           }}
         >
-          <NoticeShelf notices={sessionEnded ? [...notices, { id: "session-ended", type: "info", message: t("chat.sessionEnded") }] : notices} floating onPauseChange={setNoticePaused} onOpenMcpSettings={onOpenMcpSettings} />
+          <NoticeShelf notices={sessionEnded ? [...notices, { id: "session-ended", type: "info", message: t(sessionDeleted ? "chat.sessionDeleted" : "chat.sessionEnded") }] : notices} floating onPauseChange={setNoticePaused} onDismiss={dismissNotice} onOpenMcpSettings={onOpenMcpSettings} />
         </div>
         {imageDialogOpen && !sessionEnded && imageConfig && (
           <ImageGenerationDialog
@@ -3119,7 +3131,19 @@ function NoticeText({ text }: { text: string }) {
 // ponytail: matches pi's English "Run /mcp to fix." text; a structured MCP status event would replace this.
 const MCP_NOTICE_PATTERN = /^MCP servers need attention|\/mcp\b/;
 
-function NoticeShelf({ notices, floating = false, onPauseChange, onOpenMcpSettings }: { notices: NoticeItem[]; floating?: boolean; onPauseChange?: (id: string | null) => void; onOpenMcpSettings?: () => void }) {
+/** A mouse over a notice or keyboard focus in it holds the countdown; a click or tap leaves focus too, but holds nothing. */
+export function noticeHoldHandlers(id: string, setHeld: Dispatch<SetStateAction<string | null>>): HTMLAttributes<HTMLElement> {
+  // The pointer may already rest on another notice.
+  const release = () => setHeld((held) => held === id ? null : held);
+  return {
+    onPointerEnter: (event) => { if (isMousePointer(event)) setHeld(id); },
+    onPointerLeave: (event) => { if (!event.currentTarget.querySelector(":focus-visible")) release(); },
+    onFocus: (event) => { if (event.target.matches(":focus-visible")) setHeld(id); },
+    onBlur: (event) => { if (!event.currentTarget.matches(":hover")) release(); },
+  };
+}
+
+export function NoticeShelf({ notices, floating = false, onPauseChange, onDismiss, onOpenMcpSettings }: { notices: NoticeItem[]; floating?: boolean; onPauseChange: Dispatch<SetStateAction<string | null>>; onDismiss: (id: string) => void; onOpenMcpSettings?: () => void }) {
   const { t } = useI18n();
   if (notices.length === 0) return null;
   return (
@@ -3137,14 +3161,7 @@ function NoticeShelf({ notices, floating = false, onPauseChange, onOpenMcpSettin
         <div
           key={notice.id}
           className="notice-shelf-item"
-          onMouseEnter={() => onPauseChange?.(notice.id)}
-          onMouseLeave={(event) => {
-            if (!event.currentTarget.contains(document.activeElement)) onPauseChange?.(null);
-          }}
-          onFocus={() => onPauseChange?.(notice.id)}
-          onBlur={(event) => {
-            if (!event.currentTarget.matches(":hover")) onPauseChange?.(null);
-          }}
+          {...noticeHoldHandlers(notice.id, onPauseChange)}
           style={{
             display: "flex",
             alignItems: "flex-start",
@@ -3186,6 +3203,10 @@ function NoticeShelf({ notices, floating = false, onPauseChange, onOpenMcpSettin
               </>
             )}
           </span>
+          {notice.id !== "session-ended" && (
+            // The margins keep the 26px button inside the 17px text line.
+            <IconButton title={t("i18n.close")} style={{ margin: "-4px -8px -5px 0" }} onClick={() => onDismiss(notice.id)}><path d="m6 6 12 12M18 6 6 18" /></IconButton>
+          )}
         </div>
       ))}
     </div>

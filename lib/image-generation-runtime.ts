@@ -95,7 +95,7 @@ function checkedImage(bytes: Buffer, fileName: string): ImageFile {
 
 async function pathImage(cwd: string, input: string): Promise<ImageFile> {
   const root = await realpath(cwd);
-  const resolved = await realpath(path.resolve(cwd, toNativePath(input.replace(/^@/, "")))).catch((error: NodeJS.ErrnoException) => {
+  const resolved = await realpath(path.resolve(cwd, toNativePath(input))).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
     throw new Error(`Image file not found: ${input}. An image the user attached in chat has no file path; reference it as attachment:N instead.`);
   });

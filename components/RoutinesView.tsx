@@ -218,6 +218,11 @@ export function RoutinesView({ active, cwd, projectPaths, projectNameByRoot, wor
   const { busy: busyId, run } = useAsyncAction<string>(setError);
   const dirtyRef = useRef(false);
   const setDirty = useCallback((dirty: boolean) => { dirtyRef.current = dirty; }, []);
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent) => { if (dirtyRef.current) event.preventDefault(); };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, []);
   const timeZone = data?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   const refresh = useCallback(async () => {

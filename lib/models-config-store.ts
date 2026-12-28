@@ -180,6 +180,8 @@ export function reconcileModelOverrides(
     for (const model of provider.models) {
       const id = isRecord(model) ? model.id : undefined;
       if (typeof id !== "string" || id.length === 0) continue;
+      // Since pi 1.11.0 an image or classifier definition may share a chat model's id; `modelOverrides` is chat-only.
+      if ((model.type ?? "chat") !== "chat") continue;
       const override = next[id];
       if (!isRecord(override)) continue;
 

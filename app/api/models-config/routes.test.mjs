@@ -118,7 +118,7 @@ const server = createServer((req, res) => {
   req.on("data", (chunk) => chunks.push(chunk));
   req.on("end", () => {
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
-    requests.push({ session: req.headers["x-opencode-session"], stream: body.stream === true, authorization: req.headers.authorization, custom: req.headers["x-custom"] });
+    requests.push({ session: req.headers["x-opencode-session"], stream: body.stream === true, authorization: req.headers.authorization, custom: req.headers["x-custom"], affinity: req.headers["x-session-affinity"] });
     // Same rejection OpenCode's gateway returns for an unrouted probe.
     if (!req.headers["x-opencode-session"]) {
       res.writeHead(400, { "Content-Type": "application/json" });
@@ -179,6 +179,14 @@ test("each probe uses its own throwaway routing id", async () => {
   assert.equal(requests.length, 2);
   assert.ok(requests[0].session);
   assert.notEqual(requests[0].session, requests[1].session);
+});
+
+test("a model that asks for session affinity headers gets them", async () => {
+  requests.length = 0;
+  await probe("opencode-go", { compat: { sendSessionAffinityHeaders: true } });
+  await probe("opencode-go");
+  assert.equal(requests[0].affinity, requests[0].session);
+  assert.equal(requests[1].affinity, undefined);
 });
 
 test("a custom OpenCode URL uses runtime auth and session preparation", async (t) => {

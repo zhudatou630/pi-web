@@ -83,7 +83,9 @@ export async function listDirectories(directory: string): Promise<BrowsableDirec
     }
   }));
 
+  // Dot folders last: a home folder has dozens, which would bury the projects.
+  const hidden = (entry: BrowsableDirectory) => Number(entry.name.startsWith("."));
   return candidates
     .filter((entry): entry is BrowsableDirectory => entry !== null)
-    .sort((left, right) => compareFileNames(left.name, right.name));
+    .sort((left, right) => hidden(left) - hidden(right) || compareFileNames(left.name, right.name));
 }

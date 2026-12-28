@@ -83,12 +83,10 @@ test("pending edit diffs are replaced by results and absent for calls that never
 });
 
 test("running bash output uses the existing result body without losing its live indicator", () => {
-  const output = Array.from({ length: 25 }, (_, i) => `line-${i + 1}`).join("\n");
-  const message = { role: "bashExecution", command: "seq 25", output, timestamp: 100 };
+  const message = { role: "bashExecution", command: "seq 2", output: "line-1\nline-2", timestamp: 100 };
   const render = (isStreaming) => renderComponent(MessageView, { message, isStreaming, expandOutput: true });
   const live = render(true);
-  assert.match(live, /line-25/);
-  assert.doesNotMatch(live, /line-1\n/);
+  assert.match(live, /line-1\nline-2/);
   assert.match(live, /live-pulse/);
   const done = render(false);
   assert.match(done, /line-1\n/);
