@@ -3649,10 +3649,9 @@ export function AppShell() {
         {/* Top bar with sidebar toggle */}
         {/* Phones with the tab strip: two stacked bars, so the top bar gives up 4px and the strip sits close under it. */}
         <div ref={topBarRef} style={{ flexShrink: 0, background: "var(--bg)", ...(showMobileChatTabs && { "--workspace-header-height": "36px" }) } as React.CSSProperties}>
-        {/* Two stacked bars share one hairline, under the lower one (docs/design.md, rule 2). */}
         <div
           className="workspace-header"
-          style={{ position: "relative", boxShadow: showMobileChatTabs ? "none" : undefined }}
+          style={{ position: "relative" }}
           onDoubleClick={(event) => {
             // VS Code: double-click on empty tab-bar space opens a new tab (in that pane while split).
             if (isMobile || !showChat || mainView !== "chat") return;
@@ -4092,7 +4091,6 @@ export function AppShell() {
             style={{
               // A second bar under the top bar, lower than another 40px one.
               "--workspace-header-height": "30px",
-              boxShadow: "inset 0 -1px 0 var(--border)",
               height: "var(--workspace-header-height)",
               minHeight: "var(--workspace-header-height)",
               width: "100%",
@@ -4319,7 +4317,7 @@ export function AppShell() {
         } as React.CSSProperties}
       >
         {/* Right panel tab bar */}
-        {/* Fixed views | content tabs + (docs/ui.md, File panel); text tabs, underlined on the bar's hairline. */}
+        {/* Fixed views | content tabs + (docs/ui.md, File panel); text tabs, underlined at the bar's bottom. */}
         <div className="workspace-header" style={{ paddingLeft: 8 }}>
           {isMobile && (
             // Full screen on phones: back to the chat from where the eye starts.

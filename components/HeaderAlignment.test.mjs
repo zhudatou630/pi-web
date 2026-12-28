@@ -30,8 +30,9 @@ test("conversation and file headers share one 34px row", () => {
   assert.match(css.toString(), /--workspace-header-height: 34px;/);
   assert.equal(header.height, "calc(var(--workspace-header-height) + env(safe-area-inset-top))");
   assert.equal(header["padding-top"], "env(safe-area-inset-top)");
-  assert.equal(header["box-shadow"], "inset 0 -1px 0 var(--border)");
-  assert.equal(declarations(".sidebar-top-row")["box-shadow"], header["box-shadow"]);
+  // No rule under the top bars, so nothing crosses the lines between panes (docs/design.md, rule 2).
+  assert.equal(header["box-shadow"], undefined);
+  assert.equal(declarations(".sidebar-top-row")["box-shadow"], undefined);
   assert.equal((shell.match(/className="workspace-header"/g) ?? []).length, 2);
   const action = declarations(".workspace-header-action");
   assert.equal(action.width, "30px");
@@ -135,7 +136,6 @@ test("file tabs fill the header row and underline the current one, like chat tab
   const current = declarations(".chat-tab[data-current=\"true\"],\n.panel-view-tab[aria-selected=\"true\"],\n.panel-file-tab[aria-selected=\"true\"]");
   assert.equal(current.background, undefined);
   assert.equal(current["box-shadow"], "inset 0 -1px 0 var(--text)");
-  // The file panel header keeps the shared bottom hairline of .workspace-header.
   assert.match(shell, /<div ref=\{topBarRef\} style=\{\{ flexShrink: 0, background: "var\(--bg\)",/);
   assert.match(shell, /className="workspace-header" style=\{\{ paddingLeft: 8 \}\}/);
   // Preview tabs: a quieter title instead of italic or an underline.

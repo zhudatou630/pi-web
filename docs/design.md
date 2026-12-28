@@ -7,7 +7,7 @@ The lineage is Omarchy's own apps: one window, flat, square, driven by type rath
 ## Six rules
 
 1. **One sheet of paper.** Sidebar, chat, file panel, menus and dialogs all sit on `--bg`. Nothing is separated by a different gray or by a shadow.
-2. **Lines make the structure.** Panes meet at a 1px `--border` hairline. One horizontal line runs under all top bars at the same height and crosses the vertical ones, so the window reads as a grid. A layer that floats over content is framed in the darker `--border-strong`.
+2. **Lines make the structure.** Panes meet at a 1px `--border` hairline that runs the full height. Top bars share one height and carry no line, so nothing crosses the vertical ones: the ink underline of the chosen tab is the only mark there, and content scrolled under a bar fades out over 16px. A layer that floats over content is framed in the darker `--border-strong`.
 3. **Square.** `--ui-radius` is 0 and is the only radius. Circles are only for things that turn (spinners).
 4. **Ink ranks, color reports.** Hierarchy comes from `--text`, `--text-muted`, `--text-dim`. Chrome (selection, focus, checks, switches, matches, meters) is ink. Color is only for:
    - state: unread `--accent`, waiting `--warning`, error `--danger`, success `--success`;

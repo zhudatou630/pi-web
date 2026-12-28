@@ -1,5 +1,5 @@
 .routines-layer { position: absolute; z-index: 10; inset: 0; display: flex; flex-direction: column; background: var(--bg); }
-.routines-view { flex: 1; min-height: 0; overflow-y: auto; }
+.routines-view { flex: 1; min-height: 0; overflow-y: auto; mask-image: linear-gradient(to bottom, transparent, #000 16px); }
 .routines-page { --primary: var(--control-on); --primary-hover: var(--control-on-hover); --primary-contrast: var(--bg); display: flex; flex-direction: column; gap: 20px; width: 100%; max-width: max(960px, calc(var(--chat-content-max-width, 820px) + 64px)); margin: 0 auto; padding: 40px 32px 64px; }
 .routines-edit { display: flex; flex-direction: column; gap: 20px; width: 100%; max-width: var(--chat-content-max-width, 820px); margin: 0 auto; }
 .routines-header-slot { display: flex; flex: 1; align-items: center; min-width: 0; height: 100%; }
