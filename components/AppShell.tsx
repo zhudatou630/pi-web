@@ -3203,6 +3203,7 @@ export function AppShell() {
       <SessionSidebar
         sidebarToggle={sidebarToggleInHeader ? null : sidebarToggleButton}
         onOpenSettings={() => setSettingsSection(getLastSettingsSection(projectTrustCwd))}
+        settingsOpen={Boolean(settingsSection)}
         onPrefetchSettings={() => prefetchSettings(projectTrustCwd)}
         selectedSessionId={selectedSession?.id ?? null}
         visibleSessionIds={mainView === "chat" && !panelCoversPage && !settingsSection && !(isMobile && (sidebarOpen || rightPanelOpen))
@@ -3596,18 +3597,9 @@ export function AppShell() {
     }}>
       {/* Mobile overlay backdrop */}
       <div
-        className={`sidebar-overlay-backdrop${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
+        className={`sidebar-overlay-backdrop${sidebarOpen ? " is-open" : ""}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
         aria-hidden="true"
         onClick={dismissMobileSidebar}
-        style={{
-          position: "fixed",
-          inset: 0,
-          zIndex: 199,
-          background: "rgba(0,0,0,0.4)",
-          opacity: sidebarOpen ? 1 : 0,
-          pointerEvents: sidebarOpen ? "auto" : "none",
-          transition: "opacity var(--motion-base)",
-        }}
       />
 
       {/* Left sidebar */}
@@ -3619,7 +3611,7 @@ export function AppShell() {
         role="navigation"
         aria-label="Pi Web"
         aria-hidden={isMobile && !sidebarOpen ? true : undefined}
-        inert={(isMobile && !sidebarOpen) || panelCoversPage ? true : undefined}
+        inert={!sidebarOpen || panelCoversPage ? true : undefined}
         className={`sidebar-container${sidebarOpen ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
         style={{
           "--sidebar-width": `${sidebarResizer.width}px`,

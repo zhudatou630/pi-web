@@ -393,6 +393,8 @@ export function SettingsPanel({ cwd, sessionId, initialSection, onClose, onSessi
     `${cwd}:${Object.entries(versions).filter(([name]) => name !== page).map(([, v]) => v).join(":")}`;
   // Narrow screens show one page at a time: the section list, then the section.
   const [pane, setPane] = useState<"nav" | "section">("nav");
+  // Panes only animate after a switch; on first open the dialog itself animates.
+  const [paneSwitched, setPaneSwitched] = useState(false);
   const isMobile = useIsMobile();
   const [mountedSections, setMountedSections] = useState<ReadonlySet<SettingsSection>>(
     () => new Set([section]),
@@ -443,6 +445,7 @@ export function SettingsPanel({ cwd, sessionId, initialSection, onClose, onSessi
     setSection(nextSection);
     setLastSettingsSection(nextSection);
     setPane("section");
+    setPaneSwitched(true);
   };
   const sectionLabel = sections.find((item) => item.id === section)?.label;
   const mainRef = useRef<HTMLElement>(null);
@@ -453,7 +456,10 @@ export function SettingsPanel({ cwd, sessionId, initialSection, onClose, onSessi
       ".settings-section-host:not([hidden]) [data-settings-back]",
     );
     if (innerBack) innerBack.click();
-    else setPane("nav");
+    else {
+      setPane("nav");
+      setPaneSwitched(true);
+    }
   };
 
   const sectionHost = (id: SettingsSection, content: ReactNode) => mountedSections.has(id) ? (
@@ -469,7 +475,7 @@ export function SettingsPanel({ cwd, sessionId, initialSection, onClose, onSessi
   return (
     // On a phone a close request (Android back) goes up one level, as the header's Back does.
     <ModalDialog aria-label={t("settings.title")} className="settings-dialog-backdrop" onClose={isMobile && pane === "section" ? goBack : requestClose}>
-      <div className="settings-dialog-surface" data-pane={pane}>
+      <div className="settings-dialog-surface" data-pane={pane} data-switched={paneSwitched ? "true" : undefined}>
         <nav aria-label={t("settings.title")} className="settings-nav">
           <strong className="settings-nav-title">{t("settings.title")}</strong>
           {navGroups.map((group) => (

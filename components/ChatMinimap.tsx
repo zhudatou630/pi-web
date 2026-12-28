@@ -341,8 +341,9 @@ function LocatedMinimap({ items, scrollContainer, contentContainer, loadedEntryI
         const markerHeight = minimapTriggerHeight(visibleMarkerCount(items.length, maxHeight));
         const nextPosition = {
           // Anchor to the chat viewport's outer right edge, NEVER the prose column.
-          left: visibleRight - 26,
-          top: (visibleTop + visibleBottom - markerHeight) / 2,
+          // Whole pixels: a fractional origin blurs the 2px ticks.
+          left: Math.round(visibleRight - 26),
+          top: Math.round((visibleTop + visibleBottom - markerHeight) / 2),
           maxHeight,
           width: Math.max(0, Math.min(310, visibleRight - Math.max(0, viewport.left) - 36)),
         };

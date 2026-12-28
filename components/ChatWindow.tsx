@@ -2635,7 +2635,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       }}
     >
       {isDragOver && (
-        <div className="pointer-events-none absolute inset-2 z-50 flex animate-[viewer-fade-in_var(--motion-fast)_var(--ease-out)] items-center justify-center border border-[var(--text)] bg-[color-mix(in_srgb,var(--text)_6%,transparent)] text-[var(--text)]">
+        <div className="pointer-events-none absolute inset-2 z-50 flex animate-[fade-in_var(--motion-fast)_var(--ease-out)] items-center justify-center border border-[var(--text)] bg-[color-mix(in_srgb,var(--text)_6%,transparent)] text-[var(--text)]">
           <svg width="140" height="140" viewBox="0 0 140 140" fill="var(--bg)" stroke="currentColor" strokeWidth="1.8" xmlns="http://www.w3.org/2000/svg">
             {/* Any file can be dropped (images attach, other files upload), so show a generic document. */}
             <path d="M38 28 H82 L98 44 V114 H38Z" />
@@ -3164,7 +3164,6 @@ export function NoticeShelf({ notices, floating = false, onPauseChange, onDismis
             maxWidth: "min(100%, 540px)",
             fontSize: 12,
             lineHeight: 1.45,
-            transformOrigin: "top right",
             animation: notice.exiting
               ? "notice-shelf-out var(--motion-fast) var(--ease-out) forwards"
               : "notice-shelf-in var(--motion-base) var(--ease-out) backwards",

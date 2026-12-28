@@ -145,6 +145,29 @@ test("failed or stopped delivery discards queued input without retrying commands
   assert.equal(fetch.mock.callCount(), 1);
 });
 
+test("a hidden panel never resizes the PTY, and showing it syncs even an unchanged size", async (t) => {
+  const { createTerminalSizeSync } = await jitiJsx.import("@/components/TerminalPanel.tsx");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let shown = false;
+  const calls = [];
+  const { sync } = createTerminalSizeSync(() => shown, () => calls.push("fit"), () => calls.push("send"));
+
+  sync(); // connected while hidden
+  t.mock.timers.tick(150);
+  assert.deepEqual(calls, []);
+
+  shown = true;
+  sync(); // fit() changes nothing here, the size still goes out, once
+  sync();
+  t.mock.timers.tick(150);
+  assert.deepEqual(calls, ["fit", "fit", "send"]);
+
+  sync();
+  shown = false; // hidden before the timer fires
+  t.mock.timers.tick(150);
+  assert.deepEqual(calls, ["fit", "fit", "send", "fit"]);
+});
+
 test("screen-reader mode stays off so an IME can commit punctuation (xtermjs/xterm.js#3679)", async () => {
   const { TERMINAL_OPTIONS } = await jitiJsx.import("@/components/TerminalPanel.tsx");
   assert.equal(TERMINAL_OPTIONS.screenReaderMode, false);

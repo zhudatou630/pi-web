@@ -50,6 +50,14 @@ test("one curve: no literal easing outside loops, no transition: all", () => {
   assert.deepEqual(offenders, []);
 });
 
+test("nothing scales: no keyframes use scale()", () => {
+  const offenders = files.flatMap((file) =>
+    [...readFileSync(join(root, file), "utf8").matchAll(/@keyframes\s+([\w-]+)\s*\{(?:[^{}]*\{[^{}]*\})*/g)]
+      .filter(([block]) => /\bscale\(/.test(block))
+      .map(([, name]) => `${file}: ${name}`));
+  assert.deepEqual(offenders, [], "docs/design.md, Motion");
+});
+
 test("the motion parser tells durations from delays and loops", () => {
   assert.deepEqual(literalDurations("transition: color 0.12s ease, opacity var(--motion-fast) 60ms;"), ["0.12s"]);
   assert.deepEqual(literalDurations("animation: spin 0.8s linear infinite;"), []);

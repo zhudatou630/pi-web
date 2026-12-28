@@ -139,7 +139,7 @@ export function ImageGenerationDialog({ config, edit, editPreviewUrl, initialSou
   };
 
   return (
-    <ModalDialog aria-labelledby="image-generation-title" className="fixed inset-0 flex items-end justify-center bg-[var(--settings-scrim,rgba(0,0,0,0.32))] p-0 sm:items-center sm:p-4" onClose={onClose}>
+    <ModalDialog aria-labelledby="image-generation-title" className="fixed inset-0 flex items-end justify-center bg-[var(--scrim)] p-0 sm:items-center sm:p-4" onClose={onClose}>
       <div
         onDragOver={(event) => { if (canAttachSource && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
         onDrop={(event) => { if (canAttachSource && attachSource(event.dataTransfer.files)) event.preventDefault(); }}

@@ -229,6 +229,7 @@ interface Props {
   revealRequest?: { sessionId: string; nonce: number } | null;
   /** Settings, the last icon of the top row; prefetch on hover or focus. */
   onOpenSettings?: () => void;
+  settingsOpen?: boolean;
   onPrefetchSettings?: () => void;
   /** Desktop with the sidebar open: AppShell's toggle, leading the top row (Cursor). */
   sidebarToggle?: ReactNode;
@@ -495,7 +496,7 @@ export function buildWorkspaceRows({
   return rows;
 }
 
-export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectSession, onOpenSessionInNewTab, onSessionDragChange, onForkSession, forking = false, onNewSession, initialSessionId, skipInitialProjectSelection, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onShowFiles, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionMarkersChange, onSessionsChange, onPinnedSessionIdsChange, onProjectPathsChange, onProjectNamesChange, pinnedCwds, onUpdatePinnedCwds, onHomeDirChange, onWorktreeInfoChange, explorerReveal = null, readToggleRequest = null, revealRequest = null, onOpenSettings, onPrefetchSettings, sidebarToggle = null, newSessionOpen = false, routinesOpen = false, onToggleRoutines }: Props) {
+export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectSession, onOpenSessionInNewTab, onSessionDragChange, onForkSession, forking = false, onNewSession, initialSessionId, skipInitialProjectSelection, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onShowFiles, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionMarkersChange, onSessionsChange, onPinnedSessionIdsChange, onProjectPathsChange, onProjectNamesChange, pinnedCwds, onUpdatePinnedCwds, onHomeDirChange, onWorktreeInfoChange, explorerReveal = null, readToggleRequest = null, revealRequest = null, onOpenSettings, settingsOpen = false, onPrefetchSettings, sidebarToggle = null, newSessionOpen = false, routinesOpen = false, onToggleRoutines }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [pinnedSessionIds, setPinnedSessionIds] = useState<string[]>([]);
@@ -2229,6 +2230,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
             onFocus={onPrefetchSettings}
             title={t("common.settings")}
             aria-label={t("common.settings")}
+            aria-haspopup="dialog"
+            aria-expanded={settingsOpen}
           >
             <Icon size={16}>
               {/* Three dots: the lightest mark in the row (a gear, sliders and blocks read heavy). */}
@@ -2839,7 +2842,6 @@ export function SessionItem({
       </Icon>
     </span>
   ) : null;
-  const [hovered, setHovered] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -2959,6 +2961,8 @@ export function SessionItem({
     <div
       ref={rowRef}
       className="session-list-row"
+      data-selected={selection?.checked || isSelected ? "true" : undefined}
+      data-menu-open={menuAt ? "true" : undefined}
       data-pending-delete={pendingDelete ? "true" : undefined}
       onClick={(e) => {
         if (isLongPressRef.current) {
@@ -3000,8 +3004,6 @@ export function SessionItem({
       }}
       onDragEnd={() => onDragChange?.(false)}
       onContextMenu={selection ? (event) => event.preventDefault() : renaming ? undefined : handleContextMenu}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => { setHovered(false); }}
       style={{
         height: SESSION_LIST_ITEM_HEIGHT,
         position: "relative",
@@ -3010,10 +3012,6 @@ export function SessionItem({
         paddingLeft: 18 + indent,
         paddingRight: 6,
         cursor: renaming ? "default" : "pointer",
-        background: pendingDelete
-          ? "color-mix(in srgb, var(--danger) 6%, transparent)"
-          : selection?.checked || isSelected ? "var(--bg-selected)" : hovered || menuAt ? "var(--bg-hover)" : "transparent",
-        transition: "background var(--motion-fast)",
         color: deleting ? "var(--text-dim)" : undefined,
         gap: 6,
         overflow: "hidden",
@@ -3060,6 +3058,7 @@ export function SessionItem({
             }}
           >
             <div
+              className="session-row-title"
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -3067,7 +3066,6 @@ export function SessionItem({
                 minWidth: 0,
                 fontSize: 13,
                 lineHeight: 1.4,
-                color: isSelected || hovered ? "var(--text)" : "var(--text-muted)",
               }}
               title={(session.name || displayFirstMessage || session.id) + (reasonLine ? `\n${reasonLine}` : "") + (projectHint ? `\n${projectHint}` : "")}
             >

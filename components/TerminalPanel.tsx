@@ -91,11 +91,31 @@ function createTerminalOutput(terminal: Terminal, attachToExistingShell: boolean
   };
 }
 
+/** Fits a shown panel and sends its size; a hidden one would redraw a running TUI unseen at a stale size. */
+export function createTerminalSizeSync(isShown: () => boolean, fit: () => void, send: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => clearTimeout(timer);
+  return {
+    cancel,
+    sync() {
+      cancel();
+      if (!isShown()) return;
+      fit();
+      // A panel drag changes cols every few pixels; each PTY resize makes the shell or TUI redraw.
+      // Sent even if fit() changed nothing: the PTY may have missed the size while hidden.
+      timer = setTimeout(() => { if (isShown()) send(); }, 150);
+    },
+  };
+}
+
 export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onClosed, onCloseError }: Props) {
   const { t } = useI18n();
   const { id, cwd, restored } = tab;
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
+  const syncSizeRef = useRef<(() => void) | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const startRef = useRef<Promise<void>>(Promise.resolve());
   const writerRef = useRef<ReturnType<typeof createTerminalWriter> | null>(null);
   const callbacksRef = useRef({ onClosed, onCloseError });
@@ -172,19 +192,13 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
     });
     const onPaste = terminalPasteListener((text) => terminal.paste(text));
     container.addEventListener("paste", onPaste, true);
-    const fitAndResize = () => {
-      if (!container.offsetWidth || !container.offsetHeight) return;
-      fit.fit();
-    };
-    // A panel drag changes cols every few pixels; each PTY resize makes the shell or TUI redraw.
-    let resizeTimer: ReturnType<typeof setTimeout> | undefined;
-    const onResize = terminal.onResize(() => {
-      clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        if (connected && !exited && !inputFailed) writer.resize(terminal.cols, terminal.rows);
-      }, 150);
-    });
-    const resizeObserver = new ResizeObserver(fitAndResize);
+    const size = createTerminalSizeSync(
+      () => activeRef.current && container.offsetWidth > 0 && container.offsetHeight > 0,
+      () => fit.fit(),
+      () => { if (connected && !exited && !inputFailed) writer.resize(terminal.cols, terminal.rows); },
+    );
+    syncSizeRef.current = size.sync;
+    const resizeObserver = new ResizeObserver(size.sync);
     resizeObserver.observe(container);
 
     const watchdog = createSilenceWatchdog(() => connect());
@@ -215,8 +229,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
         if (inputFailed) return;
         terminal.options.disableStdin = false;
         setStatus("ready");
-        fitAndResize();
-        writer.resize(terminal.cols, terminal.rows);
+        size.sync();
         if (container.offsetWidth && container.offsetHeight && shouldAutofocusTerminal()) terminal.focus();
       };
       events.onerror = () => {
@@ -228,7 +241,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
     };
 
     startRef.current = (async () => {
-      fitAndResize();
+      size.sync();
       if (attachToExistingShell) {
         // Restoring a tab must never silently launch a replacement shell.
         await terminalRequest(`/api/terminal/${encodeURIComponent(id)}`);
@@ -264,9 +277,8 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
       events?.close();
       void writer.stop();
       resizeObserver.disconnect();
-      clearTimeout(resizeTimer);
+      size.cancel();
       onData.dispose();
-      onResize.dispose();
       container.removeEventListener("paste", onPaste, true);
       window.removeEventListener("pagehide", pageHide);
       window.removeEventListener("pageshow", pageShow);
@@ -275,6 +287,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
       detachTouchPaste();
       terminal.dispose();
       terminalRef.current = null;
+      syncSizeRef.current = null;
     };
   }, [id, cwd, restored, reconnectKey, consumeModifiers]);
 
@@ -284,6 +297,8 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
   }, [theme, id, cwd, restored, reconnectKey]);
 
   useEffect(() => {
+    // Shown: catch up with size changes skipped while hidden. Hidden: drop a pending resize.
+    syncSizeRef.current?.();
     if (active && shouldAutofocusTerminal()) terminalRef.current?.focus();
   }, [active]);
 
