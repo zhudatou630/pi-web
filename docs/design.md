@@ -51,7 +51,7 @@ One look for the file panel and the chat's steps (`components/DiffRows.tsx`); th
 
 ## Controls
 
-Native controls are drawn once, in `app/globals.css`: checkbox, search clear, `<summary>` chevron, text selection. Use the plain element; do not restyle it per page.
+Native controls are drawn once, in `app/globals.css`: checkbox, search clear, `<summary>` chevron, text selection. Use the plain element; do not restyle it per page. A checkbox is 13px, a size to hit; only one in prose (a task list) scales with its text, as part of the line.
 
 ## Motion
 

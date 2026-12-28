@@ -162,7 +162,7 @@ export function ChangesView({ cwd, refreshKey, active, activePath, scope, onScop
         </TextMenu> : <span className="changes-head-title">{headLabel}</span>}
         <span className="changes-head-end">
           {files.length > 0 && (
-            <span title={t("changes.countsTitle")}>
+            <span style={{ display: "flex" }} title={t("changes.countsTitle")}>
               <LineCounts additions={sum(files, "additions")} deletions={sum(files, "deletions")} />
             </span>
           )}

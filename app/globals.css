@@ -505,8 +505,8 @@ button, input, select, textarea { font-family: inherit; }
 input[type="checkbox"] { appearance: none; display: inline-block; position: relative; flex-shrink: 0; width: 13px; height: 13px; margin: 0; border: 1px solid var(--border-strong); background: var(--bg); cursor: pointer; }
 input[type="checkbox"]:is(:checked, :indeterminate) { border-color: var(--control-on); background: var(--control-on); }
 input[type="checkbox"]:is(:checked, :indeterminate)::before { content: ""; position: absolute; inset: 0; margin: auto; }
-input[type="checkbox"]:checked::before { width: 3.5px; height: 7px; border: solid var(--control-knob-on); border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg); }
-input[type="checkbox"]:indeterminate::before { width: 7px; height: 1.5px; border: 0; background: var(--control-knob-on); transform: none; }
+input[type="checkbox"]:checked::before { width: 32%; height: 64%; border: solid var(--control-knob-on); border-width: 0 1.5px 1.5px 0; transform: translateY(-14%) rotate(45deg); }
+input[type="checkbox"]:indeterminate::before { width: 64%; height: 1.5px; border: 0; background: var(--control-knob-on); transform: none; }
 input[type="checkbox"]:disabled { opacity: 0.45; cursor: not-allowed; }
 input[type="search"]::-webkit-search-cancel-button { appearance: none; width: 10px; height: 10px; background: var(--text-dim); mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' stroke='%23000' stroke-width='1.3' stroke-linecap='square'%3E%3Cpath d='M2 2l6 6M8 2l-6 6'/%3E%3C/svg%3E"); cursor: pointer; }
 summary { list-style: none; }
@@ -729,9 +729,10 @@ pre, code { font-family: var(--font-mono); }
 .markdown-body video.markdown-media { display: block; max-width: 100%; max-height: min(60vh, 420px); margin: 6px 0; border-radius: var(--ui-radius); }
 .markdown-body .markdown-inline-code { background: var(--bg-well); border: 1px solid var(--border); border-radius: var(--ui-radius); padding: 0.08em 0.35em; margin: 0 0.1em; color: var(--text); font-family: var(--font-mono); font-size: 0.86em; box-shadow: none !important; word-break: break-word; vertical-align: baseline; }
 .markdown-body .contains-task-list { padding-left: 0; list-style: none; }
-.markdown-body .task-list-item { display: block; position: relative; padding-left: 22px; }
+/* A box in prose grows with its text: 13px beside 14px, 11px beside 12px. Whole and half pixels only, so box and text round alike. */
+.markdown-body .task-list-item { --task-box: round(0.93em, 1px); --task-indent: max(22px, 1.57em); display: block; position: relative; padding-left: var(--task-indent); }
 .markdown-body .task-list-item::marker { content: ""; }
-.markdown-body .task-list-item > input[type="checkbox"], .markdown-body .task-list-item > p:first-child > input[type="checkbox"]:first-child { vertical-align: calc(0.385em - 6.5px); margin: 0 calc(9px - 0.3em) 0 -22px; }
+.markdown-body .task-list-item > input[type="checkbox"], .markdown-body .task-list-item > p:first-child > input[type="checkbox"]:first-child { width: var(--task-box); height: var(--task-box); font-size: inherit; vertical-align: round(0.36em - var(--task-box) / 2, 0.5px); margin: 0 calc(var(--task-indent) - var(--task-box) - 0.3em) 0 calc(-1 * var(--task-indent)); }
 .markdown-body .task-list-item input[type="checkbox"]:disabled { opacity: 1; cursor: default; }
 .markdown-body blockquote { border-left: 2px solid var(--border-strong); margin: 6px 0; padding: 4px 10px; color: var(--text-muted); }
 .markdown-body blockquote > p:first-child { margin-top: 0; }
