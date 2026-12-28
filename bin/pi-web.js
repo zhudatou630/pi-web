@@ -15,7 +15,6 @@ const fs = require("fs");
 const { getHelpText, parseLaunchOptions } = require("./pi-web-options");
 const { ignoreClosedOutput, wireChildProcessLifecycle } = require("./process-lifecycle");
 const { getGlobalNpmCli } = require("./app-update");
-const { rotatePreviewSecrets, getRotationError } = require("./rotate-preview-secrets");
 const { waitForPage } = require("./wait-for-page");
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -36,21 +35,6 @@ const { port, hostname, openBrowser } = launchOptions;
 
 const pkgDir = path.join(__dirname, "..");
 const nextDir = path.join(pkgDir, ".next");
-
-// Resolve next's CLI entry directly to avoid relying on .bin symlinks (which
-// may not exist when installed via npx).
-let nextBin;
-try {
-  nextBin = require.resolve("next/dist/bin/next", { paths: [pkgDir] });
-} catch {
-  // Fallback: locate next package root and derive the bin path manually.
-  try {
-    const nextPkg = require.resolve("next/package.json", { paths: [pkgDir] });
-    nextBin = path.join(path.dirname(nextPkg), "dist", "bin", "next");
-  } catch {
-    nextBin = path.join(pkgDir, "node_modules", "next", "dist", "bin", "next");
-  }
-}
 
 const loopbackHostnames = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const passwordEnabled = Boolean(process.env.PI_WEB_PASSWORD);
@@ -109,16 +93,8 @@ function startServer(shouldOpenBrowser) {
   let updating = false;
   let updateVersion;
   let stopTimer;
-  // Every spawn (including post-update restarts) must invalidate the public
-  // preview id, which otherwise lets x-prerender-revalidate bypass the proxy.
-  const rotation = rotatePreviewSecrets(nextDir);
-  if (!rotation.ok) {
-    console.error(getRotationError(rotation.reason));
-    process.exit(1);
-    return;
-  }
-  // Run next's JS entry directly, avoiding .bin symlinks and shell escaping.
-  const child = spawn(process.execPath, [nextBin, ...nextArgs], {
+  // Run the JS entry directly: .bin symlinks may not exist under npx, and no shell escaping is needed.
+  const child = spawn(process.execPath, [path.join(__dirname, "next-server.js"), ...nextArgs], {
     cwd: pkgDir,
     stdio: ["inherit", "pipe", "inherit", "ipc"],
     env: {

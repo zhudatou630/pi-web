@@ -143,7 +143,7 @@ See `docs/subagents.md` and `docs/adr/0003-built-in-subagent-toggle.md`.
 - Provider listing is capability-driven (`lib/provider-listing.ts`), never by provider id: dual-auth providers must appear exactly once.
 - auth.json holds one credential per provider and `logout()` deletes whichever it is; delete routes use `removeStoredCredentialIfType()` under pi's auth file lock. Refresh *both* provider lists after any auth change.
 - Status endpoints never return raw keys. The model test route is `app/api/models-config/test/route.ts`.
-- The published `.next/prerender-manifest.json` carries a public `previewModeId`; a matching `x-prerender-revalidate` header skips `proxy.ts` entirely. `bin/pi-web.js` rotates those secrets before every `next start` spawn and refuses to start otherwise: never launch a production build with bare `next start`.
+- The published `.next` carries a public `previewModeId`; a matching `x-prerender-revalidate` header skips `proxy.ts` entirely. `bin/next-server.js` drops that header before Next sees a request: start production builds through it, never with bare `next start`. Nothing is written to `.next` at launch, so read-only installs work.
 
 ### Sidebar state
 Sidebar metadata belongs in `~/.pi/agent/pi-web/sidebar-state.json` (`lib/sidebar-state.ts`, locked and atomic), never in session files. Archive by family root only while the root has no newer message activity and no family member is running. Write project reorders as relative moves, not whole lists.
