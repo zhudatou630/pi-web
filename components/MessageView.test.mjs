@@ -23,8 +23,9 @@ const {
   replaceUserMessageText,
   renderFullBlocks,
 } = await jitiJsx.import("@/components/MessageView.tsx");
+const { MarkdownSessionContext } = await jitiJsx.import("@/components/MarkdownBody.tsx");
 const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
-const { splitFinalAssistantBlocks } = await jitiJsx.import("@/lib/message-display");
+const { partitionAssistantMessage, splitFinalAssistantBlocks } = await jitiJsx.import("@/lib/message-display");
 
 const renderComponent = (component, props) => renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(component, props)));
 const renderMsg = (message, overrides = {}) => renderComponent(MessageView, { message, ...overrides });
@@ -43,8 +44,36 @@ test("chat diff counts the visible page across files, not per file", () => {
   assert.match(large, /Showing 400 \/ 801 lines/);
 });
 
-test("stopped replies keep one footer through answer/process partitioning", async () => {
-  const { partitionAssistantMessage } = await jitiJsx.import("@/lib/message-display");
+test("Retry and Continue belong only to the partition carrying the provider error", () => {
+  const recovery = { onRetry() {}, continuePrompt: "continue", onContinue() {} };
+  const thinking = { type: "thinking", thinking: "Plan" };
+  for (const partial of [false, true]) {
+    const { processMessage, answerMessage } = partitionAssistantMessage({
+      role: "assistant", stopReason: "error", errorMessage: "connection lost",
+      content: partial ? [thinking, { type: "text", text: "partial" }] : [thinking],
+    });
+    const steps = renderMsg(processMessage, { isProcess: true, ...recovery });
+    if (partial) assert.doesNotMatch(steps, /Retry|Continue/);
+    const error = partial ? renderMsg(answerMessage, recovery) : steps;
+    assert.match(error, /data-turn-error[\s\S]*>Retry<\/button>[\s\S]*Continue/);
+  }
+});
+
+test("a truncated reply with thinking shows the output limit and Continue only under the partial answer", () => {
+  const { processMessage, answerMessage } = partitionAssistantMessage({
+    role: "assistant", stopReason: "length",
+    content: [{ type: "thinking", thinking: "Plan" }, { type: "text", text: "Partial answer" }],
+  });
+  const recovery = { continuePrompt: "continue", onContinue() {} };
+  const steps = renderMsg(processMessage, { isProcess: true, ...recovery });
+  const answer = renderMsg(answerMessage, { isTurnEnd: true, ...recovery });
+  assert.match(steps, /Thinking: Plan/);
+  assert.doesNotMatch(steps, /output limit|turn-continue/);
+  assert.match(answer, /Partial answer[\s\S]*cut off when it reached the model.*output limit/);
+  assert.match(answer, /class="turn-continue"/);
+});
+
+test("stopped replies keep one footer through answer/process partitioning", () => {
   for (const content of [[], [{ type: "text", text: "Half an ans" }],
     [{ type: "thinking", thinking: "Plan" }],
     [{ type: "toolCall", toolCallId: "stopped-tool", toolName: "write", input: { path: "a.txt" }, rawInput: '{"path":"a.txt"' }]]) {
@@ -1052,6 +1081,19 @@ test("paints █ runs as currentColor cells so LCD AA cannot stripe them", () =>
   assert.match(html("████ done"), /^<pre><span[^>]*><span style="color:transparent">████<\/span><\/span> done<\/pre>$/);
   assert.match(html("start █"), /start <span[^>]*><span style="color:transparent">█<\/span><\/span><\/pre>$/);
   assert.match(html("█ a █"), /transparent">█<\/span><\/span> a <span/);
+});
+
+test("tool cards open and preview ~/ paths under the session home", () => {
+  const html = renderComponent(MarkdownSessionContext.Provider, {
+    value: { sessionId: "sess-1", homeDir: "/home/alex" },
+    children: React.createElement(ToolCallBlock, {
+      block: { type: "toolCall", toolCallId: "r1", toolName: "read", input: { path: "~/foo.png" } },
+      result: { role: "toolResult", toolCallId: "r1", content: [] },
+      cwd: "/repo", sessionId: "sess-1", onOpenFile() {},
+    }),
+  });
+  assert.match(html, /data-step-action=""[^>]*title="\/home\/alex\/foo\.png"/);
+  assert.match(html, /\/api\/files\/home\/alex\/foo\.png\?type=read&amp;sessionId=sess-1/);
 });
 
 test("agy_read renders bitmap image previews via /api/files with sessionId without duplicating embedded images", () => {

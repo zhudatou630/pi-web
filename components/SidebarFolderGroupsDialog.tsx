@@ -2,27 +2,11 @@
 
 import { useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { getFileName, normalizeFilePathSlashes } from "@/lib/file-paths";
+import { getFileName, shortenHomePath } from "@/lib/file-paths";
 import { folderGroupDisplayLabels, type SidebarFolderGroup } from "@/lib/sidebar-folder-groups";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { ModalDialog } from "./ModalDialog";
 import { ConfigButton } from "./SettingsUi";
-
-function formatGroupPath(root: string, homeDir?: string): string {
-  if (!homeDir) return root;
-  const trimmedHome = homeDir.replace(/[\\/]+$/, "");
-  if (!trimmedHome) return root;
-  const isWin = /^[a-zA-Z]:[\\/]/.test(trimmedHome) || trimmedHome.startsWith("\\\\");
-  const normRoot = normalizeFilePathSlashes(root);
-  const normHome = normalizeFilePathSlashes(trimmedHome);
-  const cmpRoot = isWin ? normRoot.toLowerCase() : normRoot;
-  const cmpHome = isWin ? normHome.toLowerCase() : normHome;
-  if (cmpRoot === cmpHome) return "~";
-  if (cmpRoot.startsWith(`${cmpHome}/`)) {
-    return `~${normRoot.slice(normHome.length)}`;
-  }
-  return root;
-}
 
 function FolderRuleIcon() {
   return (
@@ -94,7 +78,7 @@ export function SidebarFolderGroupsDialog({ groups, homeDir, onClose, onChanged 
           {groups.length > 0 ? (
             <ul className="folder-groups-list">
               {groups.map(({ root, key }) => {
-                const displayPath = formatGroupPath(root, homeDir);
+                const displayPath = shortenHomePath(root, homeDir);
                 return (
                   <li key={key} className="folder-group-row">
                     <FolderRuleIcon />

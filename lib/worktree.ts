@@ -5,6 +5,7 @@ import { promisify } from "util";
 import { allowFileRoot } from "./allowed-roots";
 import { projectGitEnvironment } from "./host-environment";
 import { samePath, toNativePath } from "./paths";
+import { getGlobalSingleton } from "./server-singleton";
 
 const execFileAsync = promisify(execFile);
 
@@ -125,6 +126,23 @@ export function inferRemovedWorktree(cwd: string): ProjectInfo | null {
   return { projectRoot: realPathOrSelf(repoRoot), branch: basename(cwd), isWorktree: true, isTopLevel: true };
 }
 
+// A session listing can miss the cache for every cwd at once.
+const projectSlots = getGlobalSingleton("__piProjectResolveSlots", () => ({
+  available: 6, waiting: new Array<() => void>(),
+}));
+
+async function withProjectSlot(run: () => Promise<ProjectInfo>): Promise<ProjectInfo> {
+  if (projectSlots.available) projectSlots.available--;
+  else await new Promise<void>((start) => projectSlots.waiting.push(start));
+  try {
+    return await run();
+  } finally {
+    const next = projectSlots.waiting.shift();
+    if (next) next();
+    else projectSlots.available++;
+  }
+}
+
 export async function resolveProject(cwd: string, runGit = git): Promise<ProjectInfo> {
   const cache = getProjectCache();
   const cached = cache.get(cwd);
@@ -134,7 +152,8 @@ export async function resolveProject(cwd: string, runGit = git): Promise<Project
   const current = pending.get(cwd);
   if (current) return current;
 
-  const task = resolveUncachedProject(cwd, cache, runGit).finally(() => pending.delete(cwd));
+  const task = withProjectSlot(() => resolveUncachedProject(cwd, cache, runGit))
+    .finally(() => pending.delete(cwd));
   pending.set(cwd, task);
   return task;
 }

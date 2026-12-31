@@ -114,6 +114,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const syncSizeRef = useRef<(() => void) | null>(null);
+  const wasActiveRef = useRef(active);
   const activeRef = useRef(active);
   activeRef.current = active;
   const startRef = useRef<Promise<void>>(Promise.resolve());
@@ -178,7 +179,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
     });
 
     const writer = createTerminalWriter(id, (reason) => {
-      if (disposed) return;
+      if (disposed || exited) return;
       inputFailed = true;
       terminal.options.disableStdin = true;
       setError(reason.message);
@@ -220,6 +221,8 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
           terminal.options.disableStdin = true;
           events?.close();
           watchdog.stop();
+          writer.stop();
+          setError(null);
           setExitCode(event.type === "exit" ? event.exitCode : null);
           setStatus("exited");
         }
@@ -230,13 +233,12 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
         terminal.options.disableStdin = false;
         setStatus("ready");
         size.sync();
-        if (container.offsetWidth && container.offsetHeight && shouldAutofocusTerminal()) terminal.focus();
       };
       events.onerror = () => {
         if (disposed || exited) return;
         connected = false;
         terminal.options.disableStdin = true;
-        setStatus(events?.readyState === EventSource.CLOSED ? "error" : "connecting");
+        if (!inputFailed) setStatus(events?.readyState === EventSource.CLOSED ? "error" : "connecting");
       };
     };
 
@@ -275,7 +277,7 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
       disposed = true;
       watchdog.stop();
       events?.close();
-      void writer.stop();
+      writer.stop();
       resizeObserver.disconnect();
       size.cancel();
       onData.dispose();
@@ -299,16 +301,24 @@ export function TerminalPanel({ tab, active, actionsSlot, onNew, onRestart, onCl
   useEffect(() => {
     // Shown: catch up with size changes skipped while hidden. Hidden: drop a pending resize.
     syncSizeRef.current?.();
-    if (active && shouldAutofocusTerminal()) terminalRef.current?.focus();
-  }, [active]);
+    // A restored tab and passive stream reconnects must leave the composer focused.
+    const becameActive = active && !wasActiveRef.current;
+    wasActiveRef.current = active;
+    const container = containerRef.current;
+    if (active && (becameActive || !restored || reconnectKey > 0)
+      && container?.offsetWidth && container.offsetHeight && shouldAutofocusTerminal()) {
+      terminalRef.current?.focus();
+    }
+  }, [active, restored, reconnectKey]);
 
   useEffect(() => {
     if (!tab.closing) return;
     let cancelled = false;
     if (terminalRef.current) terminalRef.current.options.disableStdin = true;
+    // DELETE must follow creation, but never wait for a missing input sequence.
+    writerRef.current?.stop();
     void (async () => {
       await startRef.current;
-      await writerRef.current?.stop();
       await terminalRequest(`/api/terminal/${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true });
       if (!cancelled) callbacksRef.current.onClosed();
     })().catch((reason: Error) => {

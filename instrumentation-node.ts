@@ -3,6 +3,7 @@ import { configureHttpDispatcher, readHttpIdleTimeoutMs } from "@/lib/http-dispa
 import { startPreviewProxy, stopPreviewProxy } from "@/lib/preview-proxy";
 import { isRoutineSchedulerEnabled } from "@/lib/routine-scheduler-flag";
 import { exitWithLauncher, ignoreClosedOutput } from "@/lib/server-process";
+import { closeAllSseStreams } from "@/lib/sse";
 
 /**
  * Node-only startup work.
@@ -50,9 +51,9 @@ export async function registerNodeRuntime(): Promise<void> {
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
       stopPreviewProxy();
-      const closed = closeAllAgentEventStreams();
+      const closed = closeAllAgentEventStreams() + closeAllSseStreams();
       if (closed > 0) {
-        console.log(`[pi-web] closed ${closed} live agent event stream(s) for ${signal}`);
+        console.log(`[pi-web] closed ${closed} live SSE stream(s) for ${signal}`);
       }
     });
   }

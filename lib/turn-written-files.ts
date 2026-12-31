@@ -50,6 +50,7 @@ export function extractTurnWrittenFiles(
   content: AssistantContentBlock[],
   toolResults: Map<string, ToolResultMessage> | undefined,
   cwd?: string,
+  homeDir?: string,
 ): WrittenFile[] {
   const seen = new Set<string>();
   const writtenFiles: WrittenFile[] = [];
@@ -65,7 +66,7 @@ export function extractTurnWrittenFiles(
     for (const rawPath of readToolPaths(block.toolName, block.input)) {
       // Tool arguments are filesystem paths, not hrefs: preserve characters such
       // as #, ?, and :digits that have special meaning in links and source refs.
-      const filePath = resolveLocalFilePath(rawPath, cwd);
+      const filePath = resolveLocalFilePath(rawPath, cwd, homeDir);
       if (!filePath) continue;
 
       if (seen.has(filePath)) continue;

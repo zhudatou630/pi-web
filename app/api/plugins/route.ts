@@ -15,7 +15,7 @@ import { getAllowedFileRoots, requireAllowedCwd } from "@/lib/file-access";
 import { createHostPackageManager } from "@/lib/host-package-manager";
 import { getProjectTrustStatus } from "@/lib/project-trust";
 import { invalidateModelsCache } from "@/lib/models-cache";
-import { isPluginSourceCheckable } from "@/lib/plugin-updates";
+import { gitSourceRef, isPluginSourceCheckable } from "@/lib/plugin-updates";
 import type {
   PluginDiagnostic,
   PluginPackageInfo,
@@ -86,7 +86,7 @@ function setPackageDisabled(
     : settingsManager.getGlobalSettings().packages ?? [];
   let changed = false;
   const next = current.map((entry): PackageSource => {
-    if (getPackageSource(entry) !== source) return entry;
+    if (getPackageSource(entry).trim() !== source) return entry;
     changed = true;
     if (disabled) {
       return {
@@ -136,13 +136,7 @@ function getConfiguredVersion(source: string): string | undefined {
     return undefined;
   }
 
-  if (source.startsWith("git:") || /^[a-z]+:\/\//.test(source)) {
-    const lastAt = source.lastIndexOf("@");
-    const lastSlash = source.lastIndexOf("/");
-    const lastColon = source.lastIndexOf(":");
-    if (lastAt > Math.max(lastSlash, lastColon)) return source.slice(lastAt + 1) || undefined;
-  }
-  return undefined;
+  return /^(git:|git@|(?:https?|ssh):\/\/)/i.test(source) ? gitSourceRef(source) : undefined;
 }
 
 function readPackageMetadata(installedPath?: string): { packageName?: string; version?: string } {
@@ -379,8 +373,15 @@ export async function POST(req: Request) {
       await packageManager.update(configuredSource);
     } else if (body.action === "enable" || body.action === "disable") {
       if (!source) return jsonError("source required", 400);
-      setPackageDisabled(settingsManager, source, scope, body.action === "disable");
+      const [loadError] = settingsManager.drainErrors();
+      if (loadError) throw new Error(`Cannot read ${loadError.path ?? `${loadError.scope} settings`}: ${loadError.error.message}`);
+      if (!setPackageDisabled(settingsManager, source, scope, body.action === "disable")) {
+        invalidateModelsCache();
+        return jsonError(`No matching package found in ${scope} settings: ${source}`, 404);
+      }
       await settingsManager.flush();
+      const [writeError] = settingsManager.drainErrors();
+      if (writeError) throw new Error(`Cannot write ${writeError.path ?? `${writeError.scope} settings`}: ${writeError.error.message}`);
     } else if (body.action === "enable-resource" || body.action === "disable-resource") {
       if (!body.path) return jsonError("path required", 400);
       const type = body.kind && Object.hasOwn(RESOURCE_TYPES_BY_KIND, body.kind) ? RESOURCE_TYPES_BY_KIND[body.kind] : undefined;

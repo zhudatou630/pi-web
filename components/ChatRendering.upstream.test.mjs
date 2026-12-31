@@ -64,6 +64,18 @@ test("thinking-only truncation offers compaction, partial answers keep Continue"
   assert.match(windowSource, /parts\?\.processMessage\s*\?\? \(processMessage.stopReason === "length" && !parts\?\.answerMessage \? processMessage : null\)/);
 });
 
+test("an output limit with room hides compact actions and errors without adding a second recovery", () => {
+  const props = { message: assistant([]), suggestCompact: false, compactError: "compact failed",
+    onCompact() {}, onContinue() {}, continuePrompt: "continue" };
+  assert.equal(MessageView.compare(props, { ...props, suggestCompact: true }), false);
+  const empty = render(MessageView, props);
+  assert.match(empty, /context still has room/);
+  assert.doesNotMatch(empty, /Compact context|compact failed|turn-continue/);
+  const partial = render(MessageView, { ...props, message: assistant([{ type: "text", text: "partial" }]) });
+  assert.equal(partial.match(/class="turn-continue"/g)?.length, 1);
+  assert.doesNotMatch(partial, /Compact context|compact failed|before producing an answer/);
+});
+
 test("only complete, content-only write arguments get the readable text view", () => {
   const block = { type: "toolCall", toolCallId: "write", toolName: "write", input: { path: "a.txt", content: "one\ntwo" } };
   assert.equal(getWrittenFileText(block), "one\ntwo");

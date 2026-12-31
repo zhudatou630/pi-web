@@ -369,7 +369,7 @@ interface CodeBlockProps {
 type CodeLinesProps = Parameters<NonNullable<SyntaxHighlighterProps["renderer"]>>[0];
 
 // Like the file viewer: the number gutter and the text are separate flex items.
-function renderCodeLines({ rows, stylesheet, useInlineStyles }: CodeLinesProps) {
+export function renderCodeLines({ rows, stylesheet, useInlineStyles }: CodeLinesProps) {
   return rows.map((row, index) => {
     const children = row.children ?? [];
     const classes = children[0]?.properties?.className;
@@ -380,7 +380,7 @@ function renderCodeLines({ rows, stylesheet, useInlineStyles }: CodeLinesProps) 
       children: number ? children.slice(1) : children,
     };
     return (
-      <span key={index} className="markdown-code-line">
+      <span key={`${index}-${text.children.length}`} className="markdown-code-line">
         {number && <span className="markdown-code-line-number" data-line-number={index + 1} aria-hidden="true" style={number.properties?.style} />}
         {renderSyntaxNode({ node: text, stylesheet, useInlineStyles, key: "text" })}
       </span>

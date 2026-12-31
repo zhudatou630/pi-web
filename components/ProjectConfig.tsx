@@ -17,7 +17,7 @@ import type {
   ProjectResourcesResponse,
   SubagentProfilesResponse,
 } from "@/lib/api-types";
-import { compareSubagentProfiles, subagentProfileSources } from "@/lib/subagent-profile-precedence";
+import { subagentProfileRows } from "@/lib/subagent-profile-precedence";
 import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
 import { getJson, settingsUrls } from "@/lib/settings-cache";
@@ -94,6 +94,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
   const { data: mcp, reload: loadMcp } = useCachedResource<McpSettingsResponse>(settingsUrls.mcp(cwd), { onError: setError });
   const { data: profilesData, reload: reloadProfiles } = useCachedResource<SubagentProfilesResponse>(settingsUrls.subagentProfiles(cwd), { onError: setError });
   const agentProfiles = profilesData?.profiles;
+  const projectResourcesLoaded = profilesData?.projectResourcesLoaded ?? true;
   const loadAgentProfiles = useCallback(async () => (await reloadProfiles())?.profiles ?? [], [reloadProfiles]);
   const { busy: running, run: runAction } = useAsyncAction(setError);
   const busy = running !== null;
@@ -118,6 +119,7 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
   const editor = useAgentEditor({
     cwd,
     profiles: agentProfiles ?? [],
+    projectResourcesLoaded,
     refresh: loadAgentProfiles,
     onChanged: () => { setReloadNeeded(true); onChanged?.(); },
     fixedScope: "project",
@@ -160,32 +162,22 @@ export function ProjectConfig({ cwd, sessionId, onReloaded, onChanged, onOpenSki
   const mcpBuiltinOff = mcp?.builtins.find((builtin) => builtin.name === "mcp")?.enabled === false;
 
   /** One row per agent name: is it available in this project? Project state wins over global. */
-  const agentRows = useMemo(() => {
-    const profiles = agentProfiles ?? [];
-    return [...new Set(profiles.map((profile) => profile.name.toLowerCase()))]
-      .map((key) => {
-        const sources = subagentProfileSources(profiles, key);
-        const top = sources[0];
-        const project = sources.find((source) => source.scope === "project");
-        const inherited = sources.find((source) => source.scope !== "project");
-        // A stub has no definition of its own; show the one it hides (same rule as AgentsConfig).
-        const shown = top.disableStub ? sources[1] ?? top : top;
-        return {
-          // Original case: DELETE resolves files by exact name, not case-folded.
-          name: top.name,
-          label: shown.displayName,
-          description: shown.description,
-          available: top.enabled,
-          // Inherited definition is off and no project definition exists: only creating one enables it.
-          enableBlocked: project == null && !top.enabled,
-          // The two ways a project differs from global: hidden here, or keeping its own copy.
-          stub: project?.disableStub === true,
-          customized: project != null && !project.disableStub && inherited != null,
-          projectOnly: project != null && !project.disableStub && inherited == null,
-        };
-      })
-      .sort(compareSubagentProfiles);
-  }, [agentProfiles]);
+  const agentRows = useMemo(() => subagentProfileRows(agentProfiles ?? [], projectResourcesLoaded)
+    .map(({ sources, active, label, description }) => {
+      const project = active?.scope === "project" ? active : undefined;
+      const inherited = sources.some((source) => source.scope !== "project");
+      return {
+        // Original case: DELETE resolves files by exact name, not case-folded.
+        name: sources[0].name,
+        label,
+        description,
+        available: Boolean(active?.enabled),
+        enableBlocked: !project && !active?.enabled,
+        stub: project?.disableStub === true,
+        customized: Boolean(project && !project.disableStub && inherited),
+        projectOnly: !inherited,
+      };
+    }), [agentProfiles, projectResourcesLoaded]);
   const agentDiffs = agentRows.filter((row) => row.stub || row.customized);
   const agentCustomized = agentRows.filter((row) => row.customized);
 

@@ -210,6 +210,7 @@ type TreeContext = {
   gitStatusByPath: Map<string, GitFileStatus>;
   changedDirectoryPaths: Set<string>;
   onFileMenu: (node: FileNode, x: number, y: number, anchor?: HTMLElement) => void;
+  menuPath?: string;
   /** Same row feedback as sidebar session deletes: tint while confirming, dimmed while deleting. */
   deleteMark: { path: string; phase: "pending" | "deleting" } | null;
   /** Last "Reveal in explorer" target; the nonce re-scrolls a repeated request. */
@@ -220,6 +221,58 @@ type TreeContext = {
   preserveOrder?: boolean;
   t: Translate;
 };
+
+const TREE_ROW_HEIGHT = 26;
+const GROUP_ROWS = 100;
+
+/** Small folders stay fully searchable. Expanded rows have variable height; reveal targets need a DOM row. */
+export function groupTreeRows(nodes: FileNode[], ctx: Pick<TreeContext, "expandedPaths" | "activePath" | "revealed" | "menuPath">) {
+  if (nodes.length <= 300) return null;
+  const groups = [];
+  for (let start = 0; start < nodes.length; start += GROUP_ROWS) {
+    const rows = nodes.slice(start, start + GROUP_ROWS);
+    const pinned = rows.some(({ fullPath, isDir }) => (isDir && ctx.expandedPaths.has(fullPath)) ||
+      fullPath === ctx.activePath || fullPath === ctx.revealed?.path || fullPath === ctx.menuPath);
+    groups.push({ rows, pinned });
+  }
+  return groups;
+}
+
+function renderTreeRows(nodes: FileNode[], depth: number, treeCtx: TreeContext) {
+  const renderRow = (node: FileNode) => <TreeNode key={node.fullPath} node={node} depth={depth} treeCtx={treeCtx} />;
+  const groups = groupTreeRows(nodes, treeCtx);
+  if (!groups) return nodes.map(renderRow);
+  return groups.map(({ rows, pinned }, index) => (
+    <TreeRowGroup key={index} first={index === 0} pinned={pinned} count={rows.length}>
+      {() => rows.map(renderRow)}
+    </TreeRowGroup>
+  ));
+}
+
+function TreeRowGroup({ first, pinned, count, children }: {
+  first: boolean; pinned: boolean; count: number; children: () => React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(first);
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    const element = ref.current!;
+    const observer = new IntersectionObserver(
+      (entries) => setNear(entries[entries.length - 1].isIntersecting),
+      { root: element.closest(".panel-view-scroll"), rootMargin: "800px 0px" },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  const mounted = near || pinned || dragging;
+  return (
+    <div ref={ref} style={mounted ? undefined : { height: count * TREE_ROW_HEIGHT }}
+      onDragStart={(event) => setDragging(!event.defaultPrevented)} onDragEnd={() => setDragging(false)}>
+      {mounted && children()}
+    </div>
+  );
+}
 
 const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: FileNode; depth: number; treeCtx: TreeContext }) {
   const { cwd, onOpenFile, onAtMention, expandedPaths, onToggleExpanded, onOpenDirectory, refreshToken,
@@ -359,7 +412,7 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
           gap: 4,
           paddingLeft: 2 + depth * 14,
           paddingRight: 6,
-          height: 26,
+          height: TREE_ROW_HEIGHT,
           boxSizing: "border-box",
           cursor: "pointer",
           transition: "background var(--motion-fast)",
@@ -479,14 +532,7 @@ const TreeNode = memo(function TreeNodeInner({ node, depth, treeCtx }: { node: F
       </div>
       {open && (
         <div>
-          {sortedChildren.map((child) => (
-            <TreeNode
-              key={child.fullPath}
-              node={child}
-              depth={depth + 1}
-              treeCtx={treeCtx}
-            />
-          ))}
+          {renderTreeRows(sortedChildren, depth + 1, treeCtx)}
           {children.length === 0 && loaded && (
             <div style={{ paddingLeft: 2 + (depth + 1) * 14, fontSize: 11, color: "var(--text-dim)", height: 22, display: "flex", alignItems: "center" }}>
               empty
@@ -529,12 +575,12 @@ export function staleExplorerTree<T extends { cwd: string; roots: readonly unkno
 }
 
 /**
- * What the explorer shows: the requested `{ cwd, refreshKey }` while active; hidden (kept mounted
+ * What the explorer shows: the requested directory and refresh keys while active; hidden (kept mounted
  * for its expansion) it keeps the last shown one, so project switches and run-time refreshes request
  * nothing, and showing it again loads the latest once. Returns `shown` itself when nothing changes.
  */
-export function shownExplorerTarget<T extends { cwd: string; refreshKey?: number }>(shown: T, requested: T, active: boolean): T {
-  return active && (shown.cwd !== requested.cwd || shown.refreshKey !== requested.refreshKey) ? requested : shown;
+export function shownExplorerTarget<T extends { cwd: string; refreshKey?: number; treeRefreshKey?: number }>(shown: T, requested: T, active: boolean): T {
+  return active && (shown.cwd !== requested.cwd || shown.refreshKey !== requested.refreshKey || shown.treeRefreshKey !== requested.treeRefreshKey) ? requested : shown;
 }
 
 export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileExplorer({
@@ -556,18 +602,20 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
 }, ref) {
   const { t } = useI18n();
   const listMode = Boolean(onOpenDirectory);
-  // Hidden, a cwd switch or run-time refresh waits; showing it again loads the latest once.
-  const [shown, setShown] = useState({ cwd: requestedCwd, refreshKey: requestedRefreshKey });
-  const nextShown = shownExplorerTarget(shown, { cwd: requestedCwd, refreshKey: requestedRefreshKey }, active);
+  // Coalesce project switches, run-time refreshes and reconnects until both page and panel are visible.
+  const [visible, setVisible] = useState(true);
+  const [requestedTreeRefreshKey, setTreeRefreshKey] = useState(0);
+  const requested = { cwd: requestedCwd, refreshKey: requestedRefreshKey, treeRefreshKey: requestedTreeRefreshKey };
+  const [shown, setShown] = useState(requested);
+  const nextShown = shownExplorerTarget(shown, requested, active && visible);
   if (nextShown !== shown) setShown(nextShown);
-  const { cwd, refreshKey } = nextShown;
+  const { cwd, refreshKey, treeRefreshKey } = nextShown;
   // The listing and the cwd it belongs to. A cwd switch keeps the previous tree on screen (inert,
   // with its own open folders) until the new listing arrives: no "Loading" blink between projects.
   const [tree, setTree] = useState<{ cwd: string; roots: FileNode[] } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
-  const [treeRefreshKey, setTreeRefreshKey] = useState(0);
   const [highlightedPaths, setHighlightedPaths] = useState<Set<string>>(new Set());
   // The "newly uploaded" dot is transient; left on, it reads like a git change marker.
   useEffect(() => {
@@ -981,10 +1029,12 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     () => sortFileTreeSiblings(displayRoots, nameDescending),
     [displayRoots, nameDescending],
   );
+  // Rename and confirmation keep the same menu anchor.
+  const menuPath = fileMenu?.node.fullPath;
   const commonTreeCtx = useMemo(() => ({
     onOpenFile, onAtMention, highlightedPaths, dropTargetPath, gitStatusByPath, changedDirectoryPaths,
-    onFileMenu: openFileMenu, deleteMark, activePath, t,
-  }), [activePath, changedDirectoryPaths, deleteMark, dropTargetPath, gitStatusByPath, highlightedPaths, onAtMention, onOpenFile, openFileMenu, t]);
+    onFileMenu: openFileMenu, menuPath, deleteMark, activePath, t,
+  }), [activePath, changedDirectoryPaths, deleteMark, dropTargetPath, gitStatusByPath, highlightedPaths, menuPath, onAtMention, onOpenFile, openFileMenu, t]);
   const treeCtx = useMemo<TreeContext>(() => ({
     ...commonTreeCtx, cwd: staleCwd ?? cwd, expandedPaths: staleExpanded ?? expandedPaths,
     onToggleExpanded: handleToggleExpanded, onOpenDirectory, refreshToken, revealed, nameDescending,
@@ -1044,9 +1094,18 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
 
   // Listings that failed offline load once the network is back.
   useEffect(() => {
-    const refresh = () => setTreeRefreshKey((key) => key + 1);
+    const syncVisibility = () => setVisible(document.visibilityState === "visible");
+    const refresh = () => {
+      syncVisibility();
+      setTreeRefreshKey((key) => key + 1);
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
     window.addEventListener("online", refresh);
-    return () => window.removeEventListener("online", refresh);
+    return () => {
+      window.removeEventListener("online", refresh);
+      document.removeEventListener("visibilitychange", syncVisibility);
+    };
   }, []);
 
   // Docked beside an open file: open the folders down to it, once per file (a later collapse sticks).
@@ -1451,14 +1510,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
           ) : (
             // Keyed by the listing's cwd: the old tree keeps its rows while stale, the new one fades in.
             <div key={staleTree?.cwd ?? cwd} className="file-tree-roots" inert={staleTree ? true : undefined}>
-            {sortedDisplayRoots.map((node) => (
-              <TreeNode
-                key={node.fullPath}
-                node={node}
-                depth={0}
-                treeCtx={treeCtx}
-              />
-            ))}
+              {renderTreeRows(sortedDisplayRoots, 0, treeCtx)}
             </div>
           )}
           {!loading && !error && !staleTree && roots.length === 0 && (

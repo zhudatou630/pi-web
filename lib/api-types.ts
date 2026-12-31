@@ -12,6 +12,7 @@ export interface ProjectFeatureState {
 
 export interface SubagentProfilesResponse {
   profiles: SubagentProfile[];
+  projectResourcesLoaded: boolean;
 }
 
 /** `/api/agy`: the built-in Antigravity provider (`lib/agy.ts`). */

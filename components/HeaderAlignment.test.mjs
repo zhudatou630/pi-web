@@ -67,7 +67,7 @@ test("sidebar starts with a toolbar row (Settings last), nav rows, then sections
   // Settings ends the toolbar row, after Group and filter (Cursor's Customize glyph).
   const topRow = sidebar.slice(sidebar.indexOf('<div className="sidebar-top-row">'), sidebar.indexOf('<div className="sidebar-nav-row">'));
   assert.ok(topRow.indexOf("sidebar.filterMenu") < topRow.indexOf('aria-label={t("common.settings")}'));
-  assert.match(shell, /onOpenSettings=\{\(\) => setSettingsSection\(getLastSettingsSection\(projectTrustCwd\)\)\}/);
+  assert.match(shell, /const (\w+) = useCallback\(\(\) => setSettingsSection\(getLastSettingsSection\(projectTrustCwd\)\), \[projectTrustCwd\]\);[\s\S]*?onOpenSettings=\{\1\}/);
   assert.match(shell, /routinesOpen=\{mainView === "routines"\}/);
   // New session is the first nav row, current on the new-session page (Cursor's New Chat).
   assert.match(shell, /newSessionOpen=\{onNewSessionPage\}/);

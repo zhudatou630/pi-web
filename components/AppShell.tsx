@@ -8,7 +8,7 @@ import { watchCloseRequest } from "@/lib/close-watcher";
 import { errorMessage } from "@/lib/errors";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
-import { deleteRefusalText, SessionSidebar } from "./SessionSidebar";
+import { deleteRefusalText, MemoizedSessionSidebar as SessionSidebar } from "./SessionSidebar";
 import { MemoizedChatWindow as ChatWindow } from "./ChatWindow";
 import { ChatTabBar, type SessionMarkers } from "./ChatTabBar";
 import {
@@ -89,13 +89,13 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useTheme } from "@/hooks/useTheme";
 import { useViewportHeight } from "@/hooks/useViewportHeight";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
-import type { AgentEndInfo } from "@/hooks/useAgentSession";
+import { readSessionHistory, type AgentEndInfo, type SessionData } from "@/hooks/useAgentSession";
 import { useAudio } from "@/hooks/useAudio";
 import { useOpenSessionLeases } from "@/hooks/useOpenSessionLeases";
 import { copyText } from "@/lib/clipboard";
 import { sendAgentCommand as postAgentCommand } from "@/lib/agent-client";
 import type { CacheKeepaliveStatus } from "@/lib/cache-keepalive";
-import { encodeFilePathForApi, getFileName, getRelativeFilePath, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
+import { encodeFilePathForApi, getFileName, getRelativeFilePath, joinFilePath, normalizeFilePathSlashes, shortenHomePath } from "@/lib/file-paths";
 import { CHAT_WORKSPACE_STORAGE_KEY, restoreChatWorkspace, serializeChatWorkspace } from "@/lib/chat-workspace-state";
 import { getForkSessionName, getSessionDisplayTitle } from "@/lib/session-display-title";
 import { getSideChatName } from "@/lib/side-chat";
@@ -355,6 +355,73 @@ export function hydrateSelectedSession(current: SessionInfo | null, row: Session
 export function recoverCwd(activeCwd: string | null, hasSessions: boolean, projectPaths: readonly string[]) {
   const cwd = activeCwd ?? (!hasSessions ? projectPaths[0] : undefined);
   return cwd ? { kind: "direct" as const, cwd } : hasSessions ? { kind: "adopt" as const } : { kind: "pick" as const };
+}
+
+// Only the mounted toolbar/panel reads these snapshots, never the shell.
+function createSessionCache<T>() {
+  const values = new Map<string, T>();
+  const listeners = new Set<() => void>();
+  return {
+    values,
+    set(id: string, value: T) {
+      values.set(id, value);
+      for (const notify of listeners) notify();
+    },
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => listeners.delete(notify);
+    },
+  };
+}
+
+interface BranchData {
+  tree: SessionTreeNode[];
+  activeLeafId: string | null;
+  onLeafChange?: (leafId: string | null, anchorEntryId?: string) => void;
+}
+
+function SessionBranches({ cache, id, onEmpty, children }: {
+  cache: ReturnType<typeof createSessionCache<BranchData>>;
+  id: string;
+  onEmpty?: () => void;
+  children: (data: BranchData) => React.ReactNode;
+}) {
+  const read = () => cache.values.get(id);
+  const data = useSyncExternalStore(cache.subscribe, read, read);
+  const visible = data && hasSessionBranches(data.tree);
+  useEffect(() => { if (!visible) onEmpty?.(); }, [visible, onEmpty]);
+  return visible ? children(data) : null;
+}
+
+function SessionStatsContent({ cache, id, breakdowns, render, children }: {
+  cache: ReturnType<typeof createSessionCache<SessionStatsInfo>>;
+  id: string;
+  breakdowns: Map<string, ContextBreakdown>;
+  children: React.ReactNode;
+  render: (stats: SessionStatsInfo, breakdown: ContextBreakdown | undefined, originLink: React.ReactNode) => React.ReactNode;
+}) {
+  const read = () => cache.values.get(id);
+  const stats = useSyncExternalStore(cache.subscribe, read, read);
+  const [breakdown, setBreakdown] = useState(() => breakdowns.get(id));
+  // Refresh the composition once per model response while the panel is open.
+  useEffect(() => {
+    let cancelled = false;
+    void fetch(`/api/sessions/${encodeURIComponent(id)}/context-breakdown`, { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((value: ContextBreakdown | null) => {
+        if (cancelled || !value) return;
+        breakdowns.set(id, value);
+        setBreakdown(value);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [breakdowns, id, stats?.contextUsage?.tokens]);
+  const { t } = useI18n();
+  return (
+    <div style={{ padding: "12px 14px", minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}>
+      {stats ? render(stats, breakdown, children) : <div style={{ fontSize: 12, color: "var(--text-muted)" }}>{t("session.load")}</div>}
+    </div>
+  );
 }
 
 export function AppShell() {
@@ -758,9 +825,6 @@ export function AppShell() {
     setPendingQuotePrompt((current) => current?.sessionId === sessionId ? null : current);
   }, []);
   const topBarRef = useRef<HTMLDivElement>(null);
-  // Branch navigator state — populated by ChatWindow via onBranchDataChange
-  const [branchTree, setBranchTree] = useState<SessionTreeNode[]>([]);
-  const [branchActiveLeafId, setBranchActiveLeafId] = useState<string | null>(null);
   const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
   const [historyExporting, setHistoryExporting] = useState(false);
   const [sessionForking, setSessionForking] = useState(false);
@@ -770,17 +834,24 @@ export function AppShell() {
   const historyExportRunRef = useRef(0);
   const [cacheKeepalive, setCacheKeepalive] = useState<CacheKeepaliveStatus | null>(null);
   const [cacheKeepalivePending, setCacheKeepalivePending] = useState(false);
-  const branchDataCacheRef = useRef<Map<string, { tree: SessionTreeNode[]; activeLeafId: string | null; onLeafChange: ((leafId: string | null, anchorEntryId?: string) => void) | undefined }>>(new Map());
+  const [branches] = useState(createSessionCache<BranchData>);
+  const [statsCache] = useState(createSessionCache<SessionStatsInfo>);
+  const [breakdowns] = useState(() => new Map<string, ContextBreakdown>());
   const previousBranchSessionIdsRef = useRef(new Set<string>());
   useEffect(() => {
-    previousBranchSessionIdsRef.current = pruneBranchCache(branchDataCacheRef.current, previousBranchSessionIdsRef.current, openSessionLeaseIds);
-  }, [openSessionLeaseIds]);
-  const [, refreshBranchControls] = useState(0);
+    const previous = previousBranchSessionIdsRef.current;
+    const next = pruneBranchCache(branches.values, previous, openSessionLeaseIds);
+    for (const id of previous) if (!next.has(id)) {
+      statsCache.values.delete(id);
+      breakdowns.delete(id);
+    }
+    previousBranchSessionIdsRef.current = next;
+  }, [branches, statsCache, breakdowns, openSessionLeaseIds]);
   const sendAgentCommand = useCallback(async <T = unknown>(sid: string, command: Record<string, unknown>): Promise<T> => {
-    const view = branchDataCacheRef.current.get(sid);
+    const view = branches.values.get(sid);
     if (view && !view.onLeafChange) throw new Error(translate("chat.sessionEnded"));
     return postAgentCommand<T>(sid, command);
-  }, [translate]);
+  }, [branches, translate]);
   const cacheKeepaliveSessionId = historyMenuOpen && selectedSession && !selectedSession.transient ? selectedSession.id : null;
   useEffect(() => {
     setCacheKeepalive(null);
@@ -791,27 +862,9 @@ export function AppShell() {
       .catch(() => { /* the row stays hidden */ });
     return () => { cancelled = true; };
   }, [cacheKeepaliveSessionId, sendAgentCommand]);
-  const branchLeafChangeFnRef = useRef<((leafId: string | null, anchorEntryId?: string) => void) | null>(null);
-  const sessionHasBranches = hasSessionBranches(branchTree);
-
-  // Session-keyed metadata caches — enables instant flicker-free switching between split panes and tabs
-  const sessionStatsCacheRef = useRef<Map<string, SessionStatsInfo>>(new Map());
-  const contextUsageCacheRef = useRef<Map<string, { percent: number | null; contextWindow: number; tokens: number | null }>>(new Map());
-
-  const handleBranchDataChange = useCallback((sessionId: string | null, tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: ((leafId: string | null, anchorEntryId?: string) => void) | undefined) => {
-    if (sessionId) {
-      branchDataCacheRef.current.set(sessionId, { tree, activeLeafId, onLeafChange });
-      refreshBranchControls((version) => version + 1);
-    }
-    if (sessionId !== activeSessionIdRef.current) return;
-    setBranchTree(tree);
-    setBranchActiveLeafId(activeLeafId);
-    branchLeafChangeFnRef.current = onLeafChange ?? null;
-  }, []);
-
-  const handleBranchLeafChange = useCallback((leafId: string | null, anchorEntryId?: string) => {
-    branchLeafChangeFnRef.current?.(leafId, anchorEntryId);
-  }, []);
+  const handleBranchDataChange = useCallback((sessionId: string | null, tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: BranchData["onLeafChange"]) => {
+    if (sessionId) branches.set(sessionId, { tree, activeLeafId, onLeafChange });
+  }, [branches]);
 
   const [systemPrompt, setSystemPrompt] = useState<string | null>(null);
   const [systemTools, setSystemTools] = useState<ToolEntry[] | null>(null);
@@ -839,17 +892,11 @@ export function AppShell() {
     setSystemInfoLoading(false);
   }, []);
 
-  // Session stats (tokens + cost) — populated by ChatWindow, displayed in top bar
-  const [sessionStats, setSessionStats] = useState<SessionStatsInfo | null>(null);
   const activeSessionIdRef = useRef<string | null>(selectedSession?.id ?? null);
   activeSessionIdRef.current = selectedSession?.id ?? null;
   const handleSessionStatsChange = useCallback((stats: SessionStatsInfo | null) => {
-    if (stats === null) return;
-    if (stats.sessionId) {
-      sessionStatsCacheRef.current.set(stats.sessionId, stats);
-    }
-    setSessionStats(stats);
-  }, []);
+    if (stats?.sessionId) statsCache.set(stats.sessionId, stats);
+  }, [statsCache]);
   const [copiedSessionField, setCopiedSessionField] = useState<SessionCopyField | null>(null);
   const sessionCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleCopySessionField = useCallback((field: SessionCopyField, value: string) => {
@@ -865,35 +912,6 @@ export function AppShell() {
       if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
     };
   }, []);
-
-  // Context usage — populated by ChatWindow, displayed in top bar
-  const [contextUsage, setContextUsage] = useState<{ percent: number | null; contextWindow: number; tokens: number | null } | null>(null);
-  const handleContextUsageChange = useCallback((usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => {
-    if (usage === null) return;
-    if (activeSessionIdRef.current) {
-      contextUsageCacheRef.current.set(activeSessionIdRef.current, usage);
-    }
-    setContextUsage(usage);
-  }, []);
-
-  const syncSessionMetadata = useCallback((sessionId: string) => {
-    setSessionStats(sessionStatsCacheRef.current.get(sessionId) ?? null);
-    setContextUsage(contextUsageCacheRef.current.get(sessionId) ?? null);
-    const cachedBranches = branchDataCacheRef.current.get(sessionId);
-    setBranchTree(cachedBranches?.tree ?? []);
-    setBranchActiveLeafId(cachedBranches?.activeLeafId ?? null);
-    // A split pane that is already showing does not report again when it gains focus.
-    branchLeafChangeFnRef.current = cachedBranches?.onLeafChange ?? null;
-  }, []);
-
-  useEffect(() => {
-    if (!selectedSession) {
-      setSessionStats(null);
-      setContextUsage(null);
-      return;
-    }
-    syncSessionMetadata(selectedSession.id);
-  }, [selectedSession, syncSessionMetadata]);
 
   // Single active panel — only one dropdown open at a time
   const [activeTopPanel, setActiveTopPanel] = useState<"agents" | "branches" | "session" | "outline" | null>(null);
@@ -913,6 +931,8 @@ export function AppShell() {
   const [infoDialog, setInfoDialog] = useState<"system" | "tools" | null>(null);
   // Subagent totals shown beside, never folded into, the parent's own usage.
   const [subagentUsage, setSubagentUsage] = useState<{ sessionId: string; count: number; tokens: number; cost: number } | null>(null);
+  const originId = activeTopPanel === "session" && selectedSession?.relation?.kind === "fork" ? selectedSession.relation.originSessionId : undefined;
+  const origin = originId && sessionCatalog.find((row) => row.id === originId);
   const subagentUsageRootId = activeTopPanel === "session"
     && activeSessionFamily?.subagents.length
     && activeSessionFamily.root.id === selectedSession?.id
@@ -933,28 +953,6 @@ export function AppShell() {
       .catch(() => {});
     return () => { cancelled = true; };
   }, [subagentUsageRootId, subagentUsageKey]);
-  // Context composition, fetched only while the session panel is open. The last result per
-  // session is kept so reopening shows segments at once while a refresh runs.
-  const contextBreakdownCacheRef = useRef<Map<string, ContextBreakdown>>(new Map());
-  const [contextBreakdown, setContextBreakdown] = useState<{ sessionId: string; value: ContextBreakdown } | null>(null);
-  const contextBreakdownSessionId = activeTopPanel === "session" ? selectedSession?.id ?? null : null;
-  // Reported usage changes once per model response, which is when the composition changes too.
-  const contextBreakdownKey = contextUsage?.tokens ?? null;
-  useEffect(() => {
-    if (!contextBreakdownSessionId) return;
-    const cached = contextBreakdownCacheRef.current.get(contextBreakdownSessionId);
-    if (cached) setContextBreakdown({ sessionId: contextBreakdownSessionId, value: cached });
-    let cancelled = false;
-    void fetch(`/api/sessions/${encodeURIComponent(contextBreakdownSessionId)}/context-breakdown`, { cache: "no-store" })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((value: ContextBreakdown | null) => {
-        if (!value) return;
-        contextBreakdownCacheRef.current.set(contextBreakdownSessionId, value);
-        if (!cancelled) setContextBreakdown({ sessionId: contextBreakdownSessionId, value });
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [contextBreakdownSessionId, contextBreakdownKey]);
   const [outlineView, setOutlineView] = useState<MobileOutlineView | null>(null);
   // `bottom` (distance from the viewport bottom) replaces `top` for panels that open upward.
   const [topPanelPos, setTopPanelPos] = useState<{ top?: number; bottom?: number; left: number; width: number } | null>(null);
@@ -973,12 +971,6 @@ export function AppShell() {
       (trigger ?? sidebarToggleRef.current)?.focus();
     });
   }, [activeTopPanel]);
-
-  useEffect(() => {
-    if (!sessionHasBranches) {
-      setActiveTopPanel((panel) => panel === "branches" ? null : panel);
-    }
-  }, [sessionHasBranches]);
 
   useEffect(() => {
     if (!agentsFamily?.subagents.length) {
@@ -1391,6 +1383,24 @@ export function AppShell() {
   }, [getFocusedChatCwd, isMobile]);
 
   const initialSessionId = initialNavigation.sessionId;
+  // The list and the linked chat race. Whichever supplies its metadata first can
+  // open the tab; its first mount uses the same forced history read either way.
+  const initialHistoryRef = useRef<Promise<SessionData | null> | undefined>(undefined);
+  const [initialSession, setInitialSession] = useState<SessionInfo | null>();
+  useEffect(() => {
+    if (!initialSessionId || initialHistoryRef.current) return;
+    const history = readSessionHistory(initialSessionId, true);
+    initialHistoryRef.current = history;
+    void history.then((data) => {
+      if (initialHistoryRef.current === history) setInitialSession(data?.info ?? null);
+    }, () => {
+      initialHistoryRef.current = undefined;
+      setInitialSession(null);
+    });
+  }, [initialSessionId]);
+  useEffect(() => {
+    if (selectedSessionId || newSessionCwd) initialHistoryRef.current = undefined;
+  }, [selectedSessionId, newSessionCwd]);
   const activeProjectKeyRef = useRef<string | null>(null);
 
   // Suppresses sessionKey bump in handleCwdChange during the initial URL restore
@@ -1451,8 +1461,6 @@ export function AppShell() {
   }
 
   const resetChatDetails = useCallback(() => {
-    setBranchTree([]);
-    setBranchActiveLeafId(null);
     setSystemPrompt(null);
     setSystemTools(null);
     setSystemInfoLoading(false);
@@ -1562,9 +1570,6 @@ export function AppShell() {
       }
     }
     setNewSessionCwd(null);
-    if (typeof syncSessionMetadata === "function") {
-      syncSessionMetadata(session.id);
-    }
     setSelectedSession(session);
     const pane = isSplitActiveRef.current ? activeChatPaneRef.current : "primary";
     const reveal = revealSessionPane(chatTabsRef.current, session.id, pane);
@@ -1582,9 +1587,6 @@ export function AppShell() {
     if (reveal.splitChatTabId !== undefined) setSplitChatTabId(reveal.splitChatTabId);
     setActiveChatPane(reveal.pane);
     setSessionKey((k) => k + 1);
-    setBranchTree([]);
-    setBranchActiveLeafId(null);
-    branchLeafChangeFnRef.current = null;
     setSystemPrompt(null);
     setSystemTools(null);
     setSystemInfoLoading(false);
@@ -1600,7 +1602,7 @@ export function AppShell() {
     if (!isRestore) {
       router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
     }
-  }, [activeCwd, router, isMobile, newSessionCwd, selectedSession, syncSessionMetadata]);
+  }, [activeCwd, router, isMobile, newSessionCwd, selectedSession]);
 
   const handleNewSession = useCallback((sessionId: string, cwd: string) => {
     setMainView("chat");
@@ -1707,17 +1709,24 @@ export function AppShell() {
       title,
       session: tab.session ? { ...tab.session, name: title } : tab.session,
     } : tab)));
-    setSessionStats((current) => current?.sessionId === sessionId ? { ...current, sessionName: title } : current);
-  }, []);
+    const stats = statsCache.values.get(sessionId);
+    if (stats) statsCache.set(sessionId, { ...stats, sessionName: title });
+  }, [statsCache]);
 
   const handleAutoNameRef = useRef<(options?: { sessionId?: string }) => Promise<void>>(undefined);
   const namingSessionIdsRef = useRef<Set<string>>(new Set());
+
+  const explorerRefreshPending = useRef(false);
+  const refreshExplorer = useCallback(() => {
+    explorerRefreshPending.current = document.visibilityState === "hidden";
+    if (!explorerRefreshPending.current) setExplorerRefreshKey((k) => k + 1);
+  }, []);
 
   const handleAgentEnd = useCallback((paneSession?: SessionInfo | null, end?: AgentEndInfo) => {
     // The sidebar's reload merges the selected session's new row into it
     // (the sessionCatalog effect), so no list fetch of its own here.
     setRefreshKey((k) => k + 1);
-    setExplorerRefreshKey((k) => k + 1);
+    refreshExplorer();
     const targetSession = paneSession ?? selectedSession;
 
     // Silent auto-name in the background on the first completed turn if untitled
@@ -1750,7 +1759,7 @@ export function AppShell() {
       body,
       tag: targetSession ? `pi-session-complete:${targetSession.id}` : "pi-session-complete",
     });
-  }, [deliverSessionNotification, selectedSession, translate]);
+  }, [deliverSessionNotification, refreshExplorer, selectedSession, translate]);
 
   const handleAttentionNeeded = useCallback((
     request: BlockingExtensionUiRequest,
@@ -1797,9 +1806,9 @@ export function AppShell() {
   // A manual refresh also re-reads a docked column's worktrees; run-time refreshes do not.
   const [dockWorktreeEpoch, setDockWorktreeEpoch] = useState(0);
   const handleExplorerRefresh = useCallback(() => {
-    setExplorerRefreshKey((k) => k + 1);
+    refreshExplorer();
     setDockWorktreeEpoch((epoch) => epoch + 1);
-  }, []);
+  }, [refreshExplorer]);
   const handleWorktreesChanged = useCallback(() => {
     bumpSidebarRefresh();
     setDockWorktreeEpoch((epoch) => epoch + 1);
@@ -1808,13 +1817,21 @@ export function AppShell() {
   // The tree reloads as a run writes and when the window regains focus (#1144):
   // at most one reload a second, shared by every chat pane. No watcher, no polling.
   const explorerRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const requestExplorerRefresh = useCallback(() => scheduleExplorerRefresh(explorerRefreshTimerRef, () => setExplorerRefreshKey((k) => k + 1)), []);
+  const requestExplorerRefresh = useCallback(() => {
+    if (document.visibilityState === "hidden") explorerRefreshPending.current = true;
+    else scheduleExplorerRefresh(explorerRefreshTimerRef, refreshExplorer);
+  }, [refreshExplorer]);
   const handleToolEnd = useCallback((toolName: string) => {
     if (!READ_ONLY_TOOL_NAMES.has(toolName)) requestExplorerRefresh();
   }, [requestExplorerRefresh]);
   useEffect(() => {
+    const onVisibilityChange = () => {
+      if (explorerRefreshPending.current && document.visibilityState === "visible") requestExplorerRefresh();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("focus", requestExplorerRefresh);
     return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("focus", requestExplorerRefresh);
       if (explorerRefreshTimerRef.current) clearTimeout(explorerRefreshTimerRef.current);
       explorerRefreshTimerRef.current = null;
@@ -2021,7 +2038,6 @@ export function AppShell() {
     if (tab.kind === "session" && tab.session) {
       activeNewSessionDraftKeyRef.current = null;
       if (activeSessionIdRef.current !== tab.session.id) {
-        syncSessionMetadata(tab.session.id);
         setSystemPrompt(null);
         setSystemTools(null);
         setSystemInfoLoading(false);
@@ -2036,19 +2052,30 @@ export function AppShell() {
     activeNewSessionDraftKeyRef.current = tab.newSessionDraftKey;
     setSelectedSession(null);
     setNewSessionCwd(tab.newSessionCwd);
-    setSessionStats(null);
-    setContextUsage(null);
-    branchLeafChangeFnRef.current = null;
     resetChatDetails();
     router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false });
-  }, [resetChatDetails, router, syncSessionMetadata]);
+  }, [resetChatDetails, router]);
 
   useEffect(() => {
     if (chatWorkspaceRestored || !catalogLoaded || !draftTabsRestored) return;
+    const focusedTabId = primaryPaneHasFocus ? activeChatTabId : splitChatTabId;
+    const switched = (selectedSessionId && selectedSessionId !== initialSessionId)
+      || (initialSessionId && focusedTabId && focusedTabId !== initialSessionId);
+    if (!switched && initialSessionId && initialSession === undefined && !sessionCatalog.some((s) => s.id === initialSessionId)) return;
     try {
       if (!initialNavigation.requestedCwd) {
-        const restored = restoreChatWorkspace(window.sessionStorage.getItem(CHAT_WORKSPACE_STORAGE_KEY), sessionCatalog, initialNavigation.sessionId);
-        if (restored?.tabs.length) {
+        const sessions = initialSession ? [initialSession, ...sessionCatalog] : sessionCatalog;
+        const restored = restoreChatWorkspace(window.sessionStorage.getItem(CHAT_WORKSPACE_STORAGE_KEY), sessions, switched ? null : initialSessionId);
+        if (restored && (switched || splitChatTabId)) {
+          // Keep the user's panes and previews; recover missing tabs in the background.
+          setChatTabs((tabs) => {
+            const open = new Set(tabs.map((tab) => tab.id));
+            const missing = restored.tabs.filter((tab) => !open.has(tab.id));
+            return [...tabs, ...missing.map<ChatTabItem>((tab) => ({
+              ...tab, pane: splitChatTabId ? tab.pane : "primary", preview: false,
+            }))];
+          });
+        } else if (restored?.tabs.length) {
           // Legacy draft metadata may predate workspace storage; never discard a recoverable draft.
           const ids = new Set(restored.tabs.map((tab) => tab.id));
           const drafts = chatTabsRef.current.filter((tab) => tab.kind === "draft" && tab.dirty && !ids.has(tab.id));
@@ -2073,7 +2100,7 @@ export function AppShell() {
       }
     } catch { /* storage is optional */ }
     setChatWorkspaceRestored(true);
-  }, [catalogLoaded, chatWorkspaceRestored, draftTabsRestored, initialNavigation, router, sessionCatalog]);
+  }, [activeChatTabId, catalogLoaded, chatWorkspaceRestored, draftTabsRestored, initialNavigation, initialSession, initialSessionId, primaryPaneHasFocus, router, selectedSessionId, sessionCatalog, splitChatTabId]);
 
   useEffect(() => {
     persistSessionLayout(CHAT_WORKSPACE_STORAGE_KEY, () => serializeChatWorkspace({
@@ -2774,6 +2801,8 @@ export function AppShell() {
       <ChatWindow
         key={tabKey ?? sessionKey}
         session={tabSession}
+        initialHistory={tabSession?.id === initialSessionId ? initialHistoryRef.current : undefined}
+        homeDir={homeDir}
         searchTarget={isFocusedPane && searchTarget?.sessionId === tabSession?.id ? searchTarget : null}
         onSearchTargetHandled={handleSearchTargetHandled}
         initialScrollPosition={tabSession ? sessionScrollPositionsRef.current.get(tabSession.id) ?? null : null}
@@ -2809,10 +2838,9 @@ export function AppShell() {
         onSystemToolsChange={isFocusedPane ? handleSystemToolsChange : undefined}
         onSystemInfoLoaderChange={isFocusedPane ? handleSystemInfoLoaderChange : undefined}
         onOutlineViewChange={isFocusedPane ? handleOutlineViewChange : undefined}
-        onSessionStatsChange={isFocusedPane ? handleSessionStatsChange : undefined}
+        onSessionStatsChange={isVisiblePane ? handleSessionStatsChange : undefined}
         onSessionStatsPanelOpen={paneEntries[pane].openSessionStats}
         sessionStatsOpen={isFocusedPane && activeTopPanel === "session"}
-        onContextUsageChange={isFocusedPane ? handleContextUsageChange : undefined}
         onOpenFile={handleOpenLinkedFile}
         onOpenSession={handleOpenSession}
         onOpenMcpSettings={handleOpenMcpSettings}
@@ -2847,6 +2875,7 @@ export function AppShell() {
     setHistoryExporting(true);
     const run = ++historyExportRunRef.current;
     const params = new URLSearchParams({ format: "md" });
+    const branchActiveLeafId = branches.values.get(selectedSession.id)?.activeLeafId;
     if (branchActiveLeafId) params.set("leafId", branchActiveLeafId);
     params.set("tz", String(-new Date().getTimezoneOffset()));
     params.set("lang", locale);
@@ -2875,7 +2904,7 @@ export function AppShell() {
     } finally {
       setHistoryExporting(false);
     }
-  }, [branchActiveLeafId, locale, selectedSession, translate]);
+  }, [branches, locale, selectedSession, translate]);
 
   const handleSidebarFork = useCallback(async (source: SessionInfo) => {
     if (forkInFlightRef.current) return;
@@ -2929,6 +2958,7 @@ export function AppShell() {
     setHistoryExportError(null);
     setSessionForking(true);
     try {
+      const branchActiveLeafId = branches.values.get(sourceId)?.activeLeafId;
       const result = await sendAgentCommand<{ newSessionId?: string }>(sourceId, {
         type: "fork_branch",
         ...(branchActiveLeafId ? { entryId: branchActiveLeafId } : {}),
@@ -2944,7 +2974,7 @@ export function AppShell() {
       forkInFlightRef.current = false;
       setSessionForking(false);
     }
-  }, [branchActiveLeafId, handleSessionForked, selectedSession, translate, sendAgentCommand]);
+  }, [branches, handleSessionForked, selectedSession, translate, sendAgentCommand]);
 
   // Show chat area if a session is selected, or if we have a cwd to start a new session in
   const effectiveNewSessionCwd = newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
@@ -3178,7 +3208,7 @@ export function AppShell() {
   // Desktop with the sidebar open: the toggle leads the sidebar's top row (Cursor); otherwise the
   // chat top bar's. One element, mounted in one place at a time (its ref restores focus).
   const sidebarToggleInHeader = isMobile || !sidebarOpen;
-  const sidebarToggleButton = (
+  const sidebarToggleButton = useMemo(() => (
       <button
         ref={sidebarToggleRef}
         data-dialog-focus-fallback="true"
@@ -3196,18 +3226,34 @@ export function AppShell() {
         </Icon>
         {menuNeedsYou && <span className="mobile-menu-dot" aria-hidden="true" />}
       </button>
-  );
+  ), [handleSidebarToggle, menuNeedsYou, sidebarOpen, translate]);
+  const visiblePrimaryId = primaryTab?.session?.id ?? selectedSessionId;
+  const visibleSecondaryId = isSplitActive ? secondaryTab?.session?.id : null;
+  const chatVisible = mainView === "chat" && !panelCoversPage && !settingsSection && !(isMobile && (sidebarOpen || rightPanelOpen));
+  const visibleSessionIds = useMemo(() => (
+    chatVisible ? [visiblePrimaryId, visibleSecondaryId].filter((id): id is string => Boolean(id)) : []
+  ), [chatVisible, visiblePrimaryId, visibleSecondaryId]);
+  const openSidebarSettings = useCallback(() => setSettingsSection(getLastSettingsSection(projectTrustCwd)), [projectTrustCwd]);
+  const prefetchSidebarSettings = useCallback(() => prefetchSettings(projectTrustCwd), [projectTrustCwd]);
+  const showSidebarFiles = useCallback((cwd: string) => showInPanel(cwd, "files"), [showInPanel]);
+  const toggleRoutines = useCallback(() => {
+    if (mainView === "routines") closeRoutines();
+    else {
+      setMainView("routines");
+      setRoutinesOpened(true);
+    }
+    if (isMobile) setSidebarOpen(false);
+  }, [mainView, closeRoutines, isMobile]);
 
   const sidebarContent = (
     <>
       <SessionSidebar
         sidebarToggle={sidebarToggleInHeader ? null : sidebarToggleButton}
-        onOpenSettings={() => setSettingsSection(getLastSettingsSection(projectTrustCwd))}
+        onOpenSettings={openSidebarSettings}
         settingsOpen={Boolean(settingsSection)}
-        onPrefetchSettings={() => prefetchSettings(projectTrustCwd)}
+        onPrefetchSettings={prefetchSidebarSettings}
         selectedSessionId={selectedSession?.id ?? null}
-        visibleSessionIds={mainView === "chat" && !panelCoversPage && !settingsSection && !(isMobile && (sidebarOpen || rightPanelOpen))
-          ? [primaryTab?.session?.id ?? selectedSession?.id, isSplitActive ? secondaryTab?.session?.id : null].filter((id): id is string => Boolean(id)) : []}
+        visibleSessionIds={visibleSessionIds}
         onSelectSession={handleSelectSession}
         onOpenSessionInNewTab={handlePinSession}
         onSessionDragChange={isMobile ? undefined : handleSessionDragChange}
@@ -3215,12 +3261,13 @@ export function AppShell() {
         forking={sessionForking}
         onNewSession={handleNewSession}
         initialSessionId={initialSessionId}
+        initialSession={initialSession}
         skipInitialProjectSelection={!requestedCwdDismissed && initialNavigation.requestedCwd !== null}
         refreshKey={refreshKey}
         onSessionDeleted={handleSessionDeleted}
         selectedCwd={panelCwd}
         onCwdChange={handleCwdChange}
-        onShowFiles={(cwd) => showInPanel(cwd, "files")}
+        onShowFiles={showSidebarFiles}
         onBackgroundTaskDone={handleBackgroundTaskDone}
         onRunningSessionIdsChange={handleRunningSessionIdsChange}
         onSessionMarkersChange={handleSessionMarkersChange}
@@ -3237,25 +3284,10 @@ export function AppShell() {
         readToggleRequest={readToggleRequest}
         newSessionOpen={onNewSessionPage}
         routinesOpen={mainView === "routines"}
-        onToggleRoutines={() => {
-          if (mainView === "routines") closeRoutines();
-          else {
-            setMainView("routines");
-            setRoutinesOpened(true);
-          }
-          if (isMobile) setSidebarOpen(false);
-        }}
+        onToggleRoutines={toggleRoutines}
       />
     </>
   );
-
-  const getBranchDataForSession = (session: SessionInfo | null) => {
-    if (!session) return null;
-    if (session.id === selectedSession?.id) {
-      return { tree: branchTree, activeLeafId: branchActiveLeafId, onLeafChange: branchLeafChangeFnRef.current ?? undefined };
-    }
-    return branchDataCacheRef.current.get(session.id) ?? null;
-  };
 
   const renderProjectTrustWarning = (mobileBanner: boolean, visible = true) => {
     if (!visible || !showChat || !projectTrust || projectTrust.trusted) return null;
@@ -3318,8 +3350,6 @@ export function AppShell() {
     const sessionFamily = session ? sessionFamilies.get(session.id) ?? null : null;
     const hasSubagentSessionsForSession = Boolean(sessionFamily?.subagents.length);
     const agentsSummary = summarizeSubagents(sessionFamily, runningSessionIds, seenFailedAgentIds);
-    const branchData = getBranchDataForSession(session);
-    const sessionHasBranchesForSession = Boolean(branchData && hasSessionBranches(branchData.tree));
     const toolsUnavailable = mobile && !showChat;
     const filesCwd = session?.cwd ?? effectiveNewSessionCwd;
     if (!mobile && !showChat) return null;
@@ -3354,35 +3384,39 @@ export function AppShell() {
             }}
           />
         )}
-        {sessionTools && sessionHasBranchesForSession && (mobile ? (
-          <button
-            type="button"
-            onClick={() => toggleTopPanel("branches")}
-            title={translate("i18n.branches")}
-            aria-label={translate("i18n.branches")}
-            aria-pressed={interactive && activeTopPanel === "branches"}
-            data-top-panel-trigger={interactive ? "branches" : undefined}
-            className="workspace-header-action"
-            data-mobile-toolbar-action="branches"
-            disabled={!branchData?.onLeafChange}
-          >
-            <Icon size={16}>
-              <line x1="6" y1="3" x2="6" y2="15" />
-              <rect x="15" y="3" width="6" height="6" />
-              <rect x="3" y="15" width="6" height="6" />
-              <path d="M18 9v9H9" />
-            </Icon>
-          </button>
-        ) : (
-          <BranchNavigator
-            tree={branchTree}
-            compact
-            open={interactive && activeTopPanel === "branches"}
-            onToggle={() => toggleTopPanel("branches")}
-            hasSession
-            disabled={!branchData?.onLeafChange}
-          />
-        ))}
+        {sessionTools && session && (
+          <SessionBranches cache={branches} id={session.id}>
+            {(branchData) => mobile ? (
+              <button
+                type="button"
+                onClick={() => toggleTopPanel("branches")}
+                title={translate("i18n.branches")}
+                aria-label={translate("i18n.branches")}
+                aria-pressed={interactive && activeTopPanel === "branches"}
+                data-top-panel-trigger={interactive ? "branches" : undefined}
+                className="workspace-header-action"
+                data-mobile-toolbar-action="branches"
+                disabled={!branchData.onLeafChange}
+              >
+                <Icon size={16}>
+                  <line x1="6" y1="3" x2="6" y2="15" />
+                  <rect x="15" y="3" width="6" height="6" />
+                  <rect x="3" y="15" width="6" height="6" />
+                  <path d="M18 9v9H9" />
+                </Icon>
+              </button>
+            ) : (
+              <BranchNavigator
+                tree={branchData.tree}
+                compact
+                open={interactive && activeTopPanel === "branches"}
+                onToggle={() => toggleTopPanel("branches")}
+                hasSession
+                disabled={!branchData.onLeafChange}
+              />
+            )}
+          </SessionBranches>
+        )}
         {/* Phones: the outline (desktop's minimap) keeps its own button beside ⋯, one tap away.
             A new session has nothing to outline. */}
         {sessionTools && mobile && session && (
@@ -3761,15 +3795,17 @@ export function AppShell() {
               <div className="popover-surface" style={activeTopPanel === "branches" && !isMobile
                 ? { overflow: "hidden" }
                 : { maxHeight: "inherit", display: "flex", flexDirection: "column", overflow: "hidden" }}>
-              {activeTopPanel === "branches" && (
-                <BranchTreeList tree={branchTree} activeLeafId={branchActiveLeafId} onLeafChange={branchLeafChangeFnRef.current ? handleBranchLeafChange : undefined} hasSession={showChat} />
+              {activeTopPanel === "branches" && selectedSession && (
+                <SessionBranches cache={branches} id={selectedSession.id} onEmpty={closeTopPanel}>
+                  {(data) => <BranchTreeList {...data} hasSession={showChat} />}
+                </SessionBranches>
               )}
               {activeTopPanel === "outline" && (
                 <MobileOutlineList view={outlineView ?? { items: [], onJumpToEntry: async () => {} }} onClose={closeTopPanel} />
               )}
-              {activeTopPanel === "session" && (
-                <div style={{ padding: "12px 14px", minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}>
-                  {sessionStats ? (() => {
+              {activeTopPanel === "session" && selectedSession && (
+                <SessionStatsContent key={selectedSession.id} cache={statsCache} id={selectedSession.id} breakdowns={breakdowns}
+                  render={(sessionStats, breakdown, originLink) => {
                     const formatDuration = (ms: number) => {
                       if (ms <= 0) return "0s";
                       const totalSec = Math.floor(ms / 1000);
@@ -3834,7 +3870,7 @@ export function AppShell() {
                     );
 
                     // 1. Active Context
-                    const ctx = contextUsage ?? sessionStats.contextUsage;
+                    const ctx = sessionStats.contextUsage;
                     const pct = ctx?.percent ?? (ctx?.tokens !== null && ctx?.contextWindow ? (ctx.tokens / ctx.contextWindow) * 100 : null);
                     const clampedPct = pct !== null ? Math.min(100, Math.max(0, pct)) : 0;
                     const isHigh = pct !== null && pct >= 85;
@@ -3846,7 +3882,6 @@ export function AppShell() {
                     // Listed under the meter only: one-color shades on the meter were too close to read.
                     // Column-major 2×2: fixed overhead left, what grows with work right. All four stay
                     // so the grid never reflows; a session without a recorded prompt shows "—".
-                    const breakdown = contextBreakdown?.sessionId === sessionStats.sessionId ? contextBreakdown.value : null;
                     const breakdownParts = breakdown ? ([
                       ["systemPrompt", "system.prompt", breakdown.systemPrompt, "system"],
                       ["tools", "session.contextTools", breakdown.tools, "tools"],
@@ -3972,19 +4007,13 @@ export function AppShell() {
 
                     // 3. Session
                     const timing = formatModelTiming(sessionStats.timing);
-                    const displayWorkspacePath = selectedSession
-                      ? homeDir && selectedSession.cwd.startsWith(homeDir)
-                        ? `~${selectedSession.cwd.slice(homeDir.length)}`
-                        : selectedSession.cwd
-                      : null;
+                    const displayWorkspacePath = selectedSession ? shortenHomePath(selectedSession.cwd, homeDir) : null;
                     const text = (value: React.ReactNode, title?: string, ...buttons: React.ReactNode[]) => (
                       <div className="session-stats-text">
                         <span title={title} className="session-stats-ellipsis">{value}</span>
                         {buttons}
                       </div>
                     );
-                    const originId = selectedSession?.relation?.kind === "fork" ? selectedSession.relation.originSessionId : undefined;
-                    const origin = originId && sessionCatalog.find((row) => row.id === originId);
                     const sessionBlock = section(
                       translate("session.infoSection"),
                       totalActiveMs > 0 && (
@@ -3996,19 +4025,7 @@ export function AppShell() {
                         {sessionStats.sessionName && (
                           <>{label(translate("session.name"))}{text(sessionStats.sessionName, sessionStats.sessionName)}</>
                         )}
-                        {origin && (
-                          <>
-                            {label(translate("session.forkedFrom"))}
-                            <button
-                              type="button"
-                              className="session-stats-ellipsis session-origin"
-                              title={getSessionDisplayTitle(origin)}
-                              onClick={() => { closeTopPanel(); handleSelectSession(origin); }}
-                            >
-                              {getSessionDisplayTitle(origin)}
-                            </button>
-                          </>
-                        )}
+                        {originLink && <>{label(translate("session.forkedFrom"))}{originLink}</>}
                         {selectedSession && displayWorkspacePath && (
                           <>
                             {label(translate("session.directory"))}
@@ -4056,12 +4073,19 @@ export function AppShell() {
                         {sessionBlock}
                       </div>
                     );
-                  })() : (
-                    <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                       {translate("session.load")}
-                    </div>
+                  }}
+                >
+                  {origin && (
+                    <button
+                      type="button"
+                      className="session-stats-ellipsis session-origin"
+                      title={getSessionDisplayTitle(origin)}
+                      onClick={() => { closeTopPanel(); handleSelectSession(origin); }}
+                    >
+                      {getSessionDisplayTitle(origin)}
+                    </button>
                   )}
-                </div>
+                </SessionStatsContent>
               )}
               </div>
               )}
@@ -4427,6 +4451,7 @@ export function AppShell() {
                 <FileViewer
                   filePath={tab.filePath}
                   cwd={tab.cwd ?? activeCwd ?? undefined}
+                  homeDir={homeDir}
                   sourceSessionId={tab.sourceSessionId}
                   gitRefreshKey={explorerRefreshKey}
                   initialDisplayMode={tab.initialDisplayMode}

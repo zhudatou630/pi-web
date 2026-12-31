@@ -38,6 +38,13 @@ test("lists auto-discovered top-level extensions", async () => {
   assert.equal(body.totals.extensions, 1);
 });
 
+for (const source of ["git:github.com/owner/repo@feature/foo", "https://github.com/owner/repo.git#feature/foo"]) test(`lists the configured git branch including its slash: ${source}`, async () => {
+  await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: [source] }));
+  const { packages } = await (await GET(jsonReq(`/api/plugins?cwd=${encodeURIComponent(cwd)}`, "GET"))).json();
+  assert.equal(packages[0].configuredVersion, "feature/foo");
+  assert.equal(packages[0].canCheckForUpdates, false);
+});
+
 const post = (body) => POST(jsonReq("/api/plugins", "POST", { cwd, ...body }));
 
 test("switches a single package skill globally without touching the rest of the package", async () => {
@@ -59,6 +66,51 @@ test("switches a single package skill globally without touching the rest of the 
 
   // Only the four resource kinds map to a settings key.
   assert.equal((await post({ action: "enable-resource", kind: "constructor", path: dropped })).status, 400);
+});
+
+test("package toggles match trimmed sources without rewriting their spelling", async () => {
+  const path = join(agentDir, "settings.json");
+  const source = `  ${join(root, "padded")}  `;
+  await writeFile(path, JSON.stringify({ packages: [source] }));
+  for (const action of ["disable", "enable"]) {
+    const response = await post({ action, source: source.trim() });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).packages[0].disabled, action === "disable");
+    const { packages } = JSON.parse(await readFile(path, "utf8"));
+    assert.deepEqual(packages, [action === "disable" ? { source, extensions: [], skills: [], prompts: [], themes: [] } : source]);
+  }
+});
+
+test("package toggles distinguish a missing package from unreadable settings", async () => {
+  const path = join(agentDir, "settings.json");
+  for (const [settings, status, message] of [
+    ['{"packages":[]}', 404, /No matching package found/],
+    ['{"packages":[', 500, /Cannot read .*settings.json/],
+  ]) {
+    await writeFile(path, settings);
+    for (const action of ["enable", "disable"]) {
+      const response = await post({ action, source: "npm:missing" });
+      assert.equal(response.status, status);
+      assert.match((await response.json()).error, message);
+      assert.equal(await readFile(path, "utf8"), settings);
+    }
+  }
+  await writeFile(path, "{}");
+});
+
+test("package toggles report queued settings write errors", async (t) => {
+  const { SettingsManager } = await jiti.import("@earendil-works/pi-coding-agent");
+  const source = "npm:configured";
+  const settings = SettingsManager.fromStorage({
+    withLock(scope, update) {
+      const content = scope === "global" ? JSON.stringify({ packages: [source] }) : undefined;
+      if (update(content) !== undefined) throw new Error("disk full");
+    },
+  });
+  t.mock.method(SettingsManager, "create", () => settings);
+  const response = await post({ action: "disable", source });
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /Cannot write .*disk full/);
 });
 
 test("removes and updates local packages by the relative path their settings store", async () => {

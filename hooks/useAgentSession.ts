@@ -19,6 +19,7 @@ import type {
 } from "@/lib/types";
 import { useI18n } from "@/hooks/useI18n";
 import { isBlockingExtensionUiRequest } from "@/lib/browser-notifications";
+import { createCustomUiInputQueue } from "@/lib/custom-ui-input";
 import { normalizeToolCalls } from "@/lib/normalize";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
@@ -30,6 +31,7 @@ import { CONFIGURED_TOOL_PRESET, getPresetFromToolNames, getPresetFromTools, get
 import type { ContextUsage, SessionStatsInfo } from "@/lib/pi-types";
 import type { BugReportOutcome } from "@/lib/rpc-manager";
 import { mergeSessionStats, type SessionFileStats } from "@/lib/session-stats";
+import { skillExpansionToCommand } from "@/lib/slash-display";
 import { userMessageKey, userMessageReceiptKey } from "@/lib/prompt-recovery";
 import {
   AgentEventConnection,
@@ -70,6 +72,7 @@ import {
 
 export interface SessionData {
   sessionId: string;
+  info?: SessionInfo | null;
   filePath: string;
   totalActiveMs: number;
   tree: SessionTreeNode[];
@@ -86,6 +89,16 @@ export interface SessionData {
   /** Cumulative usage over ALL session-file entries (incl. compacted history). */
   stats?: SessionFileStats;
   contextUsage?: ContextUsage | null;
+}
+
+export async function readSessionHistory(sid: string, force: boolean, anchor?: string): Promise<SessionData | null> {
+  const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
+  if (force) params.set("force", "1");
+  if (anchor) params.set("anchor", anchor);
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }
 
 interface AgentEvent {
@@ -119,9 +132,9 @@ type AgentStateResponse = {
 };
 
 type RecalledQueue = Partial<Record<keyof QueuedMessages, Array<string | QueuedPrompt>>>;
-type PromptSubmission = { message: string; images?: AttachedImage[]; userMsg: AgentMessage };
+type PromptSubmission = { message: string; images?: Base64ImageAttachment[]; userMsg: AgentMessage; retry: boolean };
 
-function promptCommand(message: string, images?: AttachedImage[]) {
+function promptCommand(message: string, images?: Base64ImageAttachment[]) {
   return {
     type: "prompt", message,
     ...(images?.length ? { images: images.map(({ data, mimeType }) => ({ type: "image", data, mimeType })) } : {}),
@@ -239,6 +252,7 @@ export interface AgentEndInfo {
 
 export interface UseAgentSessionOptions {
   session: SessionInfo | null;
+  initialHistory?: Promise<SessionData | null>;
   sessionRunning?: boolean;
   newSessionCwd: string | null;
   newSessionDraftKey: string | null;
@@ -451,13 +465,21 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const extensionDialog = extensionDialogs[0] ?? null;
   const [extensionCustomUis, setExtensionCustomUis] = useState<ExtensionUiCustomRequest[]>([]);
   const extensionCustomUi = extensionCustomUis[0] ?? null;
+  const [customUiInput] = useState(createCustomUiInputQueue);
+  const clearExtensionUi = useCallback(() => {
+    customUiInput.clearExcept();
+    setExtensionDialogs([]);
+    setExtensionCustomUis([]);
+  }, [customUiInput]);
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessages>({ steering: [], followUp: [] });
 
   const eventConnectionRef = useRef<AgentEventConnection | null>(null);
+  const initialHandshakeRef = useRef(false);
   const [reconnecting, setReconnecting] = useState(false);
   const reconnectHintTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const clearReconnectHint = useCallback(() => {
     clearTimeout(reconnectHintTimerRef.current);
+    reconnectHintTimerRef.current = undefined;
     setReconnecting(false);
   }, []);
   const eventStreamGraceRef = useRef<{ timer?: ReturnType<typeof setTimeout> } | null>(null);
@@ -489,8 +511,12 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   const streamDeltaFrameRef = useRef<number | null>(null);
   const pendingStreamDeltasRef = useRef<ClientAssistantMessageEvent[]>([]);
   const executeBashRef = useRef<(command: string, excludeFromContext: boolean) => Promise<void> | undefined>(undefined);
-  const handleNavigateRef = useRef<((entryId: string) => Promise<boolean>) | undefined>(undefined);
-  const navigationPendingRef = useRef(false);
+  const handleNavigateRef = useRef<((entryId: string, replacePrompt: boolean) => Promise<boolean>) | undefined>(undefined);
+  const navigationPendingRef = useRef<"moving" | "resync" | null>(null);
+  const compactingRef = useRef(isCompacting);
+  compactingRef.current = isCompacting;
+  const navigationBusy = useCallback(() => Boolean(navigationPendingRef.current || endedSessionRef.current
+    || agentRunningRef.current || sessionRunningRef.current || bashRunningRef.current || directImageRef.current || compactingRef.current), []);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const ensuringNewSessionRef = useRef<Promise<string | null> | null>(null);
   const warmCwdRef = useRef(newSessionCwd);
@@ -517,6 +543,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   // before an append must not overwrite it; the run's settle reload refreshes later.
   const localAppendSeqRef = useRef(0);
   const historyAppliedIdRef = useRef(0);
+  const historyLeafIdRef = useRef<string | null | undefined>(undefined);
   const modelSwitchPendingRef = useRef(false);
   const modelSelectionVersionRef = useRef(0);
   const modelSelectionAppliedIdRef = useRef(0);
@@ -535,19 +562,27 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   sessionRunningRef.current = Boolean(sessionRunning);
   visiblePaneRef.current = isVisiblePane;
   const isMountedSession = useCallback((sid: string) => sessionHookMountedRef.current && sessionIdRef.current === sid, []);
+  const startReconnectHint = useCallback((sid: string) => {
+    if (document.visibilityState === "hidden" || reconnectHintTimerRef.current !== undefined) return;
+    reconnectHintTimerRef.current = setTimeout(() => {
+      if (isMountedSession(sid) && document.visibilityState === "visible") setReconnecting(true);
+    }, RECONNECT_HINT_DELAY_MS);
+  }, [isMountedSession]);
   const shouldKeepEventStream = useCallback((sid: string) => (
     isMountedSession(sid) && endedSessionRef.current !== sid
     && (visiblePaneRef.current || agentRunningRef.current || eventStreamGraceRef.current !== null
       || (sessionPropIdRef.current === sid && sessionRunningRef.current))
   ), [isMountedSession]);
   if (!eventConnectionRef.current) {
+    let firstSource = isVisiblePane;
     eventConnectionRef.current = new AgentEventConnection({
       createSource: (sid) => {
-        const source = new EventSource(buildAgentEventSourceUrl(sid));
-        // The server answers before the agent is ready, so a slow cold start is not "reconnecting".
-        source.onopen = clearReconnectHint;
-        return source;
+        initialHandshakeRef.current = firstSource;
+        firstSource = false;
+        return new EventSource(buildAgentEventSourceUrl(sid));
       },
+      onOpen: clearReconnectHint,
+      onRetrying: startReconnectHint,
       onEvent: (event) => handleAgentEventRef.current?.(event as AgentEvent),
       shouldMaintain: shouldKeepEventStream,
       readinessTimeoutMs: EVENT_STREAM_READY_TIMEOUT_MS,
@@ -614,7 +649,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
 
   const restoreSubmission = useCallback((
     text: string,
-    images: AttachedImage[] | undefined,
+    images: Base64ImageAttachment[] | undefined,
     targetDraftKey: string | undefined,
   ) => {
     const draftImages = images?.map(({ data, mimeType }) => ({ data, mimeType }));
@@ -729,8 +764,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setHasEarlierMessages(history.hasMore);
   }, []);
 
-  const loadSession = useCallback(async (sid: string, showLoading = false, includeState = false, idleOnly = false) => {
-    if (navigationPendingRef.current) return null;
+  const loadSession = useCallback(async (sid: string, options: {
+    showLoading?: boolean;
+    includeState?: boolean;
+    idleOnly?: boolean;
+    initialHistory?: Promise<SessionData | null>;
+  } = {}) => {
+    const { showLoading, includeState = false, idleOnly, initialHistory } = options;
+    if (navigationPendingRef.current === "moving") return null;
     const branch = historyBranchRef.current;
     const modelSelectionVersion = modelSelectionVersionRef.current;
     const runId = promptRunIdRef.current;
@@ -739,22 +780,19 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const appendSeq = localAppendSeqRef.current;
     try {
       if (showLoading) setLoading(true);
-      const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
-      // `includeState` marks a session mount or page refresh. Only then does the
-      // server probe the file tail for writes made by another pi process: ordinary
-      // reads keep serving the live snapshot instead of stat-ing on every poll.
-      if (includeState) params.set("force", "1");
+      // Only a mount or page refresh probes the file for writes by another pi process.
       // A reader who scrolled up keeps the history above them: the page must overlap it.
       const anchor = idleOnly || endedSessionRef.current === sid || !isNearBottomRef.current ? loadedHistoryRef.current.entryIds.at(-1) : undefined;
-      if (anchor) params.set("anchor", anchor);
-      const historyPromise = fetch(`/api/sessions/${encodeURIComponent(sid)}?${params}`);
+      const historyPromise = initialHistory ?? readSessionHistory(sid, includeState, anchor);
       const read = includeState ? captureAgentRead(sid) : null;
       const statePromise = read ? fetch(`/api/sessions/${encodeURIComponent(sid)}/state`) : null;
       statePromise?.catch(() => {}); // Prevent unhandled rejection if history exits early.
-      const res = await historyPromise;
-      if (sessionIdRef.current !== sid || historyBranchRef.current !== branch) return null;
-      if (res.status === 404) {
-        if (showLoading && endedSessionRef.current !== sid && canApplyModelSelection(modelSelectionVersion, usageRequestId)) {
+      const d = await historyPromise;
+      if (!isMountedSession(sid) || historyBranchRef.current !== branch) return null;
+      if (!d) {
+        if (navigationPendingRef.current === "resync") throw new Error("HTTP 404");
+        if (showLoading && endedSessionRef.current !== sid && usageRequestId > historyAppliedIdRef.current
+          && canApplyModelSelection(modelSelectionVersion, usageRequestId)) {
           modelSelectionAppliedIdRef.current = usageRequestId;
           setData(null);
           setActiveLeafId(null);
@@ -764,9 +802,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         return null;
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const d = await res.json() as SessionData;
-      if (!isMountedSession(sid) || historyBranchRef.current !== branch) return null;
+
       if (idleOnly && (agentRunningRef.current || promptRunIdRef.current !== runId)) return null;
       if (localAppendSeqRef.current !== appendSeq) {
         messagesLoaded = true;
@@ -777,6 +813,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       // already shown is older and must not replace it; its state part still applies.
       if (usageRequestId > historyAppliedIdRef.current) {
         historyAppliedIdRef.current = usageRequestId;
+        historyLeafIdRef.current = d.leafId;
         const incoming = { ...d.context, entryIds: d.context.entryIds ?? [] };
         const merged = showLoading ? incoming : mergeLoadedHistory(loadedHistoryRef.current, incoming);
         const syncModelSelection = canApplyModelSelection(modelSelectionVersion, usageRequestId);
@@ -791,6 +828,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }));
         setActiveLeafId(d.leafId);
         replaceHistory(merged);
+        if (navigationPendingRef.current === "resync") navigationPendingRef.current = null;
         sessionToolsPinnedRef.current = d.toolNames !== undefined;
         setToolPresetState(d.toolNames !== undefined ? getPresetFromToolNames(d.toolNames) : CONFIGURED_TOOL_PRESET);
         if (syncModelSelection) {
@@ -799,10 +837,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         setError(null);
         applyContextUsage(d.contextUsage, sid, runId, usageRequestId);
+        // A reconnect can supply the first history while the mount is still waiting.
+        setLoading(false);
       }
 
       messagesLoaded = true;
-      if (showLoading) setLoading(false);
       if (!statePromise || !read) return null;
 
       try {
@@ -822,7 +861,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         return null;
       }
     } catch (e) {
-      if (endedSessionRef.current !== sid) setError(String(e));
+      if (isMountedSession(sid) && endedSessionRef.current !== sid
+        && historyBranchRef.current === branch && usageRequestId > historyAppliedIdRef.current) {
+        setError(String(e));
+      }
       return null;
     } finally {
       if (showLoading && !messagesLoaded) setLoading(false);
@@ -834,28 +876,39 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     const read = idleMessageReadRef.current;
     read.sid = sid;
     read.dirty = true;
-    if (read.reading || bashRunningRef.current || navigationPendingRef.current) return;
+    if (read.reading) return;
     read.reading = true;
     try {
       await Promise.resolve(); // A synchronous notification burst shares a read.
       while (read.dirty) {
-        if (bashRunningRef.current || navigationPendingRef.current) return;
+        if (bashRunningRef.current || navigationPendingRef.current === "moving") return;
         read.dirty = false;
         const current = read.sid;
         if (!isMountedSession(current) || endedSessionRef.current === current || agentRunningRef.current) continue;
-        await loadSession(current, false, false, true);
+        await loadSession(current, { idleOnly: true });
       }
     } finally { read.reading = false; }
   }, [isMountedSession, loadSession]);
 
-  const fetchContextPage = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: { tail?: number; signal?: AbortSignal }) => {
+  const resyncHistory = useCallback(async (sid: string) => {
+    // The server already moved. Only a fresh history can unlock sends, even if this reload fails.
+    navigationPendingRef.current = "resync";
+    setData(null);
+    setActiveLeafId(null);
+    replaceHistory({ messages: [], entryIds: [], oldestEntryId: null, hasMore: false }, false);
+    await loadSession(sid, { showLoading: true });
+  }, [loadSession, replaceHistory]);
+
+  const fetchContextPage = useCallback(async (sid: string, leafId: string | null, before?: string | null, options?: {
+    tail?: number; signal?: AbortSignal; navigation?: { replacePrompt: boolean; runStart: number };
+  }) => {
     if (before && navigationPendingRef.current) return;
     const branch = historyBranchRef.current;
     const modelSelectionVersion = modelSelectionVersionRef.current;
     const requestId = ++contextUsageRequestIdRef.current;
     try {
       const params = new URLSearchParams({ deferThinking: "1", deferMedia: "1" });
-      if (leafId) params.set("leafId", leafId);
+      if (leafId) params.set(options?.navigation?.replacePrompt ? "before" : "leafId", leafId);
       // Page upward: ask the server for the `tail` ancestors preceding `before`,
       // then prepend them. Omitting `before` fetches the most-recent `tail`.
       if (before) params.set("before", before);
@@ -865,6 +918,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json() as { context: SessionData["context"] };
       if (!isMountedSession(sid) || historyBranchRef.current !== branch || options?.signal?.aborted) return;
+      // Another tab can start and finish a run while Retry is waiting for its ancestors.
+      if (options?.navigation?.replacePrompt && options.navigation.runStart !== runStartRef.current) {
+        await resyncHistory(sid);
+        return;
+      }
       const syncModelSelection = !before && canApplyModelSelection(modelSelectionVersion, requestId);
       if (syncModelSelection) modelSelectionAppliedIdRef.current = requestId;
       setData((prev) => {
@@ -898,9 +956,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       return d.context;
     } catch (e) {
+      if (options?.navigation) throw e;
       if (!options?.signal?.aborted) console.error("Failed to load context:", e);
     }
-  }, [canApplyModelSelection, isMountedSession, replaceHistory]);
+  }, [canApplyModelSelection, isMountedSession, replaceHistory, resyncHistory]);
 
   // One request per older cursor, kept until a different cursor renders. The sentinel can
   // report the same cursor again after its page landed but before React renders the next
@@ -1105,14 +1164,13 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     closeEvents();
     sessionIdRef.current = null;
     ensuringNewSessionRef.current = null;
-    setExtensionDialogs([]);
-    setExtensionCustomUis([]);
+    clearExtensionUi();
     setSlashCommands([]);
     setSlashCommandsLoading(false);
     setSystemPrompt(null);
     setContextUsage(null);
     onSystemToolsChange?.(null);
-  }, [isNew, newSessionCwd, cancelEventStreamGrace, closeEvents, onSystemToolsChange]);
+  }, [isNew, newSessionCwd, cancelEventStreamGrace, clearExtensionUi, closeEvents, onSystemToolsChange]);
 
   const ensureEventsConnected = useCallback((sid: string) => eventConnectionRef.current!.ensureConnected(sid), []);
   const maintainEventsConnected = useCallback((sid: string) => eventConnectionRef.current!.maintain(sid), []);
@@ -1165,28 +1223,29 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [applyLiveAgentState, canApplyModelSelection, isMountedSession, loadTools, sendAgentCommand]);
 
-  const sendExtensionUiCommand = useCallback(async (command: Record<string, unknown>, errorLabel: string) => {
-    const sid = sessionIdRef.current;
-    if (!sid) return;
-    try {
-      const result = await sendAgentCommand<{ startupPending?: boolean }>(sid, command);
-      if (result?.startupPending) void refreshStartupState(sid);
-    } catch (e) {
-      console.error(errorLabel, e);
-    }
-  }, [refreshStartupState, sendAgentCommand]);
+  const sendExtensionUiCommand = useCallback(async (sid: string, command: Record<string, unknown>, signal?: AbortSignal) => {
+    if (!isMountedSession(sid)) return;
+    const result = await sendAgentCommand<{ startupPending?: boolean }>(sid, command, signal);
+    if (result?.startupPending && isMountedSession(sid)) void refreshStartupState(sid);
+  }, [isMountedSession, refreshStartupState, sendAgentCommand]);
 
   const respondToExtensionUi = useCallback((
     request: ExtensionUiDialogRequest,
     response: { value: string } | { confirmed: boolean } | { cancelled: true },
   ) => {
     setExtensionDialogs((queue) => queue.filter((dialog) => dialog.id !== request.id));
-    return sendExtensionUiCommand({ type: "extension_ui_response", id: request.id, ...response }, "Failed to send extension UI response:");
+    const sid = sessionIdRef.current;
+    if (!sid) return;
+    return sendExtensionUiCommand(sid, { type: "extension_ui_response", id: request.id, ...response })
+      .catch((error) => console.error("Failed to send extension UI response:", error));
   }, [sendExtensionUiCommand]);
 
-  const sendExtensionCustomInput = useCallback((request: ExtensionUiCustomRequest, data: string) => (
-    sendExtensionUiCommand({ type: "extension_ui_input", id: request.id, data }, "Failed to send extension custom UI input:")
-  ), [sendExtensionUiCommand]);
+  const sendExtensionCustomInput = useCallback((request: ExtensionUiCustomRequest, data: string) => {
+    const sid = sessionIdRef.current;
+    if (!sid) return;
+    return customUiInput.enqueue({ type: "extension_ui_input", id: request.id, data },
+      (command, signal) => sendExtensionUiCommand(sid, command, signal));
+  }, [customUiInput, sendExtensionUiCommand]);
 
   const shownNoticeIdsRef = useRef(new Set<string>());
   const addNotice = useCallback((notice: { id?: string; message: string; type?: NoticeType }) => {
@@ -1242,6 +1301,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         opts.chatInputRef?.current?.setText(stripAnsi(request.text));
         break;
       case "custom":
+        if (request.closed) customUiInput.close(request.id);
         setExtensionCustomUis((queue) => {
           if (request.closed) return queue.filter((panel) => panel.id !== request.id);
           return queue.some((panel) => panel.id === request.id)
@@ -1250,7 +1310,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         });
         break;
     }
-  }, [addNotice, onAttentionNeeded, opts.chatInputRef, t]);
+  }, [addNotice, customUiInput, onAttentionNeeded, opts.chatInputRef, t]);
 
   const flushStreamDeltas = useCallback(() => {
     if (streamDeltaFrameRef.current !== null) {
@@ -1376,8 +1436,8 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     // It never ran: claim the run's one notification before a parallel settlement calls it finished.
     sdkAgentActiveRef.current = false;
     notifyPromptStage(runId, agentEndInfo({ aborted: true }));
-    restoreSubmission(submission.message, submission.images, submission.draftKey);
-    addNotice({ type: "warning", message: t("chat.promptUnconfirmed") });
+    if (!submission.retry) restoreSubmission(submission.message, submission.images, submission.draftKey);
+    addNotice({ type: "warning", message: t(submission.retry ? "chat.retryUnconfirmed" : "chat.promptUnconfirmed") });
     if (historyRead) setMessages((prev) => prev.filter((msg) => msg !== submission.userMsg));
   }, [addNotice, notifyPromptStage, restoreSubmission, t]);
 
@@ -1509,15 +1569,14 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       if (!sid || document.visibilityState === "hidden" || !shouldKeepEventStream(sid)) return;
       if (visiblePaneRef.current) refreshEventStream(sid);
       else maintainEventsConnected(sid);
-      return visiblePaneRef.current;
+      return visiblePaneRef.current ? sid : null;
     };
     const online = () => { reconcile(); reconnect(); };
     const onVisible = () => {
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState !== "visible") return clearReconnectHint();
       reconcile();
-      if (!reconnect()) return;
-      clearTimeout(reconnectHintTimerRef.current);
-      reconnectHintTimerRef.current = setTimeout(() => setReconnecting(true), RECONNECT_HINT_DELAY_MS);
+      const sid = reconnect();
+      if (sid) startReconnectHint(sid);
     };
     const interval = agentRunning ? setInterval(reconcile, AGENT_STATE_RECONCILE_MS) : undefined;
     document.addEventListener("visibilitychange", onVisible);
@@ -1529,7 +1588,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       window.removeEventListener("online", online);
       window.removeEventListener("pageshow", reconnect);
     };
-  }, [agentRunning, maintainEventsConnected, reconcileAgentState, refreshEventStream, shouldKeepEventStream]);
+  }, [agentRunning, clearReconnectHint, maintainEventsConnected, reconcileAgentState, refreshEventStream, shouldKeepEventStream, startReconnectHint]);
 
   useEffect(() => {
     agentRunningRef.current = agentRunning;
@@ -1553,11 +1612,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       clearBash();
       setIsCompacting(false);
       setQueuedMessagesIfChanged();
-      setExtensionDialogs([]);
-      setExtensionCustomUis([]);
+      clearExtensionUi();
       // Disposal precedes this event: recover final custom messages from the read-only route.
       historyBranchRef.current += 1;
-      navigationPendingRef.current = false;
+      navigationPendingRef.current = null;
       idleMessageReadRef.current.dirty = false;
       void loadSession(event.sessionId as string);
       return;
@@ -1575,19 +1633,23 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
     switch (event.type) {
       case "connected": {
+        clearReconnectHint();
         if (Array.isArray(event.pendingExtensionUiIds)) {
           const pending = new Set(event.pendingExtensionUiIds);
+          customUiInput.clearExcept(pending);
           // Retain live objects: reconnect replay must not reset typed dialog input.
           setExtensionDialogs((queue) => queue.filter((request) => pending.has(request.id)));
           setExtensionCustomUis((queue) => queue.filter((request) => pending.has(request.id)));
         }
-        // SSE only snapshots the current message; completed steps missed while
-        // disconnected must be recovered from persisted history on every handshake.
+        // Another tab can finish a run before either SSE or the session list catches up.
+        const caughtUp = initialHandshakeRef.current && event.leafId !== undefined && event.leafId === historyLeafIdRef.current
+          && !event.isStreaming && !agentRunningRef.current && !sessionRunningRef.current;
+        initialHandshakeRef.current = false;
         const sid = sessionIdRef.current;
         if (event.isStreaming === true && !sdkAgentActiveRef.current && !rpcPromptPendingRef.current) {
           promptRunIdRef.current += 1;
         }
-        if (sid) void loadSession(sid);
+        if (sid && !caughtUp) void loadSession(sid);
         // The handshake carries the complete live state. A partial held from before
         // the disconnect may have ended while events were lost, so drop it: the
         // server re-sends the in-flight message as `message_start` right after this.
@@ -1963,17 +2025,18 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
         break;
       case "extension_ui_closed":
+        if (typeof event.id === "string") customUiInput.close(event.id);
         setExtensionDialogs((queue) => queue.filter((dialog) => dialog.id !== event.id));
         setExtensionCustomUis((queue) => queue.filter((panel) => panel.id !== event.id));
         break;
     }
-  }, [addNotice, opts.chatInputRef, applyLiveAgentState, captureAgentRead, cancelEventStreamGrace, clearBash, closeEvents, flushStreamDeltas, handleExtensionUiRequest, loadSession, notifyPromptStage, onAgentEnd, onToolEnd, queueStreamDelta, reconcileAgentState, scheduleEventStreamClose, settleUiStage, setQueuedMessagesIfChanged, showAgentStage, waitForPromptSettlement, refreshIdleMessages, resumeBash, waitForBashSettlement, t]);
+  }, [addNotice, opts.chatInputRef, applyLiveAgentState, captureAgentRead, cancelEventStreamGrace, clearBash, clearExtensionUi, clearReconnectHint, closeEvents, customUiInput, flushStreamDeltas, handleExtensionUiRequest, loadSession, notifyPromptStage, onAgentEnd, onToolEnd, queueStreamDelta, reconcileAgentState, scheduleEventStreamClose, settleUiStage, setQueuedMessagesIfChanged, showAgentStage, waitForPromptSettlement, refreshIdleMessages, resumeBash, waitForBashSettlement, t]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const rollbackOptimisticPrompt = useCallback((runId: number, submission: PromptSubmission, reconcileSid?: string | null) => {
     if (pendingPromptRef.current?.runId === runId) pendingPromptRef.current = null;
     setMessages((prev) => prev.includes(submission.userMsg) ? prev.filter((msg) => msg !== submission.userMsg) : prev);
-    restoreSubmission(submission.message, submission.images, composerDraftKey);
+    if (!submission.retry) restoreSubmission(submission.message, submission.images, composerDraftKey);
     if (promptRunIdRef.current !== runId) return;
     rpcPromptPendingRef.current = false;
     optimisticUserMessageRef.current = null;
@@ -1985,29 +2048,36 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     }
   }, [composerDraftKey, reconcileAgentState, restoreSubmission, settleUiStage]);
 
-  const handleSend = useCallback(async (message: string, images?: AttachedImage[]) => {
+  const handleSend = useCallback(async (message: string, images?: Base64ImageAttachment[], retryEntryId?: string) => {
+    const retry = Boolean(retryEntryId);
     const trimmedMessage = message.trim();
     if (!trimmedMessage && !images?.length) return;
+    if (navigationPendingRef.current) {
+      // ChatInput clears a submitted draft first; Continue leaves the existing draft alone.
+      if (!retry && !(composerDraftKey && getDraft(composerDraftKey))) restoreSubmission(message, images, composerDraftKey);
+      return;
+    }
     if (endedSessionRef.current || agentRunningRef.current || bashRunningRef.current) {
+      if (retry) return;
       if (!endedSessionRef.current && !images?.length && trimmedMessage.startsWith("!")) {
         addNotice({ type: "warning", message: t("chat.bashBusy") });
       }
       restoreSubmission(message, images, composerDraftKey);
       return;
     }
-    const editTarget = composerDraftKey && getDraftEditTarget(composerDraftKey);
+    const editTarget = retryEntryId ?? (composerDraftKey && getDraftEditTarget(composerDraftKey));
     if (editTarget) {
       // Navigation and prompt are separate requests: rejection after navigation
       // keeps the moved leaf, but the normal prompt recovery preserves the draft.
-      if (!(await handleNavigateRef.current?.(editTarget))) {
-        restoreSubmission(message, images, composerDraftKey);
+      if (!(await handleNavigateRef.current?.(editTarget, retry)) || navigationBusy()) {
+        if (!retry) restoreSubmission(message, images, composerDraftKey);
         return;
       }
-      setEdit(null, composerDraftKey);
+      if (!retry) setEdit(null, composerDraftKey);
     }
     const isSlashCommandPrompt = !images?.length && trimmedMessage.startsWith("/");
 
-    const isBashCommand = !images?.length && trimmedMessage.startsWith("!");
+    const isBashCommand = !retry && !images?.length && trimmedMessage.startsWith("!");
     if (isBashCommand) {
       const isExcluded = trimmedMessage.startsWith("!!");
       const bashCmd = (isExcluded ? trimmedMessage.slice(2) : trimmedMessage.slice(1)).trim();
@@ -2040,10 +2110,10 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     showAgentStage({ kind: isSlashCommandPrompt ? "running_command" : "waiting_model" });
     dispatch({ type: "start" });
     pendingScrollToBottomRef.current = true;
-    pendingPromptRef.current = { runId: promptRunId, message, images, userMsg };
+    pendingPromptRef.current = { runId: promptRunId, message, images, userMsg, retry };
 
     const submission = {
-      message, images, draftKey: composerDraftKey, userMsg, baselineIds, branch,
+      message, images, draftKey: composerDraftKey, userMsg, retry, baselineIds, branch,
       received: false, ambiguous: false,
       queuedBefore: [...queuedMessages.steering, ...queuedMessages.followUp].filter((text) => text === message).length,
       // SSE appends have no entry ids until reload; their later persistence is not this send's receipt.
@@ -2157,10 +2227,35 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     if (isSlashCommandPrompt && result.sessionId) {
       void waitForPromptSettlement(result.sessionId, promptRunId);
     }
-  }, [isNew, newSessionCwd, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, composerDraftKey, rollbackOptimisticPrompt, sendQueueRecall, restoreSubmission, setEdit, settleUiStage, showAgentStage, queuedMessages, t, sendAgentCommand]);
+  }, [isNew, newSessionCwd, newSessionModel, session, ensureNewSession, ensureEventsConnected, promoteNewSession, waitForPromptSettlement, addNotice, cancelEventStreamGrace, composerDraftKey, navigationBusy, rollbackOptimisticPrompt, sendQueueRecall, restoreSubmission, setEdit, settleUiStage, showAgentStage, queuedMessages, t, sendAgentCommand]);
+
+  const retryingRef = useRef(false);
+  const handleRetry = useCallback(async (entryId: string, readPrompt: (message: UserMessage) => Promise<ChatDraft>) => {
+    const sid = session?.id;
+    const history = loadedHistoryRef.current;
+    const index = history.entryIds.indexOf(entryId);
+    const user = history.messages[index];
+    if (!sid || user?.role !== "user" || retryingRef.current) return;
+    retryingRef.current = true;
+    try {
+      const draft = await readPrompt(user).catch(() => null);
+      // Loading deferred images can outlive the pane, the failed turn or the idle session.
+      const current = loadedHistoryRef.current;
+      if (!isMountedSession(sid) || current.messages !== history.messages || current.entryIds[index] !== entryId
+        || directImageRef.current || streamStateRef.current.isStreaming || getDraftEditTarget(sid)) return;
+      const imageCount = Array.isArray(user.content) ? user.content.filter((block) => block.type === "image").length : 0;
+      if (!draft || draft.images.length !== imageCount) {
+        addNotice({ type: "error", message: t("files.imageLoadError") });
+        return;
+      }
+      await handleSend(skillExpansionToCommand(draft.value) ?? draft.value, draft.images, entryId);
+    } finally {
+      retryingRef.current = false;
+    }
+  }, [addNotice, handleSend, isMountedSession, session?.id, t]);
 
   const handleDirectImageGeneration = useCallback(async (request: ImageGenerationRequest, sourceImages: Base64ImageAttachment[] = []): Promise<ImageGenerationResult> => {
-    if (agentRunningRef.current || bashRunningRef.current || directImageRef.current) throw new Error("Cannot generate an image while the session is busy");
+    if (navigationPendingRef.current || agentRunningRef.current || bashRunningRef.current || directImageRef.current) throw new Error("Cannot generate an image while the session is busy");
     const pending = { id: crypto.randomUUID(), cancelled: false };
     directImageRef.current = pending;
     setDirectImageRunning(true);
@@ -2310,30 +2405,38 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     return level ? clampThinkingLevelTo(modelThinkingLevels[`${provider}:${modelId}`], level) as ThinkingLevelOption : null;
   }, [modelDefaultThinkingLevel, modelThinkingLevels, rememberedThinkingLevels]);
 
-  const handleLeafChange = useCallback(async (leafId: string | null): Promise<boolean> => {
-    if (endedSessionRef.current || bashRunningRef.current || agentRunningRef.current || sessionRunningRef.current || isCompacting || navigationPendingRef.current) return false;
+  const handleLeafChange = useCallback(async (leafId: string | null, replacePrompt = false): Promise<boolean> => {
+    if (navigationBusy()) return false;
     const sid = sessionIdRef.current;
     if (!sid) return false;
-    navigationPendingRef.current = true;
+    const runStart = runStartRef.current;
+    navigationPendingRef.current = "moving";
     historyBranchRef.current += 1;
+    let navigated = false;
     try {
       if (leafId) {
         const result = await sendAgentCommand<{ cancelled?: boolean; aborted?: boolean }>(sid, {
           type: "navigate_tree", targetId: leafId,
         });
         if (result?.cancelled || result?.aborted) return false;
+        navigated = true;
       }
       if (!isMountedSession(sid) || endedSessionRef.current === sid) return false;
-      setActiveLeafId(leafId);
-      return Boolean(await loadContext(sid, leafId));
+      // pi navigates a user entry to its parent. Load only its ancestors before replaying it.
+      const context = await fetchContextPage(sid, leafId, undefined, { navigation: { replacePrompt, runStart } });
+      if (!context) return false;
+      setActiveLeafId(replacePrompt ? context.entryIds.at(-1) ?? null : leafId);
+      return true;
     } catch (e) {
+      if (!isMountedSession(sid) || endedSessionRef.current === sid) return false;
       addNotice({ type: "error", message: e instanceof Error ? e.message : String(e) });
+      if (navigated) await resyncHistory(sid);
       return false;
     } finally {
-      navigationPendingRef.current = false;
+      if (navigationPendingRef.current === "moving") navigationPendingRef.current = null;
       flushIdleMessages();
     }
-  }, [addNotice, flushIdleMessages, isCompacting, isMountedSession, loadContext, sendAgentCommand]);
+  }, [addNotice, fetchContextPage, flushIdleMessages, isMountedSession, navigationBusy, resyncHistory, sendAgentCommand]);
 
   const handleNavigate = handleLeafChange;
   handleNavigateRef.current = handleNavigate;
@@ -2524,7 +2627,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         case "reload": {
           await sendAgentCommand(sid, { type: "reload" });
           await Promise.all([
-            loadSession(sid, false, true),
+            loadSession(sid, { includeState: true }),
             loadTools(sid),
             loadSlashCommands(),
             loadModels(undefined, true),
@@ -2615,7 +2718,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   ) => {
     const sid = sessionIdRef.current;
     const restore = () => restoreSubmission(message, images, composerDraftKey);
-    if (composerDraftKey && getDraftEditTarget(composerDraftKey)) {
+    if (navigationPendingRef.current || (composerDraftKey && getDraftEditTarget(composerDraftKey))) {
       restore();
       return;
     }
@@ -2713,8 +2816,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       }
       if (recreated || activeSessionId !== sid) {
         // Requests of the replaced runtime can no longer be answered.
-        setExtensionDialogs([]);
-        setExtensionCustomUis([]);
+        clearExtensionUi();
       }
       setSlashCommands([]);
       if (visiblePaneRef.current && (recreated || activeSessionId !== sid)) {
@@ -2724,7 +2826,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     } catch (e) {
       console.error("Failed to set tools:", e);
     }
-  }, [cancelEventStreamGrace, closeEvents, loadPromptAndTools, refreshEventStream, setToolPresetState, sendAgentCommand]);
+  }, [cancelEventStreamGrace, clearExtensionUi, closeEvents, loadPromptAndTools, refreshEventStream, setToolPresetState, sendAgentCommand]);
 
   const scrollToMessage = useCallback((element: HTMLElement, viewportOffset = 16) => {
     const container = scrollContainerRef.current;
@@ -2768,7 +2870,9 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     contextUsageAppliedIdRef.current = contextUsageRequestIdRef.current;
     if (session) {
       sessionIdRef.current = session.id;
-      const openSession = () => void loadSession(session.id, true, true).then((agentState) => {
+      const openSession = (initialHistory?: Promise<SessionData | null>) => void loadSession(session.id, {
+        showLoading: true, includeState: true, initialHistory,
+      }).then((agentState) => {
         if (agentState?.running) {
           loadTools(session.id);
           // A retry after a later refresh failed must not attach a second time to a run already tracked.
@@ -2784,10 +2888,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
         }
       });
       openSessionRef.current = openSession;
-      openSession();
+      openSession(opts.initialHistory);
     }
     return () => {
       sessionHookMountedRef.current = false;
+      customUiInput.clearExcept();
       if (toolProgressFrameRef.current !== null) cancelAnimationFrame(toolProgressFrameRef.current);
       toolProgressFrameRef.current = null;
       pendingToolProgressRef.current.clear();
@@ -2951,7 +3056,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     initialScrollDoneRef, isNearBottomRef,
     // Actions
     handleEditContent, cancelEdit,
-    handleSend, handleDirectImageGeneration, abortDirectImageGeneration, handleAbort, handleFork, handleNavigate, handleModelChange,
+    handleSend, handleRetry, handleDirectImageGeneration, abortDirectImageGeneration, handleAbort, handleFork, handleNavigate, handleModelChange,
     retryLoadSession,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior: sendStreamingPrompt, handleAbortCompaction, dismissCompactError,
     handleRecallQueue, handleStopCommand,

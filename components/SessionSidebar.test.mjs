@@ -61,7 +61,7 @@ function renderSidebar(t, options = {}) {
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const request = { url, method: init?.method ?? "GET", body: init?.body && JSON.parse(init.body) };
     requests.push(request);
-    const reply = options.respond?.(request);
+    const reply = options.respond?.(request, init);
     if (reply) return reply;
     if (url === "/api/sessions") return Response.json({ sessions, pinnedSessionIds: [], projectOrder, sessionListVersion: version, ...options.list });
     if (url.startsWith("/api/agent/running")) return Response.json({ serverNow: 150, sessionListVersion: version, ...options.poll });
@@ -91,6 +91,22 @@ function renderSidebar(t, options = {}) {
   };
 }
 
+for (const first of ["detail", "catalog", "user"]) test(`linked session restores only once when ${first} arrives first`, async (t) => {
+  const list = Promise.withResolvers(), selected = [];
+  const target = session("linked", "/project");
+  const h = renderSidebar(t, {
+    props: { selectedCwd: null, initialSessionId: target.id, onSelectSession: (row, restore) => selected.push([row.id, restore]) },
+    respond: ({ url }) => url === "/api/sessions" && list.promise,
+  });
+  if (first === "user") h.rerender({ selectedSessionId: "another" });
+  if (first !== "catalog") h.rerender({ initialSession: target });
+  assert.deepEqual(selected, first === "detail" ? [[target.id, true]] : []);
+  list.resolve(Response.json({ sessions: [target], sessionListVersion: 1, pinnedSessionIds: [], projectOrder: [target.cwd] }));
+  await h.settled();
+  h.rerender({ initialSession: target });
+  assert.deepEqual(selected, first === "user" ? [] : [[target.id, true]]);
+});
+
 for (const listed of [true, false]) test(`early running poll waits for the initial catalog (listed: ${listed})`, async (t) => {
   const first = Promise.withResolvers();
   let pending = true;
@@ -105,6 +121,62 @@ for (const listed of [true, false]) test(`early running poll waits for the initi
   first.resolve(Response.json({ sessions: listed ? [session("root")] : [], sessionListVersion: 1, pinnedSessionIds: [], projectOrder: ["/p"] }));
   await h.settled();
   assert.equal(reads(), listed ? 1 : 2);
+});
+
+for (const initial of [true, false]) test(`a stalled ${initial ? "initial list" : "version refresh"} releases the running poll after 15 s`, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let polls = 0, lists = 0, stalled;
+  const h = renderSidebar(t, { props: { visibleSessionIds: ["root"] }, respond: ({ url, method }, { signal } = {}) => {
+    if (url.startsWith("/api/agent/running")) {
+      polls++;
+      const running = !initial && polls === 1;
+      return Response.json({ serverNow: 150, sessionListVersion: running ? 1 : 2, runningSessionIds: running ? ["root"] : [] });
+    }
+    if (url !== "/api/sessions" || method !== "GET") return;
+    if (++lists === (initial ? 1 : 2)) {
+      stalled = signal;
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    }
+    if (lists > 1) return Response.json({ sessions: [session("updated")], pinnedSessionIds: [], projectOrder: ["/p"], sessionListVersion: 2 });
+  } });
+  const tick = async (ms) => { t.mock.timers.tick(ms); await h.settled(); };
+  await h.settled();
+  if (!initial) {
+    assert.equal(h.row("root").isRunning, true);
+    await tick(2500);
+  }
+  const before = polls;
+  await tick(14_999);
+  assert.equal(stalled.aborted, false);
+  await tick(1);
+  assert.equal(stalled.aborted, true);
+  assert.equal(polls, before);
+  assert.equal(h.find((node) => typeof node.props.children === "string" && node.props.children.startsWith("AbortError")), undefined);
+  if (!initial) assert.equal(h.row("root").isRunning, false, "keep the list but apply the poll’s completion");
+  await tick(2500);
+  assert.equal(polls, before + 1);
+  assert.equal(lists, initial ? 2 : 3, "retry the version the stalled list never supplied");
+  assert.ok(h.row("updated"));
+});
+
+test("a hung foreground running poll aborts at 15 s and polling continues", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let polls = 0, stalled;
+  const h = renderSidebar(t, { respond: ({ url }, { signal } = {}) => {
+    if (!url.startsWith("/api/agent/running") || ++polls !== 1) return;
+    stalled = signal;
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  } });
+  const tick = async (ms) => { t.mock.timers.tick(ms); await h.settled(); };
+  await h.settled();
+  await tick(14_999);
+  assert.equal(stalled.aborted, false);
+  await tick(1);
+  assert.equal(stalled.aborted, true);
+  await tick(2500);
+  assert.equal(polls, 2);
+  await tick(2500);
+  assert.equal(polls, 3);
 });
 
 test("a returning page retries a hung running poll once, after 11 s", async (t) => {
@@ -696,6 +768,20 @@ for (const [cwd, root, status, target] of [["/added-empty", "/added-empty", 403,
     assert.equal(Boolean(h.find((node) => node.type.name === "DirectoryPicker")), !target);
   });
 }
+
+test("a refused session rename shows the server error in the sidebar", async (t) => {
+  const h = renderSidebar(t, { respond: ({ method }) => method === "PATCH"
+    ? Response.json({ error: "rename refused" }, { status: 409 }) : null });
+  await h.settled();
+  const view = hooks.renderHook(SessionItem, { ...h.row("root"), menuAt: { x: 10, y: 10 } });
+  t.after(view.unmount);
+  const find = (test) => [...elements(view.result)].find(test).props;
+  find((node) => node.props.children === "sidebar.rename").onClick();
+  view.flush();
+  await find((node) => node.type === InlineRenameInput).onCommit("New title");
+  h.flush();
+  assert.ok(h.find((node) => node.props.children === "rename refused"));
+});
 
 test("inline rename keeps a single accessible field and commits or cancels exactly once", (t) => {
   assert.match(ssr(InlineRenameInput, { initial: "Original" }), /aria-label="Rename"[^>]*value="Original"/);

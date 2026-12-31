@@ -278,16 +278,18 @@ export function countToolCallBlocks(blocks: AssistantContentBlock[]): number {
 function withAssistantBlocks(
   message: AssistantMessage,
   content: AssistantContentBlock[],
-  options: { omitUsage?: boolean; omitError?: boolean; omitAbort?: boolean } = {},
+  options: { hasSeparateAnswer?: boolean; omitError?: boolean } = {},
 ): AssistantMessage {
   const next = { ...message, content };
-  if (options.omitUsage) next.usage = undefined;
+  if (options.hasSeparateAnswer) {
+    next.usage = undefined;
+    if (next.stopReason === "aborted" || next.stopReason === "length") {
+      next.stopReason = "stop";
+      next.errorMessage = undefined;
+    }
+  }
   if (options.omitError) {
     if (next.stopReason === "error") next.stopReason = "stop";
-    next.errorMessage = undefined;
-  }
-  if (options.omitAbort && next.stopReason === "aborted") {
-    next.stopReason = "stop";
     next.errorMessage = undefined;
   }
   return next;
@@ -322,9 +324,8 @@ export function partitionAssistantMessage(
     : null;
   const processMessage = (split.processBlocks.length > 0 || (hasError && !hasTrailingAnswer))
     ? withAssistantBlocks(message, split.processBlocks, {
-        omitUsage: Boolean(answerMessage),
+        hasSeparateAnswer: Boolean(answerMessage),
         omitError: hasTrailingAnswer,
-        omitAbort: aborted && Boolean(answerMessage),
       })
     : null;
   const result = { processMessage, answerMessage };

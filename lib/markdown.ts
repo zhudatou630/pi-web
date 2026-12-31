@@ -16,7 +16,7 @@ import remarkCjkFriendly from "remark-cjk-friendly";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { isImagePath } from "./file-types";
-import { FENCE, LIST_ITEM_FENCE, leavesListItem } from "./markdown-blocks";
+import { createFenceScanner, splitBlockquote } from "./code-fence";
 import { isProseMathText } from "./markdown-prose-math";
 
 // Link schemes of desktop apps that open a note, a file or a meeting (#1108).
@@ -78,7 +78,7 @@ export function normalizeLocalFileLinks(markdown: string): string {
   const verbatim: { start: number; end: number }[] = [];
   let checkedCode = false;
   let index = 0;
-  return markdown.replace(/\]\(((?:file:\/\/|\/(?!\/)|[a-z]:\/)[^<>()\r\n\t]*)\)/gi, (match, target: string, offset: number) => {
+  return markdown.replace(/\]\(((?:file:\/\/|~\/|\/(?!\/)|[a-z]:\/)[^<>()\r\n\t]*)\)/gi, (match, target: string, offset: number) => {
     if (!target.includes(" ") || target.endsWith(" ") || / (["']).*\1$/.test(target)) return match;
     if (!checkedCode) {
       checkedCode = true;
@@ -115,41 +115,26 @@ export function hideIncompleteStreamingLink(markdown: string): string {
   if (backslashes % 2 === 1) return markdown;
 
   // Allow empty target (just after `](`), single-token URLs/paths, or space-containing local paths.
-  if (target.length > 0 && /\s/.test(target) && !/^(?:<|file:\/\/|\/(?!\/)|[a-z]:\/)/i.test(target)) {
+  if (target.length > 0 && /\s/.test(target) && !/^(?:<|file:\/\/|~\/|\/(?!\/)|[a-z]:\/)/i.test(target)) {
     return markdown;
   }
 
   // Skip when the trailing match sits inside an open fenced code block or inline code span.
   const prefix = markdown.slice(0, match.index);
-  let fenceChar = "";
-  let fenceLength = 0;
+  const lastLinePrefix = prefix.slice(prefix.lastIndexOf("\n") + 1);
+  const scanFence = createFenceScanner();
   let inlineCodeMarkerSize = 0;
-  for (const line of prefix.split("\n")) {
-    if (fenceChar) {
-      const close = new RegExp(`^ {0,3}${fenceChar}{${fenceLength},}[ \\t]*$`);
-      if (close.test(line)) {
-        fenceChar = "";
-        fenceLength = 0;
-      }
+  const lines = markdown.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const last = i === lines.length - 1;
+    // The link itself can be the first dedented text after a list fence.
+    if (!inlineCodeMarkerSize && scanFence(lines[i]) !== "outside") {
+      if (last) return markdown;
       continue;
     }
-    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (open && inlineCodeMarkerSize === 0) {
-      const marker = open[1];
-      if (marker[0] !== "`" || !line.slice(open[0].length).includes("`")) {
-        fenceChar = marker[0];
-        fenceLength = marker.length;
-        continue;
-      }
-    }
-    inlineCodeMarkerSize = updateInlineCodeMarker(line, inlineCodeMarkerSize);
+    inlineCodeMarkerSize = updateInlineCodeMarker(last ? lastLinePrefix : lines[i], inlineCodeMarkerSize);
   }
-  if (fenceChar || inlineCodeMarkerSize > 0) return markdown;
-
-  // Skip indented code lines (4+ spaces or leading tab on the final line).
-  const lastLineStart = prefix.lastIndexOf("\n") + 1;
-  const lastLinePrefix = prefix.slice(lastLineStart);
-  if (/^(?: {4}|\t)/.test(lastLinePrefix)) return markdown;
+  if (inlineCodeMarkerSize || /^(?: {4}|\t)/.test(lastLinePrefix)) return markdown;
 
   return `${prefix}${label}`;
 }
@@ -158,18 +143,18 @@ export function hideIncompleteStreamingLink(markdown: string): string {
 function blankCodeSpans(line: string, markerSize: number): string {
   let out = "";
   let cursor = 0;
-  markerSize = updateInlineCodeMarker(line, markerSize, (start, end, inCode) => {
-    out += (inCode ? " ".repeat(start - cursor) : line.slice(cursor, start)) + " ".repeat(end - start);
+  updateInlineCodeMarker(line, markerSize, (start, end) => {
+    out += line.slice(cursor, start) + " ".repeat(end - start);
     cursor = end;
   });
-  return out + (markerSize ? " ".repeat(line.length - cursor) : line.slice(cursor));
+  return out + line.slice(cursor);
 }
 
 export function normalizeDisplayMath(markdown: string): string {
   const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
   const lines = markdown.split(/\r?\n/);
   const normalized: string[] = [];
-  let fence: { marker: string; size: number; depth: number; indent: number } | null = null;
+  const scanFence = createFenceScanner();
   let inlineCodeMarkerSize = 0;
   let rawCodeTag: string | null = null;
   const unmatchedDisplayMathUntil = new Map<string, number>();
@@ -184,28 +169,8 @@ export function normalizeDisplayMath(markdown: string): string {
       continue;
     }
 
-    const { quote, depth, body } = splitBlockquote(line);
-    // Inside a fence only its own `>` markers are the container's; deeper ones are code.
-    let fenceBody: string = fence ? splitBlockquote(line, fence.depth).body : body;
-    // Leaving a blockquote or a list item also ends a code fence opened inside it.
-    if (fence && (depth < fence.depth || leavesListItem(fenceBody, fence.indent))) {
-      fence = null;
-      fenceBody = body;
-    }
-    const listItemFence: RegExpMatchArray | null = fence ? null : fenceBody.match(LIST_ITEM_FENCE);
-    const fenceLine: string = fenceBody.slice(listItemFence?.[1].length ?? fence?.indent ?? 0);
-    const fenceMatch = fenceLine.match(FENCE);
-    if (fenceMatch) {
-      const marker = fenceMatch[1][0];
-      const size = fenceMatch[1].length;
-      if (!fence) fence = { marker, size, depth, indent: listItemFence?.[1].length ?? 0 };
-      else if (marker === fence.marker && size >= fence.size && /^[ \t]*$/.test(fenceLine.slice(fenceMatch[0].length))) fence = null;
+    if (scanFence(line) !== "outside") {
       inlineCodeMarkerSize = 0;
-      normalized.push(line);
-      continue;
-    }
-
-    if (fence) {
       normalized.push(line);
       continue;
     }
@@ -240,21 +205,20 @@ export function normalizeDisplayMath(markdown: string): string {
     if (!inlineCodeMarkerSize) line = rewriteEscapedInlineCodeBackticks(line);
 
     if (inlineCodeMarkerSize || line.includes("`")) {
-      const startsInCode = inlineCodeMarkerSize > 0;
-      inlineCodeMarkerSize = updateInlineCodeMarker(line, inlineCodeMarkerSize);
-      // Code spans that open and close on this line: rewrite only the prose around them.
-      normalized.push(startsInCode || inlineCodeMarkerSize ? line : normalizeInlineLine(line));
+      const spans: [number, number][] = [];
+      inlineCodeMarkerSize = updateInlineCodeMarker(line, inlineCodeMarkerSize, (start, end) => spans.push([start, end]));
+      normalized.push(normalizeInlineLine(line, spans));
       continue;
     }
 
-    // Bracket math may sit inside a blockquote; `$$` lines keep their raw-line handling.
+    const { quote, depth, body } = splitBlockquote(line);
     const single = body.match(/^([ ]{0,3})\\\[[ \t]*(.+?)[ \t]*\\\][ \t]*$/)
-      ?? line.match(/^([ \t]*)\$\$(.+)\$\$[ \t]*$/);
+      ?? body.match(/^([ \t]*)\$\$(.+)\$\$[ \t]*$/);
     const loose = single ? null : body.match(/^([ ]{0,3})\[[ \t]*(.+?)[ \t]*\][ \t]*$/);
     const oneLine = single ?? loose;
     const math = oneLine?.[2].trim();
     if (oneLine && math && (!loose || isLikelyMathExpression(math))) {
-      pushDisplayMath(normalized, oneLine[1], [math], quote);
+      pushDisplayMath(normalized, oneLine[1], [], quote, math);
       continue;
     }
 
@@ -262,8 +226,7 @@ export function normalizeDisplayMath(markdown: string): string {
     if (bracketStart) {
       const closingIndex = findBracketDisplayClose(lines, index + 1, depth);
       if (closingIndex !== -1) {
-        const content = lines.slice(index + 1, closingIndex);
-        pushDisplayMath(normalized, bracketStart[1], quote ? content.map((row) => splitBlockquote(row).body) : content, quote);
+        pushDisplayMath(normalized, bracketStart[1], lines.slice(index + 1, closingIndex), quote);
         index = closingIndex;
         continue;
       }
@@ -271,22 +234,22 @@ export function normalizeDisplayMath(markdown: string): string {
 
     // A detached, column-zero block already parses. Repair glued fences and
     // indent nested content so remark-math doesn't see a lazy continuation.
-    const bare = line.match(/^([ \t]*)\$\$\s*$/);
-    const opening = bare ?? line.match(/^([ \t]*)\$\$(.+)$/);
+    const bare = body.match(/^([ \t]*)\$\$\s*$/);
+    const opening = bare ?? body.match(/^([ \t]*)\$\$(.+)$/);
     if (opening) {
       const indent = opening[1];
       const first = opening[2]?.trimEnd();
       // Leave inline math with a mid-line close alone (e.g. $$x$$ and text).
       if (bare || (first && !first.includes("$$"))) {
-        const closing = findDisplayMathClose(lines, index + 1, indent, unmatchedDisplayMathUntil);
+        const closing = findDisplayMathClose(lines, index + 1, indent, depth, unmatchedDisplayMathUntil);
         if (closing && (first || closing.glued || indent !== "")) {
-          pushDisplayMath(normalized, indent, lines.slice(index + 1, closing.index), "", first, closing.content);
+          pushDisplayMath(normalized, indent, lines.slice(index + 1, closing.index), quote, first, closing.content);
           index = closing.index;
         } else if (closing) {
           untouchedCloseAt.add(closing.index);
           normalized.push(line);
         } else {
-          normalized.push(escapeUnmatchedDisplayMathOpen(line));
+          normalized.push(quote ? line : escapeUnmatchedDisplayMathOpen(line));
         }
         continue;
       }
@@ -302,20 +265,12 @@ function pushDisplayMath(output: string[], indent: string, content: string[], qu
   const fence = quote + indent + "$$";
   output.push(fence);
   if (first) output.push(quote + indent + first);
-  for (const line of content) output.push(quote + indentDisplayMathContent(line, indent));
+  for (const line of content) {
+    const body = quote ? splitBlockquote(line).body : line;
+    output.push(body ? quote + indentDisplayMathContent(body, indent) : line);
+  }
   if (last) output.push(quote + indent + last);
   output.push(fence);
-}
-
-function splitBlockquote(line: string, maxDepth = Infinity) {
-  const marker = / {0,3}>[ \t]?/y;
-  let depth = 0;
-  let end = 0;
-  while (depth < maxDepth && marker.test(line)) {
-    depth++;
-    end = marker.lastIndex;
-  }
-  return { quote: line.slice(0, end), depth, body: line.slice(end) };
 }
 
 interface DisplayMathClose {
@@ -328,32 +283,40 @@ function findDisplayMathClose(
   lines: string[],
   startIndex: number,
   indent: string,
+  depth: number,
   unmatchedUntil: Map<string, number>,
 ): DisplayMathClose | null {
-  const knownUnmatchedUntil = unmatchedUntil.get(indent);
+  const key = `${depth}:${indent}`;
+  const knownUnmatchedUntil = unmatchedUntil.get(key);
   if (knownUnmatchedUntil !== undefined && startIndex < knownUnmatchedUntil) return null;
 
+  const scanFence = createFenceScanner();
+  let previous = lines[startIndex - 1];
   for (let index = startIndex; index < lines.length; index++) {
-    const line = lines[index];
+    const quoted = depth ? splitBlockquote(lines[index]) : null;
+    if (quoted && quoted.depth !== depth) return null;
+    const line = quoted?.body ?? lines[index];
     if (isDisplayMathFence(line, indent)) return { index, content: "", glued: false };
 
     // A new Markdown block cannot belong to the preceding formula. In particular,
     // do not let a later sibling list item provide a closing `$$` for this block.
     if (
-      isDisplayMathBlockBoundary(line, lines[index - 1], indent) ||
+      scanFence(line) === "open" ||
+      isDisplayMathBlockBoundary(line, previous, indent) ||
       isDisplayMathOpeningLine(line)
     ) {
-      unmatchedUntil.set(indent, index);
+      unmatchedUntil.set(key, index);
       return null;
     }
 
+    previous = line;
     const content = getDisplayMathGluedCloseContent(line, indent);
     if (content !== null) return { index, content, glued: true };
   }
 
   // Multiple unmatched glued openers with the same indentation previously each
   // scanned to EOF. Cache this range so the overall search remains linear.
-  unmatchedUntil.set(indent, lines.length);
+  unmatchedUntil.set(key, lines.length);
   return null;
 }
 
@@ -391,7 +354,6 @@ function isDisplayMathOpeningLine(line: string): boolean {
 
 function isDisplayMathBlockBoundary(line: string, previous: string, indent: string): boolean {
   if (
-    /^ {0,3}(`{3,}|~{3,})/.test(line) ||
     /^ {0,3}#{1,6}(?:[ \t]+|$)/.test(line) ||
     /<(code|pre|script|style)\b/i.test(line)
   ) {
@@ -415,6 +377,7 @@ function indentDisplayMathContent(line: string, indent: string): string {
 }
 
 function findBracketDisplayClose(lines: string[], startIndex: number, depth: number): number {
+  const scanFence = createFenceScanner();
   for (let index = startIndex; index < lines.length; index++) {
     const { depth: lineDepth, body: line } = splitBlockquote(lines[index]);
     if (lineDepth !== depth) return -1;
@@ -422,7 +385,7 @@ function findBracketDisplayClose(lines: string[], startIndex: number, depth: num
 
     // Do not pair delimiters across another Markdown block boundary.
     if (
-      /^ {0,3}(`{3,}|~{3,})/.test(line) ||
+      scanFence(line) === "open" ||
       /^ {0,3}\\\[[ \t]*$/.test(line) ||
       /<(code|pre|script|style)\b/i.test(line)
     ) {
@@ -436,20 +399,25 @@ function findBracketDisplayClose(lines: string[], startIndex: number, depth: num
 function updateInlineCodeMarker(
   line: string,
   markerSize: number,
-  onRun?: (start: number, end: number, inCode: boolean) => void,
+  onSpan?: (start: number, end: number) => void,
 ): number {
+  let start = 0;
   for (const run of line.matchAll(/`+/g)) {
     const size = run[0].length;
-    onRun?.(run.index, run.index + size, markerSize !== 0);
-    if (!markerSize) markerSize = size;
-    else if (size === markerSize) markerSize = 0;
+    if (!markerSize) {
+      start = run.index;
+      markerSize = size;
+    } else if (size === markerSize) {
+      onSpan?.(start, run.index + size);
+      markerSize = 0;
+    }
   }
+  if (markerSize) onSpan?.(start, line.length);
   return markerSize;
 }
 
 // Every alternative stops at its own next opener, so a line of unclosed ones stays cheap.
 const VERBATIM_INLINE = new RegExp([
-  /(`+)[^`][\s\S]*?(?<!`)\1(?!`)/, // code span
   /<!--.*?(?:-->|$)/,
   /<\/?[a-z][\w:-]*(?=[\s/>])(?:"[^"]*"|'[^']*'|[^<>"'\\])*>/, // HTML tag
   // Link destination, also one still streaming; `[0, 1](where …)` is prose.
@@ -458,12 +426,22 @@ const VERBATIM_INLINE = new RegExp([
 ].map((pattern) => pattern.source).join("|"), "gi");
 
 // Swap verbatim spans for placeholders so their `$`, `|` and `\(` stay as written.
-function normalizeInlineLine(line: string): string {
+function normalizeInlineLine(line: string, code: [number, number][] = []): string {
   if (!line.includes("$") && !line.includes("\\(")) return line;
   if (line.includes("\uE000")) return line;
   const spans: string[] = [];
-  const masked = line.replace(VERBATIM_INLINE, (span) => `\uE000${spans.push(span) - 1}\uE000`);
-  return escapeTableMathPipes(normalizeInlineLatexMath(masked)).replace(/\uE000(\d+)\uE000/g, (_match, index: string) => spans[Number(index)]);
+  const mask = (span: string) => `\uE000${spans.push(span) - 1}\uE000`;
+  const restore = (text: string) => text.replace(/\uE000(\d+)\uE000/g, (_match, index: string) => spans[Number(index)]);
+  let masked = "";
+  let cursor = 0;
+  for (const [start, end] of code) {
+    masked += line.slice(cursor, start) + mask(line.slice(start, end));
+    cursor = end;
+  }
+  masked += line.slice(cursor);
+  // A link or tag can itself contain backticks. Keep its original text as one span.
+  masked = masked.replace(VERBATIM_INLINE, (span) => mask(restore(span)));
+  return restore(escapeTableMathPipes(normalizeInlineLatexMath(masked)));
 }
 
 // Escapes are read in pairs: `\\(` is a TeX line break before a parenthesis, a second `\(` ends the attempt.

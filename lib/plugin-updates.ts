@@ -55,26 +55,22 @@ export function parseNpmSource(source: string): ParsedNpmSource | undefined {
   };
 }
 
-function hasGitRef(source: string): boolean {
-  const value = source.startsWith("git:") ? source.slice(4).trim() : source.trim();
-  const scpPath = value.match(/^git@[^:]+:(.+)$/)?.[1];
-  if (scpPath) return scpPath.includes("@");
-  if (value.includes("://")) {
-    try {
-      return new URL(value).pathname.replace(/^\/+/, "").includes("@");
-    } catch {
-      return false;
-    }
-  }
-  const slash = value.indexOf("/");
-  return slash >= 0 && value.slice(slash + 1).includes("@");
+/** Hosted Git refs use #ref or the first @ in the path, never the host's userinfo. */
+export function gitSourceRef(source: string): string | undefined {
+  const value = source.replace(/^git:(?!\/\/)/, "").trim();
+  const fragment = value.match(/#(.+)$/)?.[1];
+  if (fragment) return fragment;
+  const path = value.includes("://")
+    ? URL.parse(value)?.pathname
+    : value.match(/^git@[^:]+:(.+)$/)?.[1] ?? value.slice(value.indexOf("/") + 1);
+  return path?.match(/@(.+)$/)?.[1];
 }
 
 export function isPluginSourceCheckable(source: string): boolean {
   const npm = parseNpmSource(source);
   if (npm) return valid(npm.version ?? "") === null;
   if (source.startsWith("git:") || /^(https?|ssh|git):\/\//i.test(source)) {
-    return !hasGitRef(source);
+    return gitSourceRef(source) === undefined;
   }
   return false;
 }

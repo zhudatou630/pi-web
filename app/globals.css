@@ -1395,6 +1395,25 @@ button.question-card-option:not(:disabled) { cursor: pointer; }
 }
 .markdown-file-preview :is(h1, h2, h3) { scroll-margin-top: 12px; }
 .markdown-file-preview > * { contain: layout; contain-intrinsic-size: auto 4em; }
+.file-source-line { display: flex; min-width: 100%; }
+.file-source-line-content { flex: 1 1 auto; min-width: 0; white-space: pre; overflow-wrap: normal; }
+.file-source-view.is-wrapped .file-source-line-content { white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-source-line-number {
+  box-sizing: border-box;
+  width: 48px;
+  min-width: 48px;
+  padding: 0 12px 0 8px;
+  text-align: right;
+  color: var(--text-dim);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: calc(11px + var(--chat-font-size-offset, 0px));
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  line-height: calc((13px + var(--chat-font-size-offset, 0px)) * 1.6);
+  vertical-align: top;
+}
+.file-source-view:not(.is-lightweight) .file-source-line-number { position: sticky; left: 0; z-index: 1; }
 .file-source-chunk { display: block; contain: layout; contain-intrinsic-size: auto 2000px; }
 .file-viewer-content.is-laid-out .markdown-file-preview > *, .file-viewer-content.is-laid-out .file-source-view.is-wrapped .file-source-chunk { content-visibility: auto; }
 .markdown-file-preview h1 { font-size: 1.8em; }
@@ -1419,9 +1438,6 @@ span.token.table { display: inline; }
   to { transform: rotate(360deg); }
 }
 .spinner { animation: spin 0.8s linear infinite; }
-@media (prefers-reduced-motion: reduce) {
-  .spinner { animation: breathe 1.6s ease-in-out infinite; }
-}
 @keyframes notice-shelf-in {
   from { opacity: 0; transform: translateY(-6px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1629,6 +1645,13 @@ span.token.table { display: inline; }
 .live-pulse-beacon { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .image-pending-cells { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 2px; pointer-events: none; }
 .image-pending-cells > span { width: 4px; height: 16px; background: var(--text-dim); animation: breathe 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .agents-badge[data-breathing],
+  .session-status-dot[data-status="running"],
+  .chat-tab-hidden-status[data-status="running"],
+  .image-pending-cells > span { animation: none; }
+}
 .sidebar-container { border-right: 1px solid var(--border); background: var(--bg); }
 @media (min-width: 641px) {
   .sidebar-overlay-backdrop { display: none !important; }

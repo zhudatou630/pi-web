@@ -4,7 +4,7 @@ import { readStorage, writeStorage } from "@/lib/client-storage";
 import { Icon } from "./Icons";
 
 import type { MessageKey } from "@/lib/i18n/types";
-import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { isImeComposing } from "@/lib/ime";
 import { watchCloseRequest } from "@/lib/close-watcher";
 import { attentionExpiresIn, hasRecentAttention, parseUnreadMarks, sameUnreadMarks, withoutReadMarks, UNREAD_SESSIONS_STORAGE_KEY, type UnreadMarks } from "@/lib/unread-state";
@@ -29,7 +29,7 @@ import { formatCompactRelativeTime } from "@/lib/i18n/format";
 import { useI18n } from "@/hooks/useI18n";
 import { SessionStatusDot, SessionStatusWord } from "./SessionStateBadge";
 import { sessionStatus, unseenErrorSessionIds } from "@/lib/session-status";
-import { getFileName } from "@/lib/file-paths";
+import { getFileName, shortenHomePath } from "@/lib/file-paths";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { isModalDialogOpen } from "./ModalDialog";
 import { SessionSearchDialog } from "./SessionSearchDialog";
@@ -185,6 +185,7 @@ interface Props {
   forking?: boolean;
   onNewSession?: (sessionId: string, cwd: string) => void;
   initialSessionId?: string | null;
+  initialSession?: SessionInfo | null;
   skipInitialProjectSelection?: boolean;
   refreshKey?: number;
   onSessionDeleted?: (sessionId: string) => void;
@@ -304,11 +305,6 @@ const loadLastCustomCwd = () => readStorage(LAST_CUSTOM_CWD_STORAGE_KEY) ?? "";
 const saveLastCustomCwd = (cwd: string) => writeStorage(LAST_CUSTOM_CWD_STORAGE_KEY, cwd);
 const loadUnreadMarks = () => parseUnreadMarks(readStorage(UNREAD_SESSIONS_STORAGE_KEY));
 const saveUnreadMarks = (marks: UnreadMarks) => writeStorage(UNREAD_SESSIONS_STORAGE_KEY, marks.size ? JSON.stringify(Object.fromEntries(marks)) : null);
-
-/** Substitute the home dir prefix with ~ */
-function displayCwd(cwd: string, homeDir?: string): string {
-  return (homeDir && cwd.startsWith(homeDir)) ? "~" + cwd.slice(homeDir.length) : cwd;
-}
 
 /** The polled ids as a Set, or `current` itself when nothing changed, so React skips the render. */
 function sameTimes(current: Map<string, number>, times: Record<string, number> | undefined): Map<string, number> {
@@ -496,7 +492,7 @@ export function buildWorkspaceRows({
   return rows;
 }
 
-export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectSession, onOpenSessionInNewTab, onSessionDragChange, onForkSession, forking = false, onNewSession, initialSessionId, skipInitialProjectSelection, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onShowFiles, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionMarkersChange, onSessionsChange, onPinnedSessionIdsChange, onProjectPathsChange, onProjectNamesChange, pinnedCwds, onUpdatePinnedCwds, onHomeDirChange, onWorktreeInfoChange, explorerReveal = null, readToggleRequest = null, revealRequest = null, onOpenSettings, settingsOpen = false, onPrefetchSettings, sidebarToggle = null, newSessionOpen = false, routinesOpen = false, onToggleRoutines }: Props) {
+export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectSession, onOpenSessionInNewTab, onSessionDragChange, onForkSession, forking = false, onNewSession, initialSessionId, initialSession, skipInitialProjectSelection, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onShowFiles, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionMarkersChange, onSessionsChange, onPinnedSessionIdsChange, onProjectPathsChange, onProjectNamesChange, pinnedCwds, onUpdatePinnedCwds, onHomeDirChange, onWorktreeInfoChange, explorerReveal = null, readToggleRequest = null, revealRequest = null, onOpenSettings, settingsOpen = false, onPrefetchSettings, sidebarToggle = null, newSessionOpen = false, routinesOpen = false, onToggleRoutines }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [pinnedSessionIds, setPinnedSessionIds] = useState<string[]>([]);
@@ -752,10 +748,14 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
 
   const loadSessions = useCallback(async (showLoading = false) => {
     const loadId = ++sessionLoadIdRef.current;
+    // The running poll can await either the first list or a version refresh.
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 15_000);
     try {
       if (showLoading) setLoading(true);
       const res = await fetch("/api/sessions", {
         cache: "no-store",
+        signal: controller.signal,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json() as {
@@ -772,7 +772,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
         awaitingInputSessionIds?: string[];
         completionNotificationSuppressedSessionIds?: string[];
       };
-      if (loadId !== sessionLoadIdRef.current) return;
+      if (controller.signal.aborted || loadId !== sessionLoadIdRef.current) return;
       sessionListVersionRef.current = data.sessionListVersion;
       setSessionListVersion(data.sessionListVersion);
       setAllSessions(data.sessions);
@@ -808,8 +808,9 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       });
       setError(null);
     } catch (e) {
-      if (loadId === sessionLoadIdRef.current) setError(String(e));
+      if (!controller.signal.aborted && loadId === sessionLoadIdRef.current) setError(String(e));
     } finally {
+      clearTimeout(deadline);
       if (loadId === sessionLoadIdRef.current) setLoading(false);
     }
   }, []);
@@ -970,6 +971,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       const current = new AbortController();
       controller?.abort();
       controller = current;
+      const deadline = setTimeout(() => current.abort(), 15_000);
       try {
         const attended = hasRecentAttention(lastInputAtRef.current, performance.now(), document.visibilityState === "visible", document.hasFocus());
         const observed = readSnapshotRef.current;
@@ -1044,6 +1046,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       } catch {
         // Keep the last known state; the next poll retries.
       } finally {
+        clearTimeout(deadline);
         // A superseded poll (aborted by a newer one) leaves the scheduling to it.
         if (controller === current) {
           controller = null;
@@ -1181,11 +1184,11 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     }
     const match = allSessions.find((session) => (
       session.cwd === cwd || (session.projectRoot ?? session.cwd) === cwd
-    ));
+    )) ?? (initialSession?.cwd === cwd ? initialSession : null);
     return match
       ? projectSelection(match.projectRoot ?? match.cwd, workspaceKeyOf(match))
       : projectSelection(cwd, cwd);
-  }, [validatedProject, worktreeState, allSessions, projectSelection]);
+  }, [validatedProject, worktreeState, allSessions, initialSession, projectSelection]);
 
   // A worktree/session refresh can hydrate the stable key without changing
   // cwd, so notify when either changes. The parent treats same-cwd key changes
@@ -1288,13 +1291,14 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
 
   // Auto-select cwd and restore session from URL on first load
   useEffect(() => {
-    if (allSessions.length === 0 || skipInitialProjectSelection) return;
+    if (skipInitialProjectSelection || selectedSessionId || (!allSessions.length && !initialSession)) return;
 
     if (selectedCwd === null) {
       // If restoring a session, set cwd to match that session
       if (initialSessionId && !restoredRef.current) {
+        const target = allSessions.find((s) => s.id === initialSessionId) ?? initialSession;
+        if (target === undefined) return; // The direct read is still pending and the list lacks its row.
         restoredRef.current = true;
-        const target = allSessions.find((s) => s.id === initialSessionId);
         if (target) {
           setSelectedCwd(target.cwd);
           onSelectSession(target, true);
@@ -1304,7 +1308,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
       const projects = getRecentProjects(listedSessions, projectOrder, pinnedProjects);
       if (projects.length > 0) setSelectedCwd(projects[0].root);
     }
-  }, [allSessions, listedSessions, pinnedProjects, projectOrder, selectedCwd, initialSessionId, skipInitialProjectSelection, onSelectSession]);
+  }, [allSessions, listedSessions, pinnedProjects, projectOrder, selectedCwd, selectedSessionId, initialSessionId, initialSession, skipInitialProjectSelection, onSelectSession]);
 
   const openSessionForCwd = useCallback((cwd: string) => {
     // Pi will be spawned lazily when the user sends the first message.
@@ -1875,7 +1879,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
     return projectNames.get(key) ?? getFileName(family.root.projectRoot ?? family.root.cwd);
   };
   const familyProjectHint = (family: SessionFamily) => {
-    const path = displayCwd(family.root.projectRoot ?? family.root.cwd, homeDir);
+    const path = shortenHomePath(family.root.projectRoot ?? family.root.cwd, homeDir);
     const customName = projectNames.get(workspaceKeyOf(family.root));
     return customName ? `${customName} (${path})` : path;
   };
@@ -1980,6 +1984,7 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
           onCloseMenu={() => setSessionMenu(null)}
           onClick={() => handleSelectSessionFromList(family.root)}
           onRenamed={loadSessions}
+          onRenameError={setError}
           onOpenInNewTab={onOpenSessionInNewTab ? () => onOpenSessionInNewTab(family.root) : undefined}
           onDragChange={onSessionDragChange ? (dragging) => onSessionDragChange(dragging ? family.root : null) : undefined}
           onFork={onForkSession ? () => onForkSession(family.root) : undefined}
@@ -2680,6 +2685,8 @@ export function SessionSidebar({ selectedSessionId, visibleSessionIds, onSelectS
   );
 }
 
+export const MemoizedSessionSidebar = Object.assign(memo(SessionSidebar), { name: SessionSidebar.name });
+
 const RENAME_INPUT_STYLE: CSSProperties = {
   flex: 1,
   minWidth: 0,
@@ -2780,6 +2787,7 @@ export function SessionItem({
   onCloseMenu,
   onClick,
   onRenamed,
+  onRenameError,
   onOpenInNewTab,
   onDragChange,
   onFork,
@@ -2815,6 +2823,7 @@ export function SessionItem({
   onCloseMenu?: () => void;
   onClick: () => void;
   onRenamed?: () => void;
+  onRenameError?: (message: string) => void;
   onOpenInNewTab?: () => void;
   /** Drag the row onto the chat area's right half to open it in a split. */
   onDragChange?: (dragging: boolean) => void;
@@ -2920,16 +2929,12 @@ export function SessionItem({
     // a skill-invoked session stays a no-op instead of persisting raw XML.)
     if (renameValue === title || name === (session.name ?? "")) return;
     try {
-      await fetch(`/api/sessions/${encodeURIComponent(session.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
-      });
+      await patchSidebar({ name }, `/api/sessions/${encodeURIComponent(session.id)}`);
       onRenamed?.();
-    } catch {
-      // ignore
+    } catch (error) {
+      onRenameError?.(error instanceof Error ? error.message : String(error));
     }
-  }, [session.id, session.name, onRenamed, title]);
+  }, [session.id, session.name, onRenamed, onRenameError, title]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();

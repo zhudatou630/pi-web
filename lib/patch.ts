@@ -216,6 +216,17 @@ function patchPaths(oldPath: string | undefined, newPath: string): Pick<SplitDif
   return { oldPath: clean(oldPath), newPath: clean(newPath) };
 }
 
+const C_ESCAPES: Record<string, string> = {
+  '"': '"', "\\": "\\", a: "\x07", b: "\b", t: "\t", n: "\n", v: "\v", f: "\f", r: "\r",
+};
+const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
+
 function cleanPatchPath(path: string): string {
-  return path.split("\t")[0].trim();
+  const quoted = path.match(/^\s*"((?:[^"\\]|\\.)*)"(?:\t.*|\s*)$/)?.[1];
+  if (quoted === undefined) return path.split("\t", 1)[0].trim();
+  // Git quotes UTF-8 bytes, not code points. Decode adjacent octets together.
+  return quoted.replace(/(?:\\[0-3][0-7]{2})+|\\["\\abtnvfr]/g, (escape) => {
+    if (escape.length === 2) return C_ESCAPES[escape[1]];
+    return utf8.decode(Uint8Array.from(escape.slice(1).split("\\"), (byte) => parseInt(byte, 8)));
+  });
 }

@@ -138,11 +138,12 @@ export function annotateSkillsWithInstallInfo(
   return skills.map((skill) => {
     if (!existsSync(skill.filePath)) return skill;
 
-    const install = globalSkillsRoots.some((root) => isWithin(skill.filePath, root))
-      ? getInstallInfo(globalEntries, skill.name, "global")
-      : projectSkillsRoots.some((root) => isWithin(skill.filePath, root))
-        ? getInstallInfo(projectEntries, skill.name, "project")
-        : undefined;
+    // When cwd is home, both locks cover the same .agents/skills directory.
+    const global = () => globalSkillsRoots.some((root) => isWithin(skill.filePath, root))
+      ? getInstallInfo(globalEntries, skill.name, "global") : undefined;
+    const project = () => projectSkillsRoots.some((root) => isWithin(skill.filePath, root))
+      ? getInstallInfo(projectEntries, skill.name, "project") : undefined;
+    const install = skill.sourceInfo?.scope === "project" ? project() ?? global() : global() ?? project();
 
     return install ? { ...skill, install } : skill;
   });

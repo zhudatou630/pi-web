@@ -79,6 +79,7 @@ interface SkillLike {
 
 interface ResourceLoaderLike {
   getSkills(): { skills: SkillLike[] };
+  getPrompts?(): { diagnostics?: readonly { type: string; message: string; path?: string }[] };
   getAgentsFiles(): { agentsFiles: Array<{ path: string; content: string }> };
   getExtensions(): { extensions: readonly unknown[]; errors: ReadonlyArray<{ path: string; error: string }>; warnings?: ReadonlyArray<{ path: string; warning: string }> };
 }

@@ -21,6 +21,17 @@ npm run dev   # port 30143 (remote: https://nuc.tailb8ef79.ts.net:10446)
 - Keep tests grouped by module or domain instead of creating a new standalone test file per bugfix.
 - Do not add local source-text regex tests that pin JSX/variable wording (global repo invariants like `Typography.test.mjs` and `ThemeColors.test.mjs` are the exception). When component or hook logic needs unit coverage, export pure helper functions and import them directly instead of extracting callbacks with `ts.createSourceFile` / `new Function`.
 
+### Performance
+
+Keep cost proportional to what changed, not total size. Before adding work to an event, poll or render, ask:
+- Does one new row recompute or re-render old rows?
+- Does one edit resend the entire list or text?
+- Does it run needlessly when hidden, closed or unwatched?
+- Is the same file or response read twice?
+- What bounds the work at 100× scale: a cap, pagination or expiry?
+
+Recompute small data directly rather than adding speculative caches.
+
 ### Stable service protection
 
 - Port 30141 (tailscale :10443) is the stable npm-installed service (`~/.npm-global/.../@calmabacus/pi-web`), running its own packaged `.next`. This checkout is dev only (30143).

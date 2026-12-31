@@ -254,3 +254,33 @@ export function visibleRowRange(
   const end = Math.min(rowCount, Math.ceil((top + height) / rowHeight) + overscan);
   return { start: Math.min(start, end), end };
 }
+
+/** Column boundaries in em, relative to the data area (excluding the sticky gutter). */
+export function columnOffsets(widths: readonly number[]): number[] {
+  const offsets = [0];
+  for (const width of widths) offsets.push(offsets[offsets.length - 1] + width);
+  return offsets;
+}
+
+const OVERSCAN_COLUMNS = 3;
+
+/** [start, end) and the two omitted widths, all distances in table em. */
+export function visibleColumnRange(offsets: readonly number[], scrollLeft: number, viewportWidth: number) {
+  const count = offsets.length - 1;
+  const total = offsets[count];
+  const left = Math.max(0, Math.min(scrollLeft, total - viewportWidth));
+  // First column ending after the left edge, or starting at/after the right edge.
+  function boundary(edge: number, findStart: boolean) {
+    let low = 0;
+    let high = count;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (findStart ? offsets[mid + 1] <= edge : offsets[mid] < edge) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+  const start = Math.max(0, boundary(left, true) - OVERSCAN_COLUMNS);
+  const end = Math.min(count, boundary(left + viewportWidth, false) + OVERSCAN_COLUMNS);
+  return { start, end, left: offsets[start], right: total - offsets[end] };
+}

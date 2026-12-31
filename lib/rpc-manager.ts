@@ -451,6 +451,10 @@ export class AgentSessionWrapper {
     return this.inner.sessionManager.getCwd();
   }
 
+  get leafId(): string | null {
+    return this.inner.sessionManager.getLeafId();
+  }
+
   get streamingMessage() {
     return this.streamingToolInput.project(this.inner.agent.state?.streamingMessage);
   }
@@ -1734,7 +1738,14 @@ export class AgentSessionWrapper {
 
       case "extension_ui_input": {
         const startupPending = !this.startupComplete;
-        this.handleExtensionUiInput(command.id as string, command.data as string);
+        const { id, data } = command;
+        const keys = Array.isArray(data) ? data : [data];
+        if (typeof id === "string" && keys.every((key) => typeof key === "string")) {
+          for (const key of keys) {
+            if (!this.activeCustomUis.has(id)) break;
+            this.handleExtensionUiInput(id, key);
+          }
+        }
         return { startupPending };
       }
 
@@ -1994,7 +2005,7 @@ export class AgentSessionWrapper {
 
   private handleExtensionUiInput(id: string, data: string): void {
     const custom = this.activeCustomUis.get(id);
-    if (!custom || typeof data !== "string") return;
+    if (!custom) return;
     try {
       custom.component.handleInput?.(data);
       if (this.activeCustomUis.has(id)) this.emitCustomUiRender(id, custom);
@@ -2292,7 +2303,11 @@ export class AgentSessionWrapper {
   }
 
   reportExtensionIssues(diagnostics?: Parameters<typeof collectExtensionIssues>[0]["diagnostics"], modelsJsonError?: string): void {
-    const issues = collectExtensionIssues({ diagnostics, modelsJsonError, extensions: this.inner.resourceLoader?.getExtensions?.() });
+    const issues = collectExtensionIssues({
+      diagnostics, modelsJsonError,
+      extensions: this.inner.resourceLoader?.getExtensions?.(),
+      prompts: this.inner.resourceLoader?.getPrompts?.(),
+    });
     for (const issue of issues) this.reportExtensionIssue(issue);
   }
 

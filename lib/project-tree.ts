@@ -1,5 +1,6 @@
 import type { BranchPreview } from "@/lib/types";
 import { stripAnsi } from "./ansi";
+import { skillExpansionToCommand } from "./slash-display";
 import { truncateText } from "./truncate-text";
 
 // BranchNavigator still traverses recursively, so keep the response tree shallow.
@@ -29,9 +30,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function appendPreviewText(current: string, value: unknown): string {
+function appendPreviewText(current: string, value: unknown, isUser: boolean): string {
   if (typeof value !== "string" || current.length > MAX_BRANCH_PREVIEW_LENGTH) return current;
-  const normalized = stripAnsi(value).replace(/\s+/g, " ").trim();
+  const text = isUser ? skillExpansionToCommand(value) ?? value : value;
+  const normalized = stripAnsi(text).replace(/\s+/g, " ").trim();
   if (!normalized) return current;
   const separator = current ? " " : "";
   const prefix = current + separator;
@@ -49,16 +51,17 @@ function previewForEntry(entry: ProjectableEntry): BranchPreview | undefined {
   // Transcript system messages (Pi >= 0.86) carry the prompt text, not a turn.
   if (entry.message.role === "system") return undefined;
 
+  const isUser = entry.message.role === "user";
   const content = entry.message.content;
   let text = "";
   let hasImage = false;
   if (typeof content === "string") {
-    text = appendPreviewText(text, content);
+    text = appendPreviewText(text, content, isUser);
   } else if (Array.isArray(content)) {
     for (const block of content) {
       if (!isRecord(block)) continue;
       if (block.type === "image") hasImage = true;
-      if (block.type === "text") text = appendPreviewText(text, block.text);
+      if (block.type === "text") text = appendPreviewText(text, block.text, isUser);
       if (text.length > MAX_BRANCH_PREVIEW_LENGTH) break;
     }
   }

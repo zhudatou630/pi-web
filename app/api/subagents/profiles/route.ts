@@ -1,3 +1,5 @@
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getProjectTrustStatus } from "@/lib/project-trust";
 import { jsonError } from "@/lib/api-route";
 import { NextResponse } from "next/server";
 import { errorResponse, validateCwd } from "@/lib/subagent-route";
@@ -24,7 +26,10 @@ function validateScope(scope: unknown): SubagentWritableScope {
 export async function GET(req: Request) {
   try {
     const cwd = await validateCwd(new URL(req.url).searchParams.get("cwd"));
-    return NextResponse.json({ profiles: listSubagentProfileSources(cwd) });
+    return NextResponse.json({
+      profiles: listSubagentProfileSources(cwd),
+      projectResourcesLoaded: getProjectTrustStatus(cwd, getAgentDir()).trusted,
+    });
   } catch (error) {
     return errorResponse(error);
   }

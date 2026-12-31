@@ -7,7 +7,7 @@ import { jitiJsx, makeTempDir, withAgentDir, writeJsonl } from "../lib/__fixture
 import * as hooks from "./__fixtures__/react-hook-shim.mjs";
 import { handshakePhase, hasSameTranscriptIdentity, hasTranscriptMessage, recordShownNoticeId } from "../lib/agent-session-helpers.ts";
 
-const { useAgentSession, keepContextUsage, keepQueuedMessages, normalizeQueuedMessages, isAgentStateBusy, isCurrentAgentRead, noticeReducer } = await jitiJsx.import("@/hooks/useAgentSession.ts");
+const { useAgentSession, readSessionHistory, keepContextUsage, keepQueuedMessages, normalizeQueuedMessages, isAgentStateBusy, isCurrentAgentRead, noticeReducer } = await jitiJsx.import("@/hooks/useAgentSession.ts");
 const { getDraft, setDraft, getDraftEditTarget, setDraftEditTarget } = await jitiJsx.import("@/lib/draft-store.ts");
 const { toClientAgentEvent } = await jitiJsx.import("@/lib/agent-event-wire.ts");
 const tick = () => new Promise(setImmediate);
@@ -93,7 +93,7 @@ function browser(t) {
     flush: async (ms = 0) => { if (ms) t.mock.timers.tick(ms); await tick(); for (const view of views) view.flush(); },
     paint: () => { for (const [id, fn] of [...frames]) { frames.delete(id); fn(); } for (const view of views) view.flush(); },
     emit(event) { this.source.emit(event); for (const view of views) view.flush(); },
-    ready(fields) { this.emit(evt("connected", fields)); },
+    ready(fields) { this.emit(evt("connected", { leafId: server.snapshot.leafId, ...fields })); },
     online: () => window.dispatchEvent(new Event("online")),
     count: (kind) => requests.filter((r) => r.kind === kind).length,
     commands: () => requests.filter((r) => r.kind === "command").map((r) => r.cmd),
@@ -176,7 +176,7 @@ test("the notice countdown waits on a hidden page and survives closing another n
   assert.deepEqual(shown(), ["c"]);
 });
 
-test("all handshakes reload persisted steps and clear stale partials", async (t) => {
+test("reconnects reload persisted steps and clear stale partials", async (t) => {
   const f = await opened(t), reads = f.count("history"), tools = [{ id: "c1", name: "bash" }];
   const partial = { ...assistant(), content: [{ type: "text", text: "stale" }] };
   f.emit(evt("agent_start"));
@@ -191,6 +191,80 @@ test("all handshakes reload persisted steps and clear stale partials", async (t)
   f.ready();
   assert.equal(f.count("history"), reads + 3);
   for (const empty of [[], undefined]) assert.deepEqual(handshakePhase(empty), { kind: "waiting_model" });
+});
+
+for (const late of [200, 404, 500, "offline"]) test(`reconnect supplies the first history before a late mount: ${late}`, async (t) => {
+  const f = browser(t), held = Promise.withResolvers();
+  f.server.history = (url) => url.searchParams.has("force") ? held.promise : Response.json(f.server.snapshot);
+  f.server.live = () => Response.json(status({ systemPrompt: "mount only", queuedMessages: queue(["later"]) }));
+  const view = f.mount();
+  assert.equal(view.result.loading, true);
+  f.transcript([user("recovered")], ["fresh"]);
+  f.ready(); await f.flush();
+  assert.equal(view.result.loading, false);
+  assert.deepEqual(view.result.entryIds, ["fresh"]);
+  if (late === "offline") held.reject(new Error("offline"));
+  else held.resolve(late === 200 ? Response.json({ ...f.server.snapshot, context: context() }) : error("late", {}, late));
+  await f.flush();
+  assert.equal(view.result.error, null);
+  assert.deepEqual(view.result.entryIds, ["fresh"]);
+  if (late === 200) {
+    assert.equal(view.result.systemPrompt, "mount only");
+    assert.deepEqual(view.result.queuedMessages, queue(["later"]));
+  }
+});
+
+for (const boundary of ["session", "branch"]) test(`ignore a late history error after changing ${boundary}`, async (t) => {
+  const f = await opened(t), held = Promise.withResolvers();
+  f.server.history = () => held.promise;
+  f.ready();
+  if (boundary === "session") f.get().sessionIdRef.current = "other";
+  else await f.get().handleNavigate("another-leaf");
+  held.reject(new Error("stale")); await f.flush();
+  assert.equal(f.get().error, null);
+});
+
+for (const pending of [true, false]) test(`direct open reuses the forced history (pending: ${pending}) and still reads live state`, async (t) => {
+  const f = browser(t);
+  f.transcript([user("linked")]);
+  const initialHistory = readSessionHistory(f.sid, true);
+  if (!pending) await initialHistory;
+  const view = f.mount({ initialHistory });
+  assert.equal(f.count("live"), 1);
+  await f.flush(); f.ready(); await f.flush();
+  assert.equal(f.count("history"), 1);
+  assert.deepEqual(Object.fromEntries(f.requests[0].url.searchParams), { force: "1", deferThinking: "1", deferMedia: "1" });
+  assert.deepEqual(view.result.messages, [user("linked")]);
+  f.transcript([user("missed")]);
+  f.online(); f.ready(); await f.flush();
+  assert.equal(f.count("history"), 2);
+  assert.deepEqual(view.result.messages, [user("missed")]);
+  f.transcript([user("newer")]);
+  view.result.retryLoadSession(); await f.flush();
+  assert.equal(f.count("history"), 3);
+  assert.deepEqual(view.result.messages, [user("newer")]);
+});
+
+test("idle first handshake catches another tab’s completed write before the catalog updates", async (t) => {
+  const f = browser(t);
+  f.transcript([user("linked")]);
+  const session = f.server.snapshot.info = { id: f.sid, cwd: f.cwd, messageCount: 1 };
+  const view = f.mount({ session, initialHistory: readSessionHistory(f.sid, true) });
+  await f.flush();
+  assert.equal(f.count("history"), 1);
+  f.transcript([user("linked"), user("missed")]);
+  f.ready({ isStreaming: false }); await f.flush();
+  assert.equal(f.count("history"), 2);
+  assert.deepEqual(view.result.messages, [user("linked"), user("missed")]);
+});
+
+for (const gap of ["streaming", "unknown leaf", "replaced stream"]) test(`first handshake refreshes direct history: ${gap}`, async (t) => {
+  const f = browser(t);
+  f.mount({ initialHistory: readSessionHistory(f.sid, true) });
+  await f.flush();
+  if (gap === "replaced stream") f.online();
+  f.ready(gap === "unknown leaf" ? { leafId: undefined } : { isStreaming: gap === "streaming" }); await f.flush();
+  assert.equal(f.count("history"), 2);
 });
 
 test("a slow mount history cannot attach its parallel state read to a later run", async (t) => {
@@ -252,11 +326,51 @@ test("page restoration replaces half-open visible streams; hidden online only re
   assert.equal(f.count("agent"), 1);
 });
 
-test("the reconnect hint shows only for a returning page whose stream stays unanswered for 3 s", async (t) => {
+test("a foreground outage spans 1 s retries and ends on open before agent readiness", async (t) => {
+  const f = await opened(t);
+  for (let i = 0; i < 3; i++) {
+    f.source.onerror();
+    await f.flush(i === 2 ? 999 : 1000);
+    assert.equal(f.get().reconnecting, false);
+  }
+  await f.flush(1);
+  assert.equal(f.get().reconnecting, true);
+  f.source.onopen(); await f.flush(4000);
+  assert.equal(f.get().reconnecting, false);
+  f.source.onerror(); await f.flush(3000);
+  assert.equal(f.get().reconnecting, true, "a disconnect before ready starts a new outage");
+});
+
+for (const boundary of ["hide", "switch", "close"]) test(`a foreground outage clears on ${boundary}`, async (t) => {
+  const f = await opened(t);
+  f.source.onerror(); await f.flush(2000);
+  if (boundary === "hide") {
+    f.document.visibilityState = "hidden";
+    f.document.dispatchEvent(new Event("visibilitychange"));
+    f.source.onerror();
+  } else if (boundary === "switch") {
+    f.server.command = ({ type }) => reply(type === "set_tools" ? { sessionId: "replacement" } : []);
+    await f.get().handleToolPresetChange("full");
+    assert.equal(f.get().sessionIdRef.current, "replacement");
+  } else f.view.update({ isVisiblePane: false });
+  await f.flush(3000);
+  assert.equal(f.get().reconnecting, false);
+  if (boundary === "hide") {
+    f.document.visibilityState = "visible";
+    f.document.dispatchEvent(new Event("visibilitychange"));
+    await f.flush(2999); assert.equal(f.get().reconnecting, false);
+    await f.flush(1); assert.equal(f.get().reconnecting, true);
+    f.document.visibilityState = "hidden";
+    f.document.dispatchEvent(new Event("visibilitychange"));
+    await f.flush(); assert.equal(f.get().reconnecting, false);
+  }
+});
+
+test("a returning page also shows the hint when its stream stays unanswered for 3 s", async (t) => {
   const f = await opened(t);
   const wake = () => f.document.dispatchEvent(new Event("visibilitychange"));
   f.online(); await f.flush(3000);
-  assert.equal(f.get().reconnecting, false, "only a returning page announces it");
+  assert.equal(f.get().reconnecting, false, "online alone is not a disconnect");
   wake(); await f.flush(2999);
   assert.equal(f.get().reconnecting, false);
   await f.flush(1);
@@ -642,6 +756,141 @@ for (const scenario of ["busy", "cancelled", "rejected", "edited", "/compact", "
   else assert.deepEqual(f.restored, []);
 });
 
+const failedReply = { ...assistant(), stopReason: "error", errorMessage: "503" };
+async function readPrompt(message) {
+  const { getUserMessageText, getUserMessageDraftImages } = await jitiJsx.import("@/components/ChatInput.tsx");
+  return { value: getUserMessageText(message), images: await getUserMessageDraftImages(message) };
+}
+
+for (const outcome of ["sent", "cancelled", "rejected"]) test(`Retry branches once and never restores over the draft: ${outcome}`, async (t) => {
+  const skill = '<skill name="review" location="/s/SKILL.md">\nReferences are relative to /s.\n\nBody\n</skill>\n\nthe diff';
+  const prompt = user([{ type: "text", text: skill }, { type: "image", ...image }]);
+  const f = await opened(t, {}, (f) => f.transcript([prompt, failedReply], ["u", "a"]));
+  setDraft(f.sid, { value: "typed meanwhile", images: [] });
+  f.server.page = () => Response.json({ context: context() });
+  f.server.command = (c) => c.type === "navigate_tree" ? reply({ cancelled: outcome === "cancelled" })
+    : outcome === "rejected" ? rejection() : reply({});
+  const retry = () => f.get().handleRetry("u", readPrompt);
+  await Promise.all([retry(), retry()]);
+  await f.flush();
+  const expected = [{ type: "navigate_tree", targetId: "u" }];
+  if (outcome !== "cancelled") {
+    assert.equal(f.requests.find((r) => r.kind === "page").url.searchParams.get("before"), "u");
+    expected.push({ type: "prompt", message: "/skill:review the diff", images: [{ type: "image", ...image }] });
+  }
+  assert.deepEqual(f.commands(), expected);
+  assert.deepEqual(f.restored, []);
+  assert.equal(getDraft(f.sid).value, "typed meanwhile");
+  assert.equal(f.get().editEntryId, null);
+});
+
+for (const busy of [false, true]) test(`Continue and composer sends cannot race Retry navigation (another run: ${busy})`, async (t) => {
+  const f = await opened(t, {}, (f) => f.transcript([user(), failedReply], ["u", "a"]));
+  const hold = Promise.withResolvers();
+  f.server.page = () => hold.promise;
+  const retry = f.get().handleRetry("u", readPrompt);
+  await f.flush();
+  assert.equal(f.count("page"), 1);
+  setDraft(f.sid, { value: "typed meanwhile", images: [] });
+  await f.get().handleSend("chat.continuePromptError");
+  assert.deepEqual(f.restored, []);
+  assert.equal(getDraft(f.sid).value, "typed meanwhile");
+  // ChatInput clears a submitted draft before calling handleSend.
+  setDraft(f.sid, { value: "", images: [] });
+  await f.get().handleSend("my draft", attached);
+  assertRestored(f, "my draft", [image]);
+  assert.deepEqual(f.commands().map((c) => c.type), ["navigate_tree"]);
+  if (busy) f.emit(evt("agent_start"));
+  hold.resolve(Response.json({ context: context() }));
+  await retry;
+  assert.deepEqual(f.commands().filter((c) => c.type === "prompt").map((c) => c.message), busy ? [] : ["keep me"]);
+});
+
+test("Retry reloads server history if another tab completes a run during the context read", async (t) => {
+  const f = await opened(t, {}, (f) => f.transcript([user(), failedReply], ["u", "a"]));
+  const hold = Promise.withResolvers();
+  f.server.page = () => hold.promise;
+  const retry = f.get().handleRetry("u", readPrompt);
+  await f.flush();
+  assert.equal(f.count("page"), 1);
+  f.emit(evt("agent_start"));
+  f.transcript([user("other tab"), assistant()], ["other", "done"]);
+  f.emit(evt("agent_end"));
+  f.emit(evt("agent_settled"));
+  hold.resolve(Response.json({ context: context() }));
+  await retry;
+  await f.flush();
+  assert.deepEqual(f.commands().map((c) => c.type), ["navigate_tree"]);
+  assert.equal(f.get().activeLeafId, "done");
+  assert.deepEqual(f.get().messages, f.server.snapshot.context.messages);
+});
+
+for (const failReload of [false, true]) test(`Retry context failure blocks sends until the current server branch loads (reload fails: ${failReload})`, async (t) => {
+  const parent = user("prior");
+  const f = await opened(t, {}, (f) => f.transcript([parent, user(), failedReply], ["p", "u", "a"]));
+  const hold = Promise.withResolvers();
+  f.server.page = () => error("context failed", {}, 500);
+  f.server.history = () => hold.promise;
+  const retry = f.get().handleRetry("u", readPrompt);
+  await f.flush();
+  await f.get().handleSend("blocked");
+  assertRestored(f, "blocked");
+  f.transcript([parent], ["p"]);
+  hold.resolve(failReload ? error("reload failed", {}, 503) : Response.json(f.server.snapshot));
+  await retry;
+  await f.flush();
+  assert.ok(f.get().notices.some((n) => n.type === "error" && n.message.includes("500")));
+  if (failReload) {
+    assert.equal(f.get().data, null);
+    assert.match(f.get().error, /503/);
+    await f.get().handleSend("still blocked");
+    f.server.history = () => Response.json(f.server.snapshot);
+    f.get().retryLoadSession();
+    await f.flush();
+  }
+  assert.deepEqual(f.commands().map((c) => c.type), ["navigate_tree"]);
+  assert.equal(f.get().activeLeafId, "p");
+  assert.deepEqual(f.get().messages, [parent]);
+  assert.deepEqual(f.get().entryIds, ["p"]);
+  await f.get().handleSend("new prompt");
+  assert.equal(f.commands().at(-1).message, "new prompt");
+});
+
+test("an idle custom message during Retry resync refreshes history and unlocks sending", async (t) => {
+  const f = await opened(t, {}, (f) => f.transcript([user(), failedReply], ["u", "a"]));
+  const hold = Promise.withResolvers();
+  f.server.page = () => error("context failed", {}, 500);
+  f.server.history = () => hold.promise;
+  const retry = f.get().handleRetry("u", readPrompt);
+  await f.flush();
+  const message = custom("extension");
+  f.transcript([message], ["ext"]);
+  f.server.history = () => Response.json(f.server.snapshot);
+  f.emit(evt("message_end", { message }));
+  hold.resolve(Response.json({ ...f.server.snapshot, context: context(), leafId: null }));
+  await retry;
+  await f.flush();
+  assert.deepEqual(f.get().messages, [message]);
+  assert.equal(f.get().activeLeafId, "ext");
+  await f.get().handleSend("new prompt");
+  assert.equal(f.commands().at(-1).message, "new prompt");
+});
+
+for (const edge of ["missing image", "session", "new turn", "busy"]) test(`Retry rechecks the failed prompt after loading images: ${edge}`, async (t) => {
+  const deferred = { type: "image", source: { type: "url", url: "/image" } };
+  const prompt = edge === "missing image" ? user([...deliveredImage.content, deferred]) : deliveredImage;
+  const f = await opened(t, {}, (f) => f.transcript([prompt, failedReply], ["u", "a"]));
+  const hold = Promise.withResolvers();
+  f.server.agent = () => error();
+  const retry = f.get().handleRetry("u", async (message) => { await hold.promise; return readPrompt(message); });
+  if (edge === "session") f.get().sessionIdRef.current = "elsewhere";
+  if (edge === "new turn") { f.get().setMessages((messages) => [...messages, user("new")]); f.view.flush(); }
+  if (edge === "busy") f.emit(evt("agent_start"));
+  hold.resolve(); await retry; await f.flush();
+  assert.deepEqual(f.commands(), []);
+  if (edge === "missing image") assert.ok(f.get().notices.some((notice) => notice.message === "files.imageLoadError"));
+});
+
 test("all streaming entrances preserve pending edits; missing cwd is a banner on every dispatch path", async (t) => {
   const f = await opened(t, {}, seedEdit);
   const actions = () => [f.get().handleSteer, f.get().handleFollowUp, (text, images) => f.get().handlePromptWithStreamingBehavior(text, "steer", images), (text, images) => f.get().handlePromptWithStreamingBehavior(text, "followUp", images)];
@@ -784,6 +1033,40 @@ for (const boundary of ["normal", "session", "unmount", "model", "custom", "ordi
     assert.equal(f.get().systemPrompt, "after dialogs"); assert.deepEqual(f.get().slashCommands, [{ name: "late-command" }]);
     assert.equal(f.commands().at(-1).type, "get_tools");
   }
+});
+
+for (const stage of ["headers", "body"]) test(`panel move timeout during ${stage} discards the queued Enter`, async (t) => {
+  const f = await opened(t), held = Promise.withResolvers(), panel = box("custom", "p");
+  f.emit(panel);
+  f.server.command = () => stage === "headers" ? held.promise : { ok: true, status: 200, json: () => held.promise };
+  const key = (data) => f.get().sendExtensionCustomInput(panel, data);
+  const move = key("\x1b[B");
+  void key("\r");
+  assert.equal(f.commands().length, 1);
+  const signal = f.fetch.mock.calls.at(-1).arguments[1].signal;
+  signal.addEventListener("abort", () => held.reject(signal.reason), { once: true });
+  await f.flush();
+  f.server.command = () => reply({});
+  await f.flush(15_000);
+  assert.equal(signal.aborted, true);
+  await move;
+  assert.deepEqual(f.commands(), [{ type: "extension_ui_input", id: "p", data: "\x1b[B" }]);
+});
+
+for (const end of ["custom", "closed", "replay", "unmount"]) test(`discard queued panel keys on ${end}`, async (t) => {
+  const f = await opened(t), held = Promise.withResolvers(), panel = box("custom", "p");
+  f.emit(panel);
+  f.server.command = () => held.promise;
+  const first = f.get().sendExtensionCustomInput(panel, "a");
+  void f.get().sendExtensionCustomInput(panel, "b");
+  if (end === "custom") f.emit({ ...panel, closed: true });
+  if (end === "closed") f.emit(evt("extension_ui_closed", { id: panel.id }));
+  if (end === "replay") f.ready({ pendingExtensionUiIds: [] });
+  if (end === "unmount") f.view.stop();
+  f.server.command = () => reply({});
+  held.resolve(reply({ startupPending: true })); await first; await f.flush();
+  assert.equal(f.commands().filter((c) => c.type === "extension_ui_input").length, 1);
+  assert.equal(f.commands().some((c) => c.type === "get_state" && c.waitUntilReady), end !== "unmount");
 });
 
 test("extension UI reconnect retains live objects and FIFO while clearing closed requests", async (t) => {
@@ -1031,23 +1314,42 @@ function findElement(node, predicate) {
   if (React.isValidElement(node)) return predicate(node.props) ? node.props : findElement(node.props.children, predicate);
 }
 
-test("completion always refreshes AppShell, but only a settled, non-aborted run chimes and notifies", async (t) => {
+async function chatBrowser(t) {
   const css = registerHooks({ load: (url, context, next) => url.endsWith(".module.css")
     ? { shortCircuit: true, format: "module", source: "export default {};" } : next(url, context) });
   t.after(() => css.deregister());
   const { ChatWindow } = await jitiJsx.import("@/components/ChatWindow.tsx");
-  const f = browser(t), playDoneSound = t.mock.fn(), notified = [];
+  const f = browser(t);
   f.document.documentElement.classList = { toggle() {} };
   f.document.querySelectorAll = () => [{ removeAttribute() {} }];
   f.document.querySelector = () => null;
-  const notification = class { static permission = "granted"; constructor(title, { body }) { notified.push([title, body]); } };
-  f.window.Notification = globalThis.Notification = notification;
-  t.after(() => { delete globalThis.Notification; });
   const session = { id: f.sid, cwd: f.cwd, name: "Task", firstMessage: "Hello" };
   const ctx = Object.assign(new URLSearchParams(), { t: identity, locale: "en", replace() {}, parentRenderTree: { data: {} } });
   t.mock.method(React, "useContext", () => ctx);
   t.mock.method(React, "use", () => undefined);
   t.mock.method(React, "useSyncExternalStore", (_sub, read, server) => (server ?? read)());
+  return { f, session, ChatWindow };
+}
+
+test("ChatWindow publishes a timing-only change to the stats store", async (t) => {
+  const { f, session, ChatWindow } = await chatBrowser(t);
+  const { computeSessionStats } = await jitiJsx.import("@/lib/session-stats.ts");
+  f.server.snapshot.stats = computeSessionStats([]);
+  const publish = t.mock.fn();
+  f.cleanup(hooks.renderHook(ChatWindow, { session, isFocusedPane: true, onSessionStatsChange: publish }));
+  f.ready(); await f.flush();
+  const before = publish.mock.calls.at(-1).arguments[0];
+  const timing = { ...before.timing, calls: 1, ttftMs: 250 };
+  f.server.snapshot.stats.timing = timing;
+  f.ready(); await f.flush();
+  assert.deepEqual(publish.mock.calls.at(-1).arguments[0], { ...before, timing });
+});
+
+test("completion always refreshes AppShell, but only a settled, non-aborted run chimes and notifies", async (t) => {
+  const { f, session, ChatWindow } = await chatBrowser(t), playDoneSound = t.mock.fn(), notified = [];
+  const notification = class { static permission = "granted"; constructor(title, { body }) { notified.push([title, body]); } };
+  f.window.Notification = globalThis.Notification = notification;
+  t.after(() => { delete globalThis.Notification; });
   let renderingShell = false;
   for (const effect of ["useEffect", "useLayoutEffect"]) t.mock.method(React, effect, (...args) => { if (!renderingShell) hooks[effect](...args); });
   const { AppShell } = await jitiJsx.import("@/components/AppShell.tsx");
@@ -1057,6 +1359,11 @@ test("completion always refreshes AppShell, but only a settled, non-aborted run 
   sidebar().onSelectSession(session, true); app.flush();
   f.document.visibilityState = "hidden";
   const chat = findElement(app.result, (p) => p.onAgentEnd && p.session?.id === f.sid);
+  const before = app.result;
+  chat.onSessionStatsChange({ sessionId: f.sid, contextUsage: usage(50) });
+  chat.onBranchDataChange(f.sid, [], "leaf", () => {});
+  app.flush();
+  assert.equal(app.result, before, "chat metadata does not render the shell while the panel is closed");
   const onAgentEnd = t.mock.fn(chat.onAgentEnd);
   const view = hooks.renderHook(ChatWindow, { ...chat, onAgentEnd, playDoneSound });
   f.cleanup(view); f.ready(); await f.flush();

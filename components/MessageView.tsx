@@ -4,7 +4,7 @@ import type { MessageKey } from "@/lib/i18n/types";
 import { memo, useContext, useState, useRef, useEffect, useLayoutEffect, useMemo, useId, type CSSProperties, type ReactNode } from "react";
 import { parseStreamingJson } from "@earendil-works/pi-ai";
 import ReactMarkdown from "react-markdown";
-import { MarkdownBody } from "./MarkdownBody";
+import { MarkdownBody, MarkdownSessionContext } from "./MarkdownBody";
 import { ImageGallery } from "./ImageGallery";
 import { ImageThumbs } from "./ImageThumbs";
 import { mentionImageUrl } from "./GeneratedImageResult";
@@ -229,6 +229,8 @@ interface Props {
   /** Set on the session's last message when its turn stopped unfinished; sent by the Continue action. */
   continuePrompt?: string;
   onContinue?: (prompt: string) => void;
+  onRetry?: () => void;
+  suggestCompact?: boolean;
   // Typed like the real handler so passing it straight to onClick (the click event as options) fails typecheck.
   onCompact?: (options?: { customInstructions?: string }) => void;
   isCompacting?: boolean;
@@ -316,8 +318,8 @@ const messageShallowKeys = [
   "forkEntryId", "searchBlock", "searchTarget", "onFork", "forking", "prevAssistantEntryId",
   "onEditContent", "onCancelEdit", "isEditing", "isTurnEnd", "expandOutput", "modelName",
   "latestTurn", "activeQuestionId", "onAnswer", "turnDurationSeconds",
-  "turnTiming", "sessionId", "isProcess", "steered", "continuePrompt", "onContinue",
-  "onCompact", "isCompacting", "compactError", "onStopCommand",
+  "turnTiming", "sessionId", "isProcess", "steered", "continuePrompt", "onContinue", "onRetry",
+  "suggestCompact", "onCompact", "isCompacting", "compactError", "onStopCommand",
 ] as const satisfies readonly (keyof Props)[];
 
 function sameArrayEntries<T>(previous?: readonly T[], next?: readonly T[]): boolean {
@@ -817,6 +819,8 @@ function AssistantMessageView({
   onStopCommand,
   continuePrompt,
   onContinue,
+  onRetry,
+  suggestCompact = true,
   onCompact,
   isCompacting,
   compactError,
@@ -853,6 +857,7 @@ function AssistantMessageView({
   const aborted = isAssistantAborted(message, { isStreaming });
   const truncated = isAssistantTruncated(message, { isStreaming });
   const unansweredTruncation = truncated && !hasAssistantAnswer(message);
+  const offerCompact = unansweredTruncation && suggestCompact;
   const hasTextContent = !isStreaming
     && (aborted || steered || isTurnEnd)
     && blocks.some((block) => block.type === "text" && stripAnsi(block.text).length > 0);
@@ -970,6 +975,10 @@ function AssistantMessageView({
         )
       )}
 
+      {providerError && onRetry && (
+        <button type="button" className="turn-continue" onClick={onRetry}>{t("chat.retryPrompt")}</button>
+      )}
+
       {truncated && (
         <div
           role="status"
@@ -983,8 +992,9 @@ function AssistantMessageView({
             lineHeight: 1.5,
           }}
         >
-          {t(unansweredTruncation ? "chat.truncatedWithoutAnswer" : "chat.truncatedByOutputLimit")}
-          {unansweredTruncation && onCompact && (
+          {t(!unansweredTruncation ? "chat.truncatedByOutputLimit"
+            : offerCompact ? "chat.truncatedWithoutAnswer" : "chat.truncatedByThinking")}
+          {offerCompact && onCompact && (
             <button
               type="button"
               className="meta-link"
@@ -995,7 +1005,7 @@ function AssistantMessageView({
               {t(isCompacting ? "chat.compacting" : "chat.compactContext")}
             </button>
           )}
-          {unansweredTruncation && compactError && (
+          {offerCompact && compactError && (
             <div role="alert" style={{ marginTop: 8, color: "var(--danger)", whiteSpace: "pre-wrap" }}>{compactError}</div>
           )}
         </div>
@@ -1467,6 +1477,7 @@ function isSubagentToolDetails(value: unknown): value is SubagentToolDetails {
 
 export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun, duration, startTime, live, clock, bashCommand, onStopCommand, cwd, sessionId, onOpenFile, onOpenSession, defaultExpanded = false, label, labelTitle, headerExtra, footer }: { block: ToolCallContent; result?: ToolResultMessage; notRun?: boolean; duration?: number; startTime?: number; live?: boolean; clock?: ToolClock; bashCommand?: BashCommandView; onStopCommand?: (toolCallId: string) => void; cwd?: string; sessionId?: string; onOpenFile?: (filePath: string) => void; onOpenSession?: (sessionId: string) => void; defaultExpanded?: boolean; label?: ReactNode; labelTitle?: string; headerExtra?: ReactNode; footer?: ReactNode }) {
   const { t } = useI18n();
+  const { homeDir } = useContext(MarkdownSessionContext);
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [failedPreviewSrc, setFailedPreviewSrc] = useState<string | null>(null);
   const writtenText = expanded ? getWrittenFileText(block) : null;
@@ -1525,7 +1536,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result, notRun
     || isEditTool
     || isWriteToolName(block.toolName)
     || (block.toolName === "agy_tool" && block.input?.kind === "move");
-  const openablePath = previewPath && opensFile && !isError ? resolveLocalFilePath(previewPath, cwd) : null;
+  const openablePath = previewPath && opensFile && !isError ? resolveLocalFilePath(previewPath, cwd, homeDir) : null;
   // Bridge read calls (e.g. agy_read) carry no base64 image in toolResult: preview bitmap files by path
   // through /api/files without touching model context; hide cleanly if the file has since been removed.
   // shortcut: skip UNC paths (//server/share) since encodeFilePathForApi strips leading empty segments;

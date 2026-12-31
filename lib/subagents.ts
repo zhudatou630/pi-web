@@ -1,9 +1,10 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { dump as stringifyYaml } from "js-yaml";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "fs";
 import { basename, dirname, join, resolve } from "path";
+import { isDeepStrictEqual } from "node:util";
 import { parseFrontmatter } from "./frontmatter";
+import { profileFileText } from "./subagent-frontmatter";
 import { parseNpmSource } from "./plugin-updates";
 import { compareSubagentProfiles, subagentProfileSources } from "./subagent-profile-precedence";
 import { ProjectNotTrustedError } from "./project-resource-overrides";
@@ -342,9 +343,7 @@ function isProfileName(value: string): boolean {
 }
 
 /** Read existing frontmatter without allowing malformed metadata to be overwritten. */
-function readStoredFrontmatter(filePath: string): Record<string, unknown> {
-  if (!existsSync(filePath)) return {};
-  const source = readFileSync(filePath, "utf8");
+function readStoredFrontmatter(source: string): Record<string, unknown> {
   const { data } = parseFrontmatter(source);
   if (data) return data;
   if (FRONTMATTER_OPEN_RE.test(source)) {
@@ -353,26 +352,29 @@ function readStoredFrontmatter(filePath: string): Record<string, unknown> {
   return {};
 }
 
-function unmanagedFrontmatter(stored: Record<string, unknown>): Record<string, unknown> {
-  const preserved: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(stored)) {
-    if (!MANAGED_FRONTMATTER_KEYS.has(key)) preserved[key] = value;
-  }
-  return preserved;
+function listField(stored: unknown, items: string[]): string | string[] | undefined {
+  const valid = typeof stored === "string" || (Array.isArray(stored) && stored.every((item) => typeof item === "string"));
+  if (valid && isDeepStrictEqual(stringList(stored), items)) return stored;
+  return items.length ? items.join(", ") : undefined;
 }
 
 function composeToolsField(
   tools: string[],
-  storedTools: unknown,
+  seed: Record<string, unknown>,
   extensionTools: readonly string[] = [],
-): string {
-  const selectors = [
-    ...extensionTools.filter((tool) => tool.toLowerCase().startsWith("ext:")),
-    ...stringList(storedTools).filter((tool) => tool.toLowerCase().startsWith("ext:")),
-  ];
+): string | string[] {
+  const isSelector = (tool: string) => tool.toLowerCase().startsWith("ext:");
+  const stored = stringList(seed.tools);
+  const disallowed = new Set(parseTools(seed.disallowed_tools, []));
+  const storedSelectors = stored.filter(isSelector);
+  const selectors = [...extensionTools.filter(isSelector), ...storedSelectors];
   const uniqueSelectors = [...new Map(selectors.map((selector) => [selector.toLowerCase(), selector])).values()];
+  if (stored.length && isDeepStrictEqual(storedSelectors, uniqueSelectors)
+    && isDeepStrictEqual(parseTools(seed.tools, DEFAULT_TOOLS).filter((tool) => !disallowed.has(tool)), tools)) {
+    return listField(seed.tools, stored)!;
+  }
   const combined = [...tools, ...uniqueSelectors.filter((selector) => !tools.includes(selector))];
-  return combined.length > 0 ? combined.join(", ") : "none";
+  return listField(seed.tools, combined.length ? combined : ["none"])!;
 }
 
 function syncFlagAlias(
@@ -655,11 +657,13 @@ export function saveSubagentProfile(
   }
   const filePath = targetPath ?? join(dir, `${name}.md`);
   if (!targetPath) assertProfilePathOwned(filePath, name, scope);
-  const stored = readStoredFrontmatter(frontmatterSeedPath(cwd, scope, name, filePath));
+  const seedPath = frontmatterSeedPath(cwd, scope, name, filePath);
+  const source = existsSync(seedPath) ? readFileSync(seedPath, "utf8") : "";
+  const stored = readStoredFrontmatter(source);
   const managed: Record<string, unknown> = {
     description,
     display_name: displayName,
-    tools: composeToolsField(tools, stored.tools, extensionTools),
+    tools: composeToolsField(tools, stored, extensionTools),
     load_skills: loadSkills,
     load_extensions: loadExtensions,
     enabled: profile.enabled,
@@ -668,19 +672,18 @@ export function saveSubagentProfile(
   };
   syncFlagAlias(managed, "skills", stored.skills, loadSkills);
   syncFlagAlias(managed, "extensions", stored.extensions, loadExtensions);
-  if (mcpServers.length > 0) managed.mcp_servers = mcpServers.join(", ");
+  const servers = listField(stored.mcp_servers, mcpServers);
+  if (servers !== undefined) managed.mcp_servers = servers;
   if (model) managed.model = model;
   if (profile.thinking) managed.thinking = profile.thinking;
   if (maxTurns) managed.max_turns = maxTurns;
   if (profile.promptMode) managed.prompt_mode = profile.promptMode;
   if (profile.isolation) managed.isolation = profile.isolation;
-  const frontmatter: Record<string, unknown> = { ...managed };
-  for (const [key, value] of Object.entries(unmanagedFrontmatter(stored))) {
-    if (!(key in frontmatter)) frontmatter[key] = value;
-  }
-  const yaml = stringifyYaml(frontmatter, { noRefs: true, lineWidth: 1000 }).trimEnd();
-  writePrivateFileAtomicSync(filePath, `---\n${yaml}\n---\n\n${systemPrompt}\n`, 0o600, { followSymlinks: scope === "global" });
-  const preservedSelectors = parseExtensionToolSelectors(frontmatter.tools);
+  const preserved = Object.fromEntries(Object.entries(stored).filter(([key]) =>
+    !MANAGED_FRONTMATTER_KEYS.has(key) && !Object.hasOwn(managed, key)));
+  const text = profileFileText(source, stored, managed, preserved, systemPrompt);
+  writePrivateFileAtomicSync(filePath, text, 0o600, { followSymlinks: scope === "global" });
+  const preservedSelectors = parseExtensionToolSelectors(managed.tools);
   return {
     ...profile,
     name,

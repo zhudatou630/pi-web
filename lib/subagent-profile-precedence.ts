@@ -24,8 +24,8 @@ export function compareSubagentProfiles(
 }
 
 /**
- * Every definition of one agent name, highest precedence first. The first entry is the
- * effective one and wins whole: lower entries never fill in, even when it is disabled.
+ * Every definition of one agent name, highest precedence first. The editor needs all
+ * sources, including project files that are not loaded in restricted mode.
  */
 export function subagentProfileSources<T extends Pick<SubagentProfile, "name" | "scope">>(
   profiles: readonly T[],
@@ -35,4 +35,22 @@ export function subagentProfileSources<T extends Pick<SubagentProfile, "name" | 
   return profiles
     .filter((profile) => profile.name.toLowerCase() === key)
     .sort((a, b) => SUBAGENT_SCOPE_PRIORITY[b.scope] - SUBAGENT_SCOPE_PRIORITY[a.scope]);
+}
+
+/** A disabled definition still wins whole; only unloaded scopes are skipped. */
+export function activeSubagentProfile(sources: readonly SubagentProfile[], projectResourcesLoaded: boolean) {
+  return projectResourcesLoaded ? sources[0] : sources.find(({ scope }) => scope === "global" || scope === "builtin");
+}
+
+export function subagentProfileRows(profiles: readonly SubagentProfile[], projectResourcesLoaded: boolean) {
+  return [...new Set(profiles.map((profile) => profile.name.toLowerCase()))]
+    .map((name) => {
+      const sources = subagentProfileSources(profiles, name);
+      const active = activeSubagentProfile(sources, projectResourcesLoaded);
+      // Keep local-only profiles visible, and borrow a stub's label from the definition it hides.
+      const profile = active ?? sources[0];
+      const shown = profile.disableStub ? sources[sources.indexOf(profile) + 1] ?? profile : profile;
+      return { name, sources, active, label: shown.displayName, description: shown.description };
+    })
+    .sort(compareSubagentProfiles);
 }

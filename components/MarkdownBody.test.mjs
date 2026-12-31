@@ -24,11 +24,17 @@ test("a formula shows its LaTeX until KaTeX loads, then replaces the earlier par
   await loadKatex();
 });
 
-function renderMarkdown(markdown, { sessionId = null, ...props } = {}) {
+function renderMarkdown(markdown, { sessionId = null, homeDir, ...props } = {}) {
   return renderToStaticMarkup(React.createElement(I18nProvider, null,
-    React.createElement(MarkdownSessionContext.Provider, { value: sessionId },
+    React.createElement(MarkdownSessionContext.Provider, { value: { sessionId, homeDir } },
       React.createElement(MarkdownBody, { cwd: "/home/me/project", onOpenFile() {}, ...props }, markdown))));
 }
+
+test("home-relative images use the server home, not the chat cwd", () => {
+  const image = "![shot](~/shot.png)";
+  assert.ok(renderMarkdown(image, { homeDir: "/home/alex", sessionId: "sid" }).includes('src="/api/files/home/alex/shot.png?type=read&amp;sessionId=sid"'));
+  assert.doesNotMatch(renderMarkdown(image), /api\/files/);
+});
 
 test("a plain streaming fence uses the normal code box and settles through the parser", async () => {
   const { CodeBlock } = await jiti.import("@/components/MermaidBlock.tsx");
@@ -99,6 +105,26 @@ test("fragment scroll stays local, handles encoded ids, footnotes, headings and 
     } });
   }
   assert.deepEqual(calls, ["user-content-sec", "user-content-user-content-fn-1", "user-content-中文", "heading", "root"]);
+});
+
+test("fragment scroll opens nested details before scrolling without leaving the Markdown root", () => {
+  const details = parentElement => ({ tagName: "DETAILS", open: false, parentElement });
+  const outside = details(null);
+  const calls = [];
+  const root = { parentElement: outside, querySelectorAll: selector => selector === "[id]" ? [target] : [], scrollIntoView: () => calls.push("root") };
+  const outer = details(root);
+  const inner = details({ tagName: "DIV", parentElement: outer });
+  const target = {
+    id: "user-content-folded", parentElement: inner,
+    scrollIntoView(options) {
+      assert.deepEqual([inner.open, outer.open, outside.open], [true, true, false]);
+      assert.deepEqual(options, { block: "start", inline: "nearest" });
+      calls.push("target");
+    },
+  };
+  for (const href of ["#folded", "#"]) scrollMarkdownFragment({ getAttribute: () => href, closest: () => root });
+  assert.deepEqual(calls, ["target", "root"]);
+  assert.equal(outside.open, false);
 });
 
 test("display math copies trusted LaTeX source, not KaTeX glyphs; inline and preview math stay unchanged", () => {

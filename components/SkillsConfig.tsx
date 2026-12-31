@@ -81,6 +81,12 @@ export function orderSkillsByDormancy<
 
 const skillUpdateKey = (update: SkillUpdateResult) => `${update.scope}\0${update.package}`;
 
+type SkillError = { key: string | null; message: string };
+
+export function skillErrorFor(error: SkillError | null, key: string | null): string | null {
+  return error && (error.key === null || error.key === key) ? error.message : null;
+}
+
 function updateKey(skill: Skill): string | null {
   return skill.install
     ? `${skill.install.scope}\0${skill.install.package}`
@@ -445,7 +451,7 @@ export function SkillsConfig({
   const loadSkills = () => reload().catch(() => undefined);
   const [selected, setSelected] = useState<string | null>(null);
   const [toggling, setToggling] = useState<Set<string>>(new Set());
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<SkillError | null>(null);
   const [view, setView] = useState<"list" | "detail" | "add">("list");
   const [filter, setFilter] = useState("");
   useEffect(() => {
@@ -454,8 +460,10 @@ export function SkillsConfig({
     setView("detail");
     onOpenSkillHandled?.();
   }, [openSkill, onOpenSkillHandled]);
-  const { statuses: updateStatuses, setStatuses: setUpdateStatuses, checking: checkingUpdates, checkingAll, error: updateError, setError: setUpdateError, check } = useUpdateCheck<SkillUpdateResult>("/api/skills/check", cwd, skillUpdateKey);
-  const { busy: updatingSkill, run: runUpdate } = useAsyncAction<string>(setUpdateError);
+  const selectedSkill = skills.find((s) => s.filePath === selected) ?? null;
+  const selectedKey = selectedSkill && updateKey(selectedSkill);
+  const { statuses: updateStatuses, setStatuses: setUpdateStatuses, checking: checkingUpdates, checkingAll, failure: updateError, setError: setUpdateError, check } = useUpdateCheck<SkillUpdateResult>("/api/skills/check", cwd, skillUpdateKey);
+  const { busy: updatingSkill, run: runUpdate } = useAsyncAction<string>((message) => setUpdateError(message, selectedKey));
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const { busy: deletingSkill, run: runDelete } = useAsyncAction<string>(setDeleteError);
   const [reloadNeeded, setReloadNeeded] = useState(false);
@@ -465,15 +473,14 @@ export function SkillsConfig({
     skill && { package: skill.install?.package, scope: skill.install?.scope },
   );
 
-  const updateInstalledSkill = async (skill: Skill) => {
-    const install = skill.install;
-    if (!install) return;
-    const key = updateKey(skill)!;
-    await runUpdate(key, async () => {
+  const updateInstalledSkill = async () => {
+    const install = selectedSkill?.install;
+    if (!install || !selectedKey) return;
+    await runUpdate(selectedKey, async () => {
       const data = await requestJson<{ success?: boolean; skill?: Skill }>("/api/skills/update", "POST", { cwd, package: install.package, scope: install.scope }, data => Boolean(data?.success));
       await loadSkills();
       const versionHash = data.skill?.install?.versionHash;
-      setUpdateStatuses((current) => ({ ...current, [key]: {
+      setUpdateStatuses((current) => ({ ...current, [selectedKey]: {
         package: install.package, scope: install.scope, state: "up-to-date", currentVersion: versionHash, latestVersion: versionHash,
       } }));
     });
@@ -490,7 +497,8 @@ export function SkillsConfig({
       });
       const d = (await res.json()) as { success?: boolean; error?: string; code?: string };
       if (!res.ok || d.error) {
-        setSaveError(d.code === "read_only" ? t("skills.readOnly", { path: skill.filePath }) : d.error ?? `HTTP ${res.status}`);
+        const message = d.code === "read_only" ? t("skills.readOnly", { path: skill.filePath }) : d.error ?? `HTTP ${res.status}`;
+        setSaveError({ key: skill.filePath, message });
         return;
       }
       // Switching a skill on or off also moves its effective and project state: reload the list.
@@ -498,7 +506,7 @@ export function SkillsConfig({
       setReloadNeeded(true);
       if ("enabled" in change) onChanged?.();
     } catch (e) {
-      setSaveError(String(e));
+      setSaveError({ key: skill.filePath, message: String(e) });
     } finally {
       setToggling((s) => {
         const n = new Set(s);
@@ -526,7 +534,6 @@ export function SkillsConfig({
     });
   };
 
-  const selectedSkill = skills.find((s) => s.filePath === selected) ?? null;
   const openList = () => { setView("list"); setDeleteError(null); };
   const availableUpdates = Object.values(updateStatuses).filter((status) => status.state === "update-available").length;
   const needle = filter.trim().toLowerCase();
@@ -580,13 +587,13 @@ export function SkillsConfig({
                 onToggleEnabled={(skill) => void toggleEnabled(skill)}
                 onToggleAutoInvoke={(skill) => void toggleAutoInvoke(skill)}
                 toggling={toggling.has(selectedSkill.filePath)}
-                saveError={saveError}
-                updateStatus={updateKey(selectedSkill) ? updateStatuses[updateKey(selectedSkill)!] : undefined}
-                checkingUpdate={updateKey(selectedSkill) ? checkingUpdates.has(updateKey(selectedSkill)!) : false}
-                updating={updatingSkill === updateKey(selectedSkill)}
-                updateError={updateError}
+                saveError={skillErrorFor(saveError, selectedSkill.filePath)}
+                updateStatus={selectedKey ? updateStatuses[selectedKey] : undefined}
+                checkingUpdate={selectedKey ? checkingUpdates.has(selectedKey) : false}
+                updating={updatingSkill !== null && updatingSkill === selectedKey}
+                updateError={skillErrorFor(updateError, selectedKey)}
                 onCheckUpdate={() => void checkForUpdates(selectedSkill)}
-                onUpdate={() => void updateInstalledSkill(selectedSkill)}
+                onUpdate={() => void updateInstalledSkill()}
                 onDelete={() => void deleteSkill(selectedSkill)}
                 deleting={deletingSkill === selectedSkill.filePath}
                 deleteError={deleteError}
@@ -605,7 +612,7 @@ export function SkillsConfig({
                 )}
                 <ConfigButton size="small" onClick={() => setView("add")}>{t("i18n.addSkill")}</ConfigButton>
               </div>
-              {(saveError || updateError) && <SettingsMessage>{saveError || updateError}</SettingsMessage>}
+              {updateError?.key === null && <SettingsMessage>{updateError.message}</SettingsMessage>}
               {loading ? (
                 <SettingsLoading label={t("i18n.loading")} />
               ) : error ? (
@@ -616,6 +623,8 @@ export function SkillsConfig({
                 <SettingsGroup key={group.label} title={<CountedTitle label={group.label} count={group.skills.length} />}>
                   {group.skills.map((skill) => {
                     const key = updateKey(skill);
+                    const rowError = skillErrorFor(saveError, skill.filePath)
+                      ?? (updateError?.key ? skillErrorFor(updateError, key) : null);
                     const hasUpdate = key ? updateStatuses[key]?.state === "update-available" : false;
                     return (
                       <SettingsLinkRow
@@ -627,7 +636,7 @@ export function SkillsConfig({
                             {skill.install?.skillsShUrl && <span className="settings-row-tag">skills.sh</span>}
                           </>
                         )}
-                        description={skill.description}
+                        description={rowError ? <SettingsMessage inline>{rowError}</SettingsMessage> : skill.description}
                         muted={!isOn(skill)}
                         title={skill.filePath}
                         onOpen={() => { setSelected(skill.filePath); setDeleteError(null); setView("detail"); }}

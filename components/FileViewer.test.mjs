@@ -7,12 +7,23 @@ import reactSyntaxHighlighter from "react-syntax-highlighter";
 import { fileURLToPath } from "node:url";
 import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 
-const { FileViewer, DiffView, hasTextPreview, sourceRendering } = await jitiJsx.import("@/components/FileViewer.tsx");
+const { renderCodeLines } = await jitiJsx.import("@/components/MermaidBlock.tsx");
+const { DiffLine } = await jitiJsx.import("@/components/DiffRows.tsx");
+const { FileViewer, DiffView, formatDuration, lineCountLabel, hasTextPreview, sourceRendering, renderSourceLines } = await jitiJsx.import("@/components/FileViewer.tsx");
 const { FileTextEditor } = await jitiJsx.import("@/components/FileTextEditor.tsx");
 const { startFileDraft, getFileDraft, endFileDraft } = await jitiJsx.import("@/lib/file-drafts.ts");
 const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n.tsx");
 const h = React.createElement;
 const i18n = { t: key => key, locale: "en" };
+
+test("viewer metadata shows media hours and marks partial line counts", () => {
+  assert.equal(formatDuration(NaN), "");
+  assert.equal(formatDuration(247), "4:07");
+  assert.equal(formatDuration(3599.6), "1:00:00");
+  assert.equal(formatDuration(3847), "1:04:07");
+  assert.equal(lineCountLabel(250, true), "250+ lines");
+  assert.equal(lineCountLabel(250, false), "250 lines");
+});
 
 // Effects run after rendering the imported component; no source is compiled or rewritten by the test.
 function mount(render) {
@@ -119,6 +130,33 @@ test("the editor keeps native input, saves with Ctrl+S, and releases Tab on Esca
   assert.equal(saves, 1);
 });
 
+test("Tab retries refused HTML with text, preserving the trimmed range, backward selection and draft", (t) => {
+  const path = "/multi", value = "a\nb\n\nnext";
+  startFileDraft(path, { text: value, base: "1", returnMode: "source" });
+  t.after(() => endFileDraft(path));
+  const { props: { children: [, { props }] } } = mount(FileTextEditor).update({ filePath: path, draft: getFileDraft(path) });
+  const calls = [];
+  const previous = globalThis.document;
+  t.after(() => { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; });
+  globalThis.document = { execCommand(command) {
+    calls.push(command);
+    if (command === "insertText") throw new Error("unsupported");
+    return false;
+  } };
+  const textarea = {
+    value, selectionStart: 0, selectionEnd: 5, selectionDirection: "backward",
+    setSelectionRange(start, end, direction) { this.selection = [start, end, direction]; },
+    setRangeText(text, start, end) {
+      assert.deepEqual([start, end], [0, 3]);
+      this.value = value.slice(0, start) + text + value.slice(end);
+    },
+  };
+  props.onKeyDown({ key: "Tab", currentTarget: textarea, nativeEvent: {}, preventDefault() {} });
+  assert.deepEqual(calls, ["insertHTML", "insertText"]);
+  assert.deepEqual(textarea.selection, [2, 9, "backward"]);
+  assert.equal(getFileDraft(path).text, "  a\n  b\n\nnext");
+});
+
 function find(node, predicate) {
   if (!React.isValidElement(node)) return;
   if (predicate(node)) return node;
@@ -197,6 +235,43 @@ test("CSV/TSV preview a loaded prefix; HTML obeys its cap and Markdown needs a c
 
 const patchOf = (lines, text = "wide line") => `--- a/file\n+++ b/file\n@@ -0,0 +1,${lines} @@\n${(`+${text}\n`).repeat(lines)}`;
 
+test("lazy Prism remounts tokens but preserves source quote anchors; fences and diff cells mount fresh", () => {
+  const text = "const x = 1;";
+  for (const renderLines of [renderSourceLines, renderCodeLines]) {
+    const source = renderLines === renderSourceLines;
+    function renderLine(language) {
+      let line;
+      const html = renderToStaticMarkup(h(reactSyntaxHighlighter.Prism, {
+        language, showLineNumbers: !source, renderer(props) {
+          const rows = renderLines(props);
+          line = source ? rows[0].props.children[0] : rows[0];
+          return rows;
+        },
+      }, text));
+      assert.match(html, /data-line-number="1" aria-hidden="true"[^>]*><\/span>/);
+      return line;
+    }
+    const plain = renderLine("plaintext"), highlighted = renderLine("javascript");
+    if (source) {
+      assert.equal(plain.key, highlighted.key);
+      const content = line => line.props.children[1];
+      assert.equal(content(plain).key, content(highlighted).key);
+      // selectNodeContents(content) needs its direct child to survive, too.
+      const wrapper = line => content(line).props.children;
+      assert.equal(wrapper(plain).type, "span");
+      assert.equal(wrapper(highlighted).type, "span");
+      assert.equal(wrapper(plain).key, wrapper(highlighted).key);
+      assert.notEqual(wrapper(plain).props.children.key, wrapper(highlighted).props.children.key);
+    } else {
+      assert.notEqual(plain.key, highlighted.key);
+    }
+  }
+  const diffContent = highlight => find(DiffLine({ text, numbers: [1], highlight, language: "javascript" }),
+    node => node.props.className === "diff-code").props.children;
+  assert.equal(diffContent(false), text);
+  assert.ok(React.isValidElement(diffContent(true)));
+});
+
 test("diff pages retain bounded rows, pinned gutters and highlight limits in both layouts", () => {
   const props = { language: "typescript", prismReady: true };
   for (const split of [false, true]) {
@@ -221,14 +296,22 @@ test("diff pages retain bounded rows, pinned gutters and highlight limits in bot
   }
 });
 
-test("Markdown table tokens render inline and terminal blocks have no bottom margin", async t => {
+test("viewer CSS wraps chunked source, keeps Markdown table tokens inline and removes terminal block margins", async t => {
   const browser = await chromium.launch().catch(() => null);
   if (!browser) return t.skip("no Playwright Chromium installed");
   t.after(() => browser.close());
   const page = await browser.newPage();
   const html = renderToStaticMarkup(h(reactSyntaxHighlighter.Prism, { language: "markdown" }, "| A | B |\n| --- | --- |\n| x | y |"));
-  await page.setContent(`${html}<div class="markdown-body"><ul><li><ul><li><div id="end">end</div></li></ul></li></ul></div>`);
+  const source = renderToStaticMarkup(h(reactSyntaxHighlighter.Prism, { language: "text", className: "file-source-view", renderer: renderSourceLines }, "one\ntwo"));
+  await page.setContent(`${source}${html}<div class="markdown-body"><ul><li><ul><li><div id="end">end</div></li></ul></li></ul></div>`);
   await page.addStyleTag({ path: fileURLToPath(new URL("../app/globals.css", import.meta.url)) });
+  const sourceStyles = () => page.locator(".file-source-chunk .file-source-line").first().evaluate(line => {
+    const [number, content] = line.children;
+    return [getComputedStyle(line).display, getComputedStyle(number).position, getComputedStyle(content).whiteSpace, line.textContent];
+  });
+  assert.deepEqual(await sourceStyles(), ["flex", "sticky", "pre", "one\n"]);
+  await page.locator(".file-source-view").evaluate(view => view.classList.add("is-lightweight", "is-wrapped"));
+  assert.deepEqual(await sourceStyles(), ["flex", "static", "pre-wrap", "one\n"]);
   assert.equal(await page.locator("span.token.table").first().evaluate(node => getComputedStyle(node).display), "inline");
   assert.equal(await page.locator("#end").evaluate(node => getComputedStyle(node).marginBottom), "0px");
 });

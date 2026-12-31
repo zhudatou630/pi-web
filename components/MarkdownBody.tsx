@@ -25,7 +25,7 @@ import { MarkdownCopyButton } from "./MarkdownCopyButton";
 import { MarkdownFence } from "./MarkdownFence";
 
 /** Session whose messages are rendered; lets the file API serve images the session references outside allowed roots. */
-export const MarkdownSessionContext = createContext<string | null>(null);
+export const MarkdownSessionContext = createContext<{ sessionId: string | null; homeDir?: string }>({ sessionId: null });
 
 interface MarkdownBodyProps {
   children: string;
@@ -86,7 +86,7 @@ const MarkdownBlock = memo(function MarkdownBlock({ markdown, streaming, cache =
 });
 
 export const MarkdownBody = memo(function MarkdownBody({ children, className, isStreaming, cwd, onOpenFile, onToggleTask }: MarkdownBodyProps) {
-  const sessionId = useContext(MarkdownSessionContext);
+  const { sessionId, homeDir } = useContext(MarkdownSessionContext);
   const classNames = className?.split(/\s+/) ?? [];
   const rawSource = Boolean(onToggleTask);
   const normalizedMarkdown = useMemo(() => {
@@ -145,7 +145,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
           scrollMarkdownFragment(event.currentTarget);
         }}>{children}</a>;
       }
-      const filePath = onOpenFile ? resolveLocalFileHref(href, cwd) : null;
+      const filePath = onOpenFile ? resolveLocalFileHref(href, cwd, homeDir) : null;
       const openFile = onOpenFile;
       if (!filePath || !openFile) {
         const localUrl = href && /^https?:\/\//i.test(href) ? parsePreviewTarget(href) : null;
@@ -175,7 +175,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
     },
     img({ src, alt, ...props }) {
       delete props.node;
-      const filePath = typeof src === "string" ? resolveLocalFileHref(src, cwd) : null;
+      const filePath = typeof src === "string" ? resolveLocalFileHref(src, cwd, homeDir) : null;
       const imageSrc = filePath
         ? `/api/files/${encodeFilePathForApi(filePath)}?type=read${sessionId ? `&sessionId=${encodeURIComponent(sessionId)}` : ""}`
         : src;
@@ -222,7 +222,7 @@ export const MarkdownBody = memo(function MarkdownBody({ children, className, is
         return <li {...props} data-task-offset={node?.position?.start.offset} />;
       },
     } : {}),
-  }), [cwd, isStreaming, onOpenFile, onToggleTask, sessionId]);
+  }), [cwd, homeDir, isStreaming, onOpenFile, onToggleTask, sessionId]);
 
   const variant: MarkdownPluginVariant = classNames.includes("markdown-custom-message")
     ? "custom"
@@ -263,7 +263,11 @@ export function scrollMarkdownFragment(link: HTMLAnchorElement): void {
   const headings = [...root.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")];
   const target = slug === "" ? root : [...root.querySelectorAll<HTMLElement>("[id]")].find((element) => element.id === `user-content-${slug}`)
     ?? headings[findHeadingBySlug(headings.map((element) => element.textContent ?? ""), slug)];
-  target?.scrollIntoView({ block: "start", inline: "nearest" });
+  if (!target) return;
+  for (let parent = target === root ? null : target.parentElement; parent && parent !== root; parent = parent.parentElement) {
+    if (parent.tagName === "DETAILS") (parent as HTMLDetailsElement).open = true;
+  }
+  target.scrollIntoView({ block: "start", inline: "nearest" });
 }
 
 /** A plain click on a Pi Web machine address opens Pi Web's browser tab; modified clicks stay normal links. */

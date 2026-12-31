@@ -213,6 +213,15 @@ export function replaceTextareaRange(
   scrollTextareaCaretIntoView(textarea);
 }
 
+function isPlainAddress(label: string, href: string): boolean {
+  if (label === href || href === `mailto:${label}`) return true;
+  try {
+    return new URL(label).href === new URL(href).href;
+  } catch {
+    return false;
+  }
+}
+
 export function replaceLinksWithMarkdown(
   text: string,
   links: Iterable<{ label: string; href: string; occurrence: number }>,
@@ -222,7 +231,7 @@ export function replaceLinksWithMarkdown(
   let replaced = false;
 
   for (const { label, href, occurrence } of links) {
-    if (!label || !href) continue;
+    if (!label || !href || isPlainAddress(label, href)) continue;
     let index = 0;
     for (let match = 0; match <= occurrence; match++) {
       index = text.indexOf(label, match ? index + label.length : 0);
@@ -507,7 +516,10 @@ function ComposerOption({ listboxId, index, active, itemRefs, select, accept, st
 }) {
   return <button type="button" id={`${listboxId}-${index}`} role="option" aria-selected={active} tabIndex={-1}
     ref={(node) => { itemRefs.current[index] = node; }}
-    onMouseDown={(event) => { event.preventDefault(); accept(); }} onMouseEnter={() => select(index)}
+    onMouseDown={(event) => {
+      event.preventDefault();
+      if (event.button === 0) accept();
+    }} onMouseEnter={() => select(index)}
     style={{ width: "100%", height: "var(--ui-row-height)", display: "flex", alignItems: "center", gap: 8,
       padding: "0 8px", border: "none", background: active ? "var(--bg-hover)" : "none",
       color: "var(--text)", cursor: "pointer", textAlign: "left", fontSize: 12, transition: "background var(--motion-fast)", ...style }}>
@@ -643,6 +655,7 @@ function readImageFile(file: Blob, mimeType: string): Promise<{ data: string; mi
       resolve({ data, mimeType: sniffImageMimeType(data) ?? mimeType });
     };
     reader.onerror = reject;
+    reader.onabort = reject;
     reader.readAsDataURL(file);
   });
 }
@@ -651,6 +664,17 @@ export async function readPromptImageFile(file: File): Promise<{ data: string; m
   const image = await readImageFile(file, file.type);
   // shortcut: pi skips resizing when disabled and for queued images; keep its byte ceiling until both paths normalize.
   return image.data.length < PROMPT_IMAGE_MAX_BASE64_BYTES ? image : reencodeImageFile(file);
+}
+
+export async function readPromptImageFiles(files: File[]) {
+  const results = await Promise.allSettled(files.map(readPromptImageFile));
+  const images: { file: File; image: Base64ImageAttachment }[] = [];
+  const failed: string[] = [];
+  for (const [index, result] of results.entries()) {
+    if (result.status === "fulfilled") images.push({ file: files[index], image: result.value });
+    else failed.push(files[index].name);
+  }
+  return { images, failed };
 }
 
 // Image-generation references do not go through AgentSession's prompt normalization.
@@ -1065,6 +1089,12 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const valueRef = useRef(value);
   const attachedImagesRef = useRef(attachedImages);
   const pendingImageCountRef = useRef(0);
+  const [failedImages, setFailedImages] = useState<string[]>([]);
+  const resetImageReads = useCallback(() => {
+    imageProcessEpochRef.current += 1;
+    pendingImageCountRef.current = 0;
+    setFailedImages([]);
+  }, []);
   valueRef.current = value;
   attachedImagesRef.current = attachedImages;
 
@@ -1277,28 +1307,29 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     if (compact) return;
     const imageFiles = selectPromptImageFiles(files, attachedImagesRef.current.length + pendingImageCountRef.current);
     if (!imageFiles.length) return;
-    const processEpoch = imageProcessEpochRef.current;
+    const epoch = imageProcessEpochRef.current;
+    if (!pendingImageCountRef.current) setFailedImages([]);
     pendingImageCountRef.current += imageFiles.length;
     try {
-      const newImages = await Promise.all(
-        imageFiles.map(async (file) => ({
-          ...await readPromptImageFile(file),
-          previewUrl: URL.createObjectURL(file),
-        }))
-      );
-      setAttachedImages((prev) => {
-        if (processEpoch !== imageProcessEpochRef.current) {
-          newImages.forEach(revokeImagePreview);
-          return prev;
+      const { images, failed } = await readPromptImageFiles(imageFiles);
+      if (imageProcessEpochRef.current !== epoch) return;
+      if (failed.length) setFailedImages((prev) => [...prev, ...failed]);
+
+      // A restored submission can fill slots during the read. Only allocate previews that fit.
+      const current = attachedImagesRef.current;
+      const accepted = images.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - current.length));
+      if (!accepted.length) return;
+      const previews = accepted.map(({ file, image }) => {
+        try {
+          return { ...image, previewUrl: URL.createObjectURL(file) };
+        } catch {
+          return draftImageToAttachedImage(image);
         }
-        const accepted = newImages.slice(0, Math.max(0, MAX_ATTACHED_IMAGES - prev.length));
-        newImages.slice(accepted.length).forEach(revokeImagePreview);
-        const next = [...prev, ...accepted];
-        attachedImagesRef.current = next;
-        return next;
       });
+      attachedImagesRef.current = [...current, ...previews];
+      setAttachedImages(attachedImagesRef.current);
     } finally {
-      pendingImageCountRef.current -= imageFiles.length;
+      if (imageProcessEpochRef.current === epoch) pendingImageCountRef.current -= imageFiles.length;
     }
   }, [compact]);
 
@@ -1331,7 +1362,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, []);
 
   const clearInput = useCallback(() => {
-    imageProcessEpochRef.current += 1;
+    resetImageReads();
     historyStashRef.current = null;
     applyComposerDraft({ message: "", skills: [], quotes: [] });
     if (draftKey) clearDraft(draftKey);
@@ -1339,7 +1370,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     clearImages();
     mentionedImagesRef.current = [];
     setMentionedImages([]);
-  }, [applyComposerDraft, clearImages, draftKey]);
+  }, [applyComposerDraft, clearImages, draftKey, resetImageReads]);
 
   useEffect(() => {
     if (!draftKey || draftKeyRef.current !== draftKey) return;
@@ -1369,10 +1400,10 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     const nextValue = draft?.value ?? "";
     const nextText = splitComposerDraft(nextValue);
     const nextImages = draftImagesToAttachedImages(draft?.images);
-    imageProcessEpochRef.current += 1;
+    resetImageReads();
     applyComposerDraft(nextText, nextImages);
     if (draftKey) onDraftChange?.(draftKey, nextValue, nextImages.length);
-  }, [applyComposerDraft, draftKey, onDraftChange]);
+  }, [applyComposerDraft, draftKey, onDraftChange, resetImageReads]);
 
   const resizeTextarea = useCallback(() => {
     if (textareaRef.current) measureComposerTextarea(textareaRef.current);
@@ -1458,7 +1489,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     try {
       const result = await onBuiltinCommand(msg);
       if (!result.handled) return false;
-      if (!result.error && canClearBuiltinCommandInput(valueRef.current, attachedImagesRef.current.length, msg)) clearInput();
+      if (!result.error && !pendingImageCountRef.current && canClearBuiltinCommandInput(valueRef.current, attachedImagesRef.current.length, msg)) clearInput();
       return true;
     } finally {
       release?.();
@@ -1468,7 +1499,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, [isEditing, attachedImages.length, quotes.length, attachedSkills.length, clearInput, onBuiltinCommand]);
 
   const handleSend = useCallback(async () => {
-    if (disabled || questionWaiting) return;
+    if (disabled || questionWaiting || pendingImageCountRef.current > 0) return;
     const msg = value.trim();
     if (exceedsAttachedImageSendLimit(attachedImages.length)) return;
     const outgoing = buildComposerPrompt(attachedSkills, quotes, prependImageMentions(msg, mentionedImages));
@@ -1476,7 +1507,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
     onAudioUnlock?.();
     const builtinAllowed = !isStreaming || canRunBuiltinSlashCommandWhileStreaming(msg);
     if (builtinAllowed && await runBuiltinCommand(msg)) return;
-    if (isStreaming) return;
+    if (isStreaming || pendingImageCountRef.current > 0 || attachedImagesRef.current !== attachedImages) return;
     const images = attachedImages.length ? attachedImages : undefined;
     clearInput();
     onSend(outgoing, images);
@@ -1800,7 +1831,7 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   }, [argumentItems, argumentResult, displayedSlashCommands, applySlashCommand, closeArgumentMenu, syncFromTextarea]);
 
   const sendQueued = useCallback((mode: "steer" | "followup") => {
-    if (isEditing || questionWaiting) return;
+    if (isEditing || questionWaiting || pendingImageCountRef.current > 0 || attachedImagesRef.current !== attachedImages) return;
     const msg = value.trim();
     if (exceedsAttachedImageSendLimit(attachedImages.length)) return;
     const outgoing = buildComposerPrompt(attachedSkills, quotes, prependImageMentions(msg, mentionedImages));
@@ -2450,6 +2481,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
               action={onForkMissingCwd && <ConfigButton variant="ghost" size="small" style={{ marginTop: 4 }} onClick={onForkMissingCwd}>{t("chat.forkMissingFolder")}</ConfigButton>} />
           : <ModelErrorBanner error={modelError} />}
         <ModelScopeWarningBanner warnings={modelScopeWarnings} />
+        {draftKeyRef.current === draftKey && failedImages.length > 0 && (
+          <ModelNoticeBanner tone="error" title={t("files.imageLoadError")} body={failedImages.join(", ")} onClose={() => setFailedImages([])} />
+        )}
         {imageSendBlocked && (
           <ModelNoticeBanner
             tone="error"

@@ -88,7 +88,12 @@ export function appendTitleRequestToTrailingUser(messages: AgentMessage[]): Agen
   ];
 }
 
-function stripWrappingQuotes(value: string): string {
+function trimTitleEnd(value: string): string {
+  return value.trimEnd().replace(/[。.!]+$/u, "").trimEnd();
+}
+
+function unwrapTitle(raw: string): string {
+  const value = trimTitleEnd(raw);
   const pairs: Array<[string, string]> = [
     ['"', '"'],
     ["'", "'"],
@@ -99,7 +104,10 @@ function stripWrappingQuotes(value: string): string {
   ];
   for (const [start, end] of pairs) {
     if (value.startsWith(start) && value.endsWith(end) && value.length > start.length + end.length) {
-      return value.slice(start.length, -end.length).trim();
+      const inner = value.slice(start.length, -end.length);
+      // An earlier closing quote belongs to the title, except for ASCII apostrophes in words.
+      const check = end === "'" ? inner.replace(/(?<=\w)'(?=\w)/g, "") : inner;
+      return check.includes(end) ? value : trimTitleEnd(inner.trimStart());
     }
   }
   return value;
@@ -119,10 +127,12 @@ export function parseGeneratedSessionTitle(raw: string): string {
     }
   }
 
-  value = value.split(/\r?\n/, 1)[0] ?? "";
-  value = value.replace(/^(?:session\s+title|title|标题)\s*[:：-]\s*/i, "");
-  value = stripWrappingQuotes(value).replace(/\s+/g, " ").trim();
-  value = value.replace(/[。.!]+$/u, "").trim();
+  if (value.includes("\n")) {
+    const labelLine = /^(?:session[ \t]+title|title|标题)[ \t]*(?:[:：][ \t]*)?\r?\n\s*/i;
+    value = unwrapTitle(value).replace(labelLine, "").split(/\r?\n/, 1)[0];
+  }
+  value = unwrapTitle(value).replace(/^(?:session\s+title|title|标题)\s*[:：]\s*/i, "");
+  value = unwrapTitle(value).replace(/\s+/g, " ");
 
   if (!/[\p{L}\p{N}]/u.test(value)) {
     throw new Error("The model did not return a usable session title");

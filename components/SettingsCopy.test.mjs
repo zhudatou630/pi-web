@@ -27,8 +27,9 @@ test("skill restrictions disable controls and badge only sources they actually b
 
 function detail(extra = {}) {
   const profile = { name: "reader", displayName: "Reader", enabled: true, tools: [] };
+  const configured = extra.configured ?? { ...profile, scope: "global" };
   const editor = {
-    cwd: "/projects/repo", mode: "edit", targetScope: "global", draft: profile, effective: { ...profile, scope: "global" },
+    cwd: "/projects/repo", mode: "edit", targetScope: "global", draft: profile, configured, active: configured,
     shadowed: [], shown: profile, update() {}, ...extra,
   };
   return renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(AgentDetail, { editor })));
@@ -37,17 +38,28 @@ function detail(extra = {}) {
 test("agent definition state stays separate from project availability, including disable stubs and unsaved copies", () => {
   assert.match(detail(), /Global definition/);
   assert.match(detail(), /On by default/);
-  const own = detail({ effective: { scope: "project", enabled: true }, effectiveTag: "project", followsOwnCopy: true });
+  const own = detail({ configured: { scope: "project", enabled: true }, effectiveTag: "project", followsOwnCopy: true });
   assert.match(own, /Project definition/);
   assert.match(own, /↺ Use global version/);
   assert.doesNotMatch(own, /Global definition/);
-  const stub = detail({ effective: { scope: "project", disableStub: true, enabled: false }, effectiveTag: "project" });
+  const stub = detail({ configured: { scope: "project", disableStub: true, enabled: false }, effectiveTag: "project" });
   assert.match(stub, /Global definition/);
   assert.match(stub, /Off in this project/);
   assert.match(stub, /aria-checked="false"/);
   assert.doesNotMatch(stub, /On by default/);
   assert.doesNotMatch(detail({ fixedScope: "project", canCustomize: true }), /settings-row-status/);
   assert.match(detail({ overriding: true, pendingFile: true, targetScope: "project" }), /Project definition/);
+});
+
+test("an unloaded project definition keeps its edit scope but shows the active global switch", () => {
+  const html = detail({
+    configured: { scope: "project", enabled: false }, targetScope: "project", inactive: true,
+    active: { scope: "global", enabled: true }, enableBlocked: true,
+  });
+  assert.match(html, /Project definition/);
+  assert.match(html, /Restricted mode/);
+  assert.match(html, /aria-checked="true"/);
+  assert.doesNotMatch(html, /Use global version|Off in this project/);
 });
 
 test("project resets restore each item's own inherited value without touching project-only or unchanged content", async () => {

@@ -2,6 +2,7 @@ import {
   isEventIncludedInSnapshot,
   toClientAgentEvent,
   type AgentEventLike,
+  type ClientAssistantMessageEvent,
 } from "./agent-event-wire";
 import { ToolOutputEncoder } from "./tool-output-delta";
 
@@ -11,6 +12,7 @@ export interface RunningToolCall {
 }
 
 export interface AgentEventStreamSession {
+  readonly leafId: string | null;
   readonly isStreaming: boolean;
   readonly streamingMessage: unknown;
   /** Tool calls executing right now; a reconnecting client missed their start events. */
@@ -19,6 +21,8 @@ export interface AgentEventStreamSession {
   onClose?(listener: () => void): () => void;
 }
 
+type ReplyDelta = Extract<ClientAssistantMessageEvent, { type: "text_delta" | "thinking_delta" }>;
+const DELTA_COALESCE_MS = 33;
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const STREAM_HIGH_WATER_MARK_BYTES = 512 * 1024;
 const DEFAULT_BACKLOG_LIMIT_BYTES = 16 * 1024 * 1024;
@@ -126,12 +130,30 @@ export function createAgentEventStream(
       let unsubscribe: (() => void) | null = null;
       let unsubscribeClose: (() => void) | null = null;
       let abortHandler: (() => void) | null = null;
-      const closeFromRegistry = () => cleanup(true);
+      let deltaWindow: {
+        type: ReplyDelta["type"];
+        contentIndex: number;
+        pending: ReplyDelta | null;
+        timer: ReturnType<typeof setTimeout>;
+      } | null = null;
+
+      const takePendingDelta = () => {
+        if (!deltaWindow) return null;
+        clearTimeout(deltaWindow.timer);
+        const { pending } = deltaWindow;
+        deltaWindow = null;
+        return pending;
+      };
+      const finish = () => {
+        flushDelta();
+        cleanup(true);
+      };
 
       const cleanup = (closeController: boolean | "error", reason?: Error) => {
         if (closed) return;
         closed = true;
-        registry.delete(closeFromRegistry);
+        takePendingDelta();
+        registry.delete(finish);
         if (heartbeat !== null) clearInterval(heartbeat);
         unsubscribe?.();
         unsubscribe = null;
@@ -150,7 +172,7 @@ export function createAgentEventStream(
         cleanup(true);
         return;
       }
-      registry.add(closeFromRegistry);
+      registry.add(finish);
 
       const backlogLimitBytes = resolveBacklogLimitBytes();
       /** Whether the text was queued: false when it was dropped or the stream is over. */
@@ -182,8 +204,31 @@ export function createAgentEventStream(
           return false;
         }
       };
-      const encode = (data: unknown, droppable = false): boolean => {
+      const enqueueEvent = (data: unknown, droppable = false): boolean => {
         return enqueueText(`data: ${JSON.stringify(data)}\n\n`, droppable);
+      };
+      const flushDelta = () => {
+        const pending = takePendingDelta();
+        if (pending) enqueueEvent({ type: "message_update", assistantMessageEvent: pending }, true);
+      };
+      const encode = (data: unknown, droppable = false): boolean => {
+        flushDelta();
+        return enqueueEvent(data, droppable);
+      };
+      // Send the first token immediately. A busy window's batch starts the next window.
+      const sendDelta = (update: ReplyDelta) => {
+        if (deltaWindow?.type === update.type && deltaWindow.contentIndex === update.contentIndex) {
+          deltaWindow.pending = { ...update, delta: (deltaWindow.pending?.delta ?? "") + update.delta };
+          return;
+        }
+        if (!encode({ type: "message_update", assistantMessageEvent: update }, true)) return;
+        deltaWindow = {
+          type: update.type, contentIndex: update.contentIndex, pending: null,
+          timer: setTimeout(() => {
+            const pending = takePendingDelta();
+            if (pending) sendDelta(pending);
+          }, DELTA_COALESCE_MS),
+        };
       };
       const forwardEvent = (event: AgentEventLike, snapshot: unknown) => {
         if (isEventIncludedInSnapshot(event, snapshot)) return;
@@ -194,6 +239,14 @@ export function createAgentEventStream(
         // before diffing and serializing a large tool update for a congested client.
         // (queued bytes > high-water mark, i.e. desiredSize < 0, as enqueueText checks).
         if (droppable && (controller.desiredSize ?? 0) < 0) return;
+        if (clientEvent.type === "message_update") {
+          const update = clientEvent.assistantMessageEvent as ClientAssistantMessageEvent;
+          if ((update.type === "text_delta" || update.type === "thinking_delta")
+            && typeof update.contentIndex === "number" && typeof update.delta === "string") {
+            sendDelta(update);
+            return;
+          }
+        }
         const sent = encode(toolOutputs?.encode(clientEvent) ?? clientEvent, droppable);
         // The page never saw a dropped update, so the next change is told against the last one it got.
         if (sent) toolOutputs?.note(clientEvent);
@@ -225,7 +278,7 @@ export function createAgentEventStream(
             return;
           }
           unsubscribe = stopListening;
-          const stopClose = session.onClose?.(() => cleanup(true));
+          const stopClose = session.onClose?.(finish);
           if (closed) {
             stopClose?.();
             return;
@@ -238,6 +291,7 @@ export function createAgentEventStream(
           encode({
             type: "connected",
             sessionId,
+            leafId: session.leafId,
             isStreaming: session.isStreaming,
             runningTools: session.runningTools,
             // onEvent synchronously replays requests still held by the wrapper.

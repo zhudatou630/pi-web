@@ -72,6 +72,19 @@ export function captureReadingAnchor(container: HTMLElement, content: HTMLElemen
   return fallback;
 }
 
+// A streamed answer remounts in its saved row. Match text blocks from the end:
+// the settled row can also contain earlier text promoted out of the steps.
+export function captureAnswerAnchor(container: HTMLElement, answer: Element | null, steps: Element | null) {
+  const { top, bottom } = container.getBoundingClientRect();
+  const blocks = answer?.querySelectorAll<HTMLElement>("[data-message-text]") ?? [];
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const rect = blocks[i].getBoundingClientRect();
+    if (rect.top < bottom && rect.bottom > top) return { fromEnd: blocks.length - i, offset: rect.top - top };
+  }
+  const rect = steps?.getBoundingClientRect();
+  return rect && rect.top < bottom && rect.bottom > top ? { steps: true } : null;
+}
+
 /** Scrolls so the anchor is back where it was; no-op once it no longer renders. */
 export function restoreReadingAnchor(container: HTMLElement, anchor: ChatReadingAnchor) {
   if (!anchor.node.isConnected) return;

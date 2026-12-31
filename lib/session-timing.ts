@@ -1,18 +1,46 @@
-interface TimingEntriesSource {
-  getEntries(): readonly TimingEntry[];
+import type { SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+
+type TimingSource = Pick<SessionManager, "getEntries" | "getEntryCount" | "getEntry" | "getLeafEntry">;
+interface TimingState {
+  totalActiveMs: number;
+  previousTimestamp?: number;
+  pendingMs: number;
 }
 
-const liveTimingCache = new WeakMap<TimingEntriesSource, { count: number; tail: TimingEntry | undefined; total: number }>();
+const liveTimingCache = new WeakMap<TimingSource, {
+  count: number;
+  tail: SessionEntry | undefined;
+  leaf: SessionEntry | undefined;
+  state: TimingState;
+}>();
 
-// Session entries are append-only; use the tail identity to also detect replacement.
-export function computeLiveSessionTotalActiveMs(source: TimingEntriesSource): number {
-  const entries = source.getEntries();
-  const tail = entries.at(-1);
+export function computeLiveSessionTotalActiveMs(source: TimingSource): number {
+  if (!source.getEntryCount) return computeSessionTotalActiveMs(source.getEntries());
+  const count = source.getEntryCount();
+  const leaf = source.getLeafEntry();
   const cached = liveTimingCache.get(source);
-  if (cached?.count === entries.length && cached.tail === tail) return cached.total;
-  const total = computeSessionTotalActiveMs(entries);
-  liveTimingCache.set(source, { count: entries.length, tail, total });
-  return total;
+  if (cached && count === cached.count && leaf === cached.leaf
+    && (!cached.tail || source.getEntry(cached.tail.id) === cached.tail)) return cached.state.totalActiveMs;
+
+  // The SDK indexes by id, not position. Walking back exactly the growth must land
+  // on the old log tail itself (a rewrite replaces the objects even for reused ids).
+  if (cached && count > cached.count && cached.leaf === cached.tail) {
+    const added: SessionEntry[] = [];
+    let entry = leaf;
+    while (entry && added.length < count - cached.count && entry.type !== "compaction") {
+      added.push(entry);
+      entry = entry.parentId ? source.getEntry(entry.parentId) : undefined;
+    }
+    if (added.length === count - cached.count && entry === cached.tail) {
+      const state = foldTiming(added.reverse(), cached.state);
+      liveTimingCache.set(source, { count, tail: leaf, leaf, state });
+      return state.totalActiveMs;
+    }
+  }
+  const entries = source.getEntries();
+  const state = foldTiming(entries);
+  liveTimingCache.set(source, { count, tail: entries.at(-1), leaf, state });
+  return state.totalActiveMs;
 }
 
 interface TimingEntry {
@@ -35,9 +63,11 @@ interface TimingEntry {
  * once a following assistant/tool result shows they were part of a run.
  */
 export function computeSessionTotalActiveMs(entries: readonly TimingEntry[]): number {
-  let totalActiveMs = 0;
-  let previousTimestamp: number | undefined;
-  let pendingMs = 0;
+  return foldTiming(entries).totalActiveMs;
+}
+
+function foldTiming(entries: readonly TimingEntry[], previous?: TimingState): TimingState {
+  let { totalActiveMs = 0, previousTimestamp, pendingMs = 0 } = previous ?? {};
 
   for (const entry of entries) {
     if (!isTimingEntry(entry.type)) continue;
@@ -63,7 +93,7 @@ export function computeSessionTotalActiveMs(entries: readonly TimingEntry[]): nu
     }
   }
 
-  return totalActiveMs;
+  return { totalActiveMs, previousTimestamp, pendingMs };
 }
 
 function isTimingEntry(type: string): boolean {

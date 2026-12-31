@@ -3,12 +3,11 @@
 import { requestJson } from "@/lib/fetch-json";
 import { useCachedResource } from "@/hooks/useCachedResource";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
-import { errorMessage } from "@/lib/errors";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { settingsUrls } from "@/lib/settings-cache";
 import type { SubagentProfilesResponse, SubagentSettingsResponse } from "@/lib/api-types";
-import { compareSubagentProfiles, subagentProfileSources } from "@/lib/subagent-profile-precedence";
+import { subagentProfileRows } from "@/lib/subagent-profile-precedence";
 import type { SubagentProfile } from "@/lib/subagents";
 import {
   SettingsMessage,
@@ -45,12 +44,14 @@ export function AgentsConfig({
   const { t } = useI18n();
   const { data: profilesData, loading, error: profilesError, reload: reloadProfiles } = useCachedResource<Partial<SubagentProfilesResponse>>(settingsUrls.subagentProfiles(cwd));
   const profiles = profilesData?.profiles ?? EMPTY_PROFILES;
+  const projectResourcesLoaded = profilesData?.projectResourcesLoaded ?? true;
   const { data: settings, setData: setSettings, loading: settingsLoading, error: settingsError, setError: setSettingsError } = useCachedResource<Partial<SubagentSettingsResponse>>(
     settingsUrls.subagentSettings(cwd), { validate: validSubagentSettings },
   );
   const builtInEnabled = settings?.enabled ?? true;
   const project = settings?.project ?? null;
   const maxConcurrent = settings?.maxConcurrent ?? 10;
+  const [limitDraft, setLimitDraft] = useState<string | null>(null);
   const { busy, run } = useAsyncAction(setSettingsError);
   const settingsSaving = busy !== null;
   const [page, setPage] = useState<"list" | "detail">("list");
@@ -61,20 +62,14 @@ export function AgentsConfig({
   const editor = useAgentEditor({
     cwd,
     profiles,
+    projectResourcesLoaded,
     refresh: fetchProfiles,
     onChanged: () => { setReloadNeeded(true); onChanged?.(); },
     onGone: () => setPage("list"),
   });
   const setEditorError = editor.setError;
 
-  const rows = useMemo(() => [...new Set(profiles.map((profile) => profile.name.toLowerCase()))]
-    .map((name) => {
-      const sources = subagentProfileSources(profiles, name);
-      const [top, below] = sources;
-      const shownProfile = top.disableStub ? below ?? top : top;
-      return { name, top, tag: profileTag(sources), label: shownProfile.displayName, description: shownProfile.description };
-    })
-    .sort(compareSubagentProfiles), [profiles]);
+  const rows = useMemo(() => subagentProfileRows(profiles, projectResourcesLoaded), [profiles, projectResourcesLoaded]);
 
   useEffect(() => { setEditorError(profilesError); }, [profilesError, setEditorError]);
 
@@ -85,16 +80,17 @@ export function AgentsConfig({
     onChanged?.();
   });
 
-  const updateMaxConcurrent = async (value: number) => {
-    setSettings((current) => ({ ...current, maxConcurrent: value }));
-    setSettingsError(null);
-    try {
-      const data = await requestJson<Partial<SubagentSettingsResponse>>("/api/subagents/settings", "PUT", { maxConcurrent: value },
-        data => typeof data?.maxConcurrent === "number");
-      setSettings((current) => ({ ...current, maxConcurrent: data.maxConcurrent }));
-    } catch (cause) {
-      setSettingsError(errorMessage(cause));
+  const updateMaxConcurrent = async () => {
+    if (limitDraft === null) return;
+    const value = Number(limitDraft);
+    if (value !== maxConcurrent) {
+      await run(true, async () => {
+        const data = await requestJson<Partial<SubagentSettingsResponse>>("/api/subagents/settings", "PUT", { maxConcurrent: value },
+          data => typeof data?.maxConcurrent === "number");
+        setSettings((current) => ({ ...current, maxConcurrent: data.maxConcurrent }));
+      });
     }
+    setLimitDraft(null);
   };
 
   /** Sub-agents can run in this project at all: its own setting wins over the global default. */
@@ -127,13 +123,10 @@ export function AgentsConfig({
                     type="number"
                     min={1}
                     max={32}
-                    value={maxConcurrent}
+                    value={limitDraft ?? maxConcurrent}
                     disabled={settingsLoading || settingsSaving}
-                    onChange={(event) => {
-                      const value = Number(event.target.value);
-                      setSettings((current) => ({ ...current, maxConcurrent: value }));
-                    }}
-                    onBlur={() => void updateMaxConcurrent(maxConcurrent)}
+                    onChange={(event) => setLimitDraft(event.target.value)}
+                    onBlur={() => void updateMaxConcurrent()}
                   />
                 </SettingsRow>
                 {settingsError && <SettingsMessage>{settingsError}</SettingsMessage>}
@@ -152,23 +145,26 @@ export function AgentsConfig({
                 {editor.error && <SettingsMessage>{editor.error}</SettingsMessage>}
                 {loading ? (
                   <SettingsLoading label={t("agents.loading")} />
-                ) : rows.map(({ name, top, tag, label, description }) => (
-                  <SettingsLinkRow
-                    key={name}
-                    label={<>{label}{tag && <span className="settings-row-tag">{tag === "modified" ? t("agents.tag.modified") : t("agents.tag.project")}</span>}</>}
-                    description={description}
-                    muted={!top.enabled || !activeHere}
-                    title={top.filePath}
-                    onOpen={() => { editor.open(name); setPage("detail"); }}
-                  >
-                    <ConfigSwitch
-                      checked={top.enabled}
-                      disabled={editor.toggling || Boolean(top.configurationError)}
-                      label={label}
-                      onChange={(value) => void editor.setEnabled(top.name, value)}
-                    />
-                  </SettingsLinkRow>
-                ))}
+                ) : rows.map(({ name, sources, active, label, description }) => {
+                  const tag = profileTag(active, sources);
+                  return (
+                    <SettingsLinkRow
+                      key={name}
+                      label={<>{label}{tag && <span className="settings-row-tag">{tag === "modified" ? t("agents.tag.modified") : t("agents.tag.project")}</span>}</>}
+                      description={description}
+                      muted={!active?.enabled || !activeHere}
+                      title={sources[0].filePath}
+                      onOpen={() => { editor.open(name); setPage("detail"); }}
+                    >
+                      <ConfigSwitch
+                        checked={Boolean(active?.enabled)}
+                        disabled={editor.toggling || active !== sources[0] || Boolean(active?.configurationError)}
+                        label={label}
+                        onChange={(value) => void editor.setEnabled(sources[0].name, value)}
+                      />
+                    </SettingsLinkRow>
+                  );
+                })}
               </SettingsGroup>
             </>
           ) : (
@@ -183,6 +179,7 @@ export function AgentsConfig({
       {importOpen && (
         <AgentsImportDialog
           cwd={cwd}
+          fixedScope={projectResourcesLoaded ? undefined : "global"}
           onClose={() => setImportOpen(false)}
           onImported={() => { void fetchProfiles(); setReloadNeeded(true); onChanged?.(); }}
         />

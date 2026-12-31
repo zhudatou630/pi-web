@@ -4,6 +4,7 @@ import { ToolOutputDecoder } from "./tool-output-delta";
 
 export interface AgentEventSourceLike {
   readonly readyState: number;
+  onopen?: ((event: Event) => void) | null;
   onmessage: ((event: MessageEvent<string>) => void) | null;
   onerror: ((event: Event) => void) | null;
   close(): void;
@@ -43,6 +44,8 @@ type Connection = {
 export interface AgentEventConnectionOptions {
   createSource(sessionId: string): AgentEventSourceLike;
   onEvent(event: AgentEventLike): void;
+  onOpen?(): void;
+  onRetrying?(sessionId: string): void;
   shouldMaintain(sessionId: string): boolean;
   readinessTimeoutMs: number;
   reconnectDelayMs: number;
@@ -57,6 +60,7 @@ export class AgentEventConnection {
   private current: Connection | null = null;
   private retry: { sessionId: string; timer: ReturnType<typeof setTimeout> } | null = null;
   private retryGeneration = 0;
+  private retryingSessionId: string | null = null;
   private endedSessionId: string | null = null;
   private epoch = 0;
 
@@ -123,6 +127,7 @@ export class AgentEventConnection {
   }
 
   private open(sessionId: string): Connection {
+    if (this.retryingSessionId && this.retryingSessionId !== sessionId) this.stopRetrying();
     if (this.current) this.discard(this.current, new AgentEventConnectionError("closed"));
 
     let source: AgentEventSourceLike;
@@ -169,6 +174,12 @@ export class AgentEventConnection {
     // One per connection, as on the server: a new stream starts with whole outputs again.
     const toolOutputs = new ToolOutputDecoder();
 
+    source.onopen = () => {
+      if (this.current !== connection) return;
+      // Transport recovery precedes agent readiness, which can wait on a startup dialog.
+      this.stopRetrying();
+      this.options.onOpen?.();
+    };
     source.onmessage = (message) => {
       if (this.current !== connection) return;
       if (attempt.ready) watchdog.touch();
@@ -234,9 +245,14 @@ export class AgentEventConnection {
       this.maintain(sessionId);
     }, this.options.reconnectDelayMs);
     this.retry = { sessionId, timer };
+    if (this.retryingSessionId !== sessionId) {
+      this.retryingSessionId = sessionId;
+      this.options.onRetrying?.(sessionId);
+    }
   }
 
   private stopRetrying(): void {
+    this.retryingSessionId = null;
     this.retryGeneration += 1;
     this.clearRetry();
   }

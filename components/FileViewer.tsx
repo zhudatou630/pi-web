@@ -2,7 +2,7 @@
 
 import { errorMessage } from "@/lib/errors";
 import { FileWatchEventSource as EventSource } from "@/lib/file-watch-client";
-import { memo, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-light";
 import renderSyntaxNode from "react-syntax-highlighter/dist/esm/create-element";
@@ -81,6 +81,7 @@ function resolveFileDisplayMode(
 interface Props {
   filePath: string;
   cwd?: string;
+  homeDir?: string;
   sourceSessionId?: string | null;
   onOpenFile?: (filePath: string, page?: number, reveal?: FileReveal) => void;
   /** Add the selection to the chat as a quote chip: whole source lines, or markdown preview text. */
@@ -140,38 +141,7 @@ const FILE_CODE_STYLE: CSSProperties = {
   lineHeight: 1.6,
 };
 
-const FILE_LINE_NUMBER_STYLE: CSSProperties = {
-  boxSizing: "border-box",
-  width: 48,
-  minWidth: 48,
-  padding: "0 12px 0 8px",
-  textAlign: "right",
-  color: "var(--text-dim)",
-  // No tinted strip or rule (like the chat code blocks, VS Code, Cursor): spacing sets it apart.
-  // Opaque, since it stays pinned over code scrolled under it.
-  background: "var(--bg)",
-  fontFamily: "var(--font-mono)",
-  fontSize: "calc(11px + var(--chat-font-size-offset, 0px))",
-  fontStyle: "normal",
-  fontVariantNumeric: "tabular-nums",
-  // Match the code line box despite the smaller metadata font (including zoom).
-  lineHeight: "calc((13px + var(--chat-font-size-offset, 0px)) * 1.6)",
-  userSelect: "none",
-  flexShrink: 0,
-  verticalAlign: "top",
-};
-
-// shortcut: cap sticky cells at 1,000 rows; virtualize before pinning larger views.
-const FILE_PINNED_LINE_NUMBER_STYLE: CSSProperties = {
-  ...FILE_LINE_NUMBER_STYLE,
-  position: "sticky",
-  left: 0,
-  zIndex: 1,
-};
-
-type SourceCodeRendererProps = Parameters<NonNullable<SyntaxHighlighterProps["renderer"]>>[0] & {
-  wrapLines: boolean;
-};
+type SourceCodeRendererProps = Parameters<NonNullable<SyntaxHighlighterProps["renderer"]>>[0];
 
 interface SelectedLineRange {
   startLine: number;
@@ -261,28 +231,22 @@ function chunkSourceLines(lines: ReactNode[]): ReactNode[] {
   return chunks;
 }
 
-function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: SourceCodeRendererProps) {
-  return chunkSourceLines(rows.map((row, lineIndex) => {
-    const children = row.children ?? [];
-    const firstChildClasses = children[0]?.properties?.className;
-    const hasLineNumber = Array.isArray(firstChildClasses)
-      && firstChildClasses.includes("react-syntax-highlighter-line-number");
-    const lineNumberNode = hasLineNumber ? children[0] : null;
-    const contentNodes = hasLineNumber ? children.slice(1) : children;
-
-    return sourceLine(lineIndex, wrapLines, contentNodes.map((node, tokenIndex) => renderSyntaxNode({
+export function renderSourceLines({ rows, stylesheet, useInlineStyles }: SourceCodeRendererProps) {
+  return chunkSourceLines(rows.map((row, lineIndex) => sourceLine(lineIndex,
+    (row.children ?? []).map((node, tokenIndex) => renderSyntaxNode({
       node, stylesheet, useInlineStyles, key: `source-token-${lineIndex}-${tokenIndex}`,
-    })), hasLineNumber ? lineNumberNode?.properties?.style : null);
-  }));
+    })),
+  )));
 }
 
-function sourceLine(index: number, wrap: boolean, content: ReactNode, numberStyle: CSSProperties | null | undefined) {
+function sourceLine(index: number, content: string | ReactNode[]) {
   const line = index + 1;
+  // Keep the content span's direct child stable for selectNodeContents() when Prism remounts tokens.
   return (
-    <span key={`source-line-${index}`} className="file-source-line" data-line-number={line} style={{ display: "flex", minWidth: "100%" }}>
-      {numberStyle !== null && <span className="file-source-line-number" data-line-number={line} aria-hidden="true" style={numberStyle} />}
-      <span className="file-source-line-content" style={{ flex: "1 1 auto", minWidth: 0, overflowWrap: wrap ? "anywhere" : "normal", whiteSpace: wrap ? "pre-wrap" : "pre" }}>
-        {content}
+    <span key={`source-line-${index}`} className="file-source-line" data-line-number={line}>
+      <span className="file-source-line-number" data-line-number={line} aria-hidden="true" />
+      <span className="file-source-line-content">
+        {typeof content === "string" ? content : <span><Fragment key={content.length}>{content}</Fragment></span>}
       </span>
     </span>
   );
@@ -597,12 +561,13 @@ function ImageViewer(props: Props) {
   );
 }
 
-function formatDuration(seconds: number): string {
+export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds)) return "";
   const totalSeconds = Math.round(seconds);
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  return `${mins}:${String(secs).padStart(2, "0")}`;
+  const hours = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = String(totalSeconds % 60).padStart(2, "0");
+  return hours > 0 ? `${hours}:${String(mins).padStart(2, "0")}:${secs}` : `${mins}:${secs}`;
 }
 
 function AudioVideoViewer({ kind, ...props }: Props & { kind: "audio" | "video" }) {
@@ -684,12 +649,14 @@ const MarkdownFilePreview = memo(function MarkdownFilePreview({
   markdownPreview,
   frontmatterData,
   markdownDirectory,
+  homeDir,
   onOpenFile,
   sourceSessionId,
 }: {
   markdownPreview: string;
   frontmatterData: ReturnType<typeof splitMarkdownMetadata>["data"];
   markdownDirectory: string;
+  homeDir?: string;
   onOpenFile?: Props["onOpenFile"];
   sourceSessionId?: string | null;
 }) {
@@ -770,7 +737,7 @@ const MarkdownFilePreview = memo(function MarkdownFilePreview({
                 return <a href={href} {...props} onClick={handleAnchorClick}>{children}</a>;
               }
               const linkedFile = onOpenFile
-                ? resolveLocalFileHref(href, markdownDirectory)
+                ? resolveLocalFileHref(href, markdownDirectory, homeDir)
                 : null;
               if (!linkedFile || !onOpenFile) {
                 return <a href={href} {...props} target="_blank" rel="noopener noreferrer">{children}</a>;
@@ -787,7 +754,7 @@ const MarkdownFilePreview = memo(function MarkdownFilePreview({
             img({ src, alt, ...props }) {
               delete props.node;
               const imagePath = typeof src === "string"
-                ? resolveLocalFileHref(src, markdownDirectory)
+                ? resolveLocalFileHref(src, markdownDirectory, homeDir)
                 : null;
               const imageSrc = imagePath
                 ? getFileApiUrl(imagePath, "read", sourceSessionId)
@@ -820,9 +787,14 @@ export function sourceRendering(mode: DisplayMode, hasGitDiff: boolean, hasPrevi
   return lines > SOURCE_HIGHLIGHT_MAX_LINES || bytes > SOURCE_HIGHLIGHT_MAX_BYTES ? "lightweight" : "highlighted";
 }
 
+export function lineCountLabel(loaded: number, truncated: boolean): string {
+  return `${loaded}${truncated ? "+" : ""} lines`;
+}
+
 function TextFileViewer({
   filePath,
   cwd,
+  homeDir,
   sourceSessionId,
   onOpenFile,
   onAttachSelection,
@@ -1345,7 +1317,7 @@ function TextFileViewer({
   const isSplitDiff = effectiveDisplayMode === "diff" && diffSplit;
   // A fresh token whenever the rendered text may change, so an open find bar searches again.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const findContentKey = useMemo(() => ({}), [data, gitDiff, htmlFull, effectiveDisplayMode, wrapLines, isSplitDiff]);
+  const findContentKey = useMemo(() => ({}), [data, gitDiff, htmlFull, effectiveDisplayMode, wrapLines, isSplitDiff, prismReady]);
   const sourceKind = sourceRendering(effectiveDisplayMode, hasGitDiff, hasPreview, sourceLines.length, data?.size ?? 0);
   const useLightweightSource = sourceKind === "lightweight";
   const showHighlightedSource = sourceKind === "highlighted";
@@ -1360,8 +1332,6 @@ function TextFileViewer({
         className={wrapLines ? "file-source-view is-wrapped" : "file-source-view"}
         language={language === "text" || !prismReady ? "plaintext" : language}
         style={isDark ? darkCodeTheme : lightCodeTheme}
-        showLineNumbers
-        lineNumberStyle={FILE_PINNED_LINE_NUMBER_STYLE}
         customStyle={{
           margin: 0,
           padding: 0,
@@ -1379,9 +1349,7 @@ function TextFileViewer({
             overflowWrap: wrapLines ? "anywhere" : "normal",
           },
         }}
-        renderer={(rendererProps) => (
-          <SourceCodeRenderer {...rendererProps} wrapLines={wrapLines} />
-        )}
+        renderer={renderSourceLines}
         wrapLongLines={wrapLines}
       >
         {viewerContent}
@@ -1390,8 +1358,8 @@ function TextFileViewer({
     [isDark, language, prismReady, showHighlightedSource, viewerContent, wrapLines],
   );
   const lightweightSourceLines = useMemo(
-    () => useLightweightSource ? chunkSourceLines(sourceLines.map((line, index) => sourceLine(index, wrapLines, line, FILE_LINE_NUMBER_STYLE))) : null,
-    [sourceLines, useLightweightSource, wrapLines],
+    () => useLightweightSource ? chunkSourceLines(sourceLines.map((line, index) => sourceLine(index, line))) : null,
+    [sourceLines, useLightweightSource],
   );
 
   // What the current selection would attach: whole source lines, or the selected markdown preview text.
@@ -1651,7 +1619,7 @@ function TextFileViewer({
   const metadata = isDeletedDiff
     ? t("files.deleted")
     : data
-      ? `${language} · ${lines.length} lines · ${formatSize(data.size)}`
+      ? `${language} · ${lineCountLabel(lines.length, data.truncated)} · ${formatSize(data.size)}`
       : t("i18n.diff");
 
   return (
@@ -1875,6 +1843,7 @@ function TextFileViewer({
             markdownPreview={markdownPreview}
             frontmatterData={frontmatter?.data ?? null}
             markdownDirectory={markdownDirectory}
+            homeDir={homeDir}
             onOpenFile={onOpenFile ? openFile : undefined}
             sourceSessionId={sourceSessionId}
           />

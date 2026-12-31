@@ -5,6 +5,22 @@ export function normalizeFilePathSlashes(filePath: string): string {
   return filePath;
 }
 
+export function shortenHomePath(root: string, homeDir?: string): string {
+  if (!homeDir) return root;
+  const trimmedHome = homeDir.replace(/[\\/]+$/, "");
+  if (!trimmedHome) return root;
+  const isWin = /^[a-zA-Z]:[\\/]/.test(trimmedHome) || trimmedHome.startsWith("\\\\");
+  const normRoot = normalizeFilePathSlashes(root);
+  const normHome = normalizeFilePathSlashes(trimmedHome);
+  const cmpRoot = isWin ? normRoot.toLowerCase() : normRoot;
+  const cmpHome = isWin ? normHome.toLowerCase() : normHome;
+  if (cmpRoot === cmpHome) return "~";
+  if (cmpRoot.startsWith(`${cmpHome}/`)) {
+    return `~${normRoot.slice(normHome.length)}`;
+  }
+  return root;
+}
+
 export function encodeFilePathForApi(filePath: string): string {
   return normalizeFilePathSlashes(filePath)
     .split("/")

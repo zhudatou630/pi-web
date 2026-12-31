@@ -211,6 +211,19 @@ function profile(overrides = {}) {
 const jsonRequest = (method, body) => jsonReq("/api/subagents/profiles", method, body);
 const profiles = (cwd) => getProfiles(jsonReq(cwd ? `/api/subagents/profiles?${new URLSearchParams({ cwd })}` : "/api/subagents/profiles", "GET"));
 
+test("profiles route reports trust without hiding unloaded project definitions", async (t) => {
+  const cwd = makeTempDir(t);
+  allowFileRoot(cwd);
+  const dir = join(cwd, ".pi", "agents");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "explore.md"), "---\ndescription: Local\n---\nLocal prompt");
+  const body = await (await profiles(cwd)).json();
+  assert.equal(body.projectResourcesLoaded, false);
+  assert.deepEqual(body.profiles.filter((p) => p.name === "explore").map((p) => p.scope).sort(), ["builtin", "project"]);
+  new ProjectTrustStore(testAgentDir).set(cwd, true);
+  assert.equal((await (await profiles(cwd)).json()).projectResourcesLoaded, true);
+});
+
 test("profiles route creates, lists, and deletes a project profile", async (t) => {
   const cwd = makeTempDir(t, "pi-web-subagent-route-");
   new ProjectTrustStore(testAgentDir).set(cwd, true);

@@ -1,4 +1,6 @@
-import { load as parseYaml } from "js-yaml";
+import {
+  CORE_SCHEMA, NOT_RESOLVED, defineScalarTag, floatCoreTag, intCoreTag, load as parseYaml, type ScalarTagDefinition,
+} from "js-yaml";
 
 const FRONTMATTER_OPEN_RE = /^(?:\uFEFF)?---[ \t]*(?:\r\n|\n|\r)/;
 
@@ -35,17 +37,30 @@ export function parseFrontmatter(markdown: string): FrontmatterResult {
   const block = extractFrontmatter(markdown);
   if (!block) return { data: null, rest: markdown };
 
-  try {
-    const parsed = parseYaml(block.yaml);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return { data: parsed as Record<string, unknown>, rest: block.rest };
-    }
-  } catch {
-    // Agent and skill files: a fenced block that is not valid YAML is still left out of the body.
-  }
-
-  return { data: null, rest: block.rest };
+  return { data: parseMapping(block.yaml), rest: block.rest };
 }
+
+function parseMapping(yaml: string, schema = CORE_SCHEMA): FrontmatterResult["data"] {
+  try {
+    const parsed = parseYaml(yaml, { schema });
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+// Only the preview cares about spelling (1.10, 0042, long IDs), not just the value.
+function numberAsWritten(tag: ScalarTagDefinition<number>) {
+  return defineScalarTag<number | string>(tag.tagName, {
+    ...tag,
+    resolve(source, explicit, name) {
+      const value = tag.resolve(source, explicit, name);
+      return value === NOT_RESOLVED || String(value) === source ? value : source;
+    },
+  });
+}
+
+const DISPLAY_SCHEMA = CORE_SCHEMA.withTags(numberAsWritten(intCoreTag), numberAsWritten(floatCoreTag));
 
 export interface MarkdownMetadataSplit {
   data: Record<string, unknown> | null;
@@ -62,7 +77,7 @@ export function splitMarkdownMetadata(markdown: string): MarkdownMetadataSplit {
   const block = extractFrontmatter(markdown);
   if (!block) return { data: null, body: markdown };
   if (block.yaml.trim() === "") return { data: null, body: block.rest };
-  const { data } = parseFrontmatter(markdown);
+  const data = parseMapping(block.yaml, DISPLAY_SCHEMA);
   return data ? { data, body: block.rest } : { data: null, body: markdown };
 }
 

@@ -433,6 +433,39 @@ test("shell waits for successful catalog load before restoring and saving", (t) 
   assert.ok(h.writes.includes(workspaceKey));
 });
 
+async function openBeforeCatalog(t, raw) {
+  const h = renderShell(t, { search: "?session=a", raw, respond: (url) =>
+    Response.json(url.startsWith("/api/sessions/a?") ? { info: session("a") } : {}) });
+  await turn(); h.flush();
+  h.sidebar().onSelectSession(h.sidebar().initialSession, true); h.flush();
+  assert.equal(h.tabs().activeTabId, "a");
+  return h;
+}
+
+test("a late catalog keeps the new split-right draft focused after direct open", async (t) => {
+  const h = await openBeforeCatalog(t, workspace(["a", "b"], "a"));
+  h.tabs().onSplitNew(); h.flush();
+  const draft = h.tabs("secondary").activeTabId;
+  h.catalog([session("a"), session("b")]);
+  assert.equal(h.tabs().activeTabId, "a");
+  assert.equal(h.tabs("secondary").activeTabId, draft);
+  assert.equal(h.sidebar().selectedSessionId, null);
+  assert.equal(JSON.parse(h.storage.get(workspaceKey)).focusedPane, "secondary");
+});
+
+test("a switch before the catalog arrives keeps the user's layout and saves the other tabs", async (t) => {
+  const h = await openBeforeCatalog(t, workspace(["a", "b", "c"], "a", "c"));
+  h.select(session("d"));
+  assert.equal(h.writes.includes(workspaceKey), false);
+  h.catalog([session("a"), session("b"), session("c"), session("d")]);
+  assert.equal(h.sidebar().selectedSessionId, "d");
+  assert.equal(h.tabs().activeTabId, "d");
+  const saved = JSON.parse(h.storage.get(workspaceKey));
+  assert.deepEqual(saved.tabs.map((tab) => tab.id).sort(), ["a", "b", "c", "d"]);
+  assert.ok(saved.tabs.every((tab) => tab.pane === "primary"));
+  assert.equal(saved.splitId, null);
+});
+
 for (const outcome of ["navigated", "stayed", "refused"]) {
   test(`sidebar fork shares the header guard and handles ${outcome} without replacing the source`, async (t) => {
     const response = Promise.withResolvers();
@@ -551,6 +584,25 @@ test("session info links a fork to its current parent only while it is in the ca
   link().onClick(); h.flush();
   assert.equal(h.sidebar().selectedSessionId, parent.id);
   assert.equal(h.find((node) => node.props.id === "workspace-top-panel"), undefined);
+});
+
+test("a cancelled context breakdown cannot overwrite the next response", async (t) => {
+  const old = Promise.withResolvers();
+  let reads = 0;
+  const h = renderShell(t, { respond: (url) => {
+    if (!url.endsWith("/context-breakdown")) return Response.json({});
+    return ++reads === 1 ? old.promise : Response.json({ tokens: 2 });
+  } });
+  h.catalog([session("a")]); h.select(session("a")); mountHeader(h);
+  h.chat().onSessionStatsPanelOpen(); h.flush();
+  const panel = [...elements(h.find((node) => node.props.id === "workspace-top-panel").children)]
+    .find((node) => node.type.name === "SessionStatsContent");
+  const view = hooks.renderHook(panel.type, { ...panel.props, render: () => null });
+  h.chat().onSessionStatsChange({ sessionId: "a", contextUsage: { tokens: 2 } });
+  view.rerender(); await turn();
+  old.resolve(Response.json({ tokens: 1 })); await turn();
+  assert.deepEqual(panel.props.breakdowns.get("a"), { tokens: 2 });
+  view.unmount();
 });
 
 function openAgents(h) {

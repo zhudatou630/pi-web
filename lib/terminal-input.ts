@@ -53,7 +53,11 @@ export function toTerminalKeyData(event: TerminalKeyEventLike): string | null {
     if (event.key.length === 1) return `\x1b${event.key}`;
   }
 
-  if (event.key === "Enter") return event.shiftKey ? "\n" : "\r";
+  if (event.key === "Enter") {
+    if (modifier === 1) return "\r";
+    // pi-tui's editor needs legacy Alt+Enter for a newline; use Kitty for the rest.
+    return modifier === 3 ? "\x1b\r" : `\x1b[13;${modifier}u`;
+  }
   if (event.key === "Tab") return event.shiftKey ? "\x1b[Z" : "\t";
 
   return special;

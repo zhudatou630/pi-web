@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { chromium } from "playwright";
 
 const root = new URL("..", import.meta.url).pathname;
 const walk = (dir) => readdirSync(join(root, dir), { withFileTypes: true }).flatMap((e) =>
@@ -56,6 +57,27 @@ test("nothing scales: no keyframes use scale()", () => {
       .filter(([block]) => /\bscale\(/.test(block))
       .map(([, name]) => `${file}: ${name}`));
   assert.deepEqual(offenders, [], "docs/design.md, Motion");
+});
+
+test("reduced motion stops running indicators without hiding them", async (t) => {
+  const browser = await chromium.launch().catch(() => null);
+  if (!browser) return t.skip("Chromium unavailable");
+  t.after(() => browser.close());
+  const page = await browser.newPage({ reducedMotion: "no-preference" });
+  await page.setContent(`
+    <span class="spinner">…</span>
+    <span class="agents-badge" data-state="running" data-breathing>1</span>
+    <span class="session-status-dot" data-status="running"></span>
+    <span class="chat-tab-hidden-status" data-status="running"></span>
+    <div class="image-pending-cells"><span></span></div>
+    <div class="routine-run-icon is-running"></div>`);
+  for (const file of ["globals.css", "routines.css"]) await page.addStyleTag({ path: join(root, "app", file) });
+  const running = () => page.evaluate(() => document.getAnimations().filter(a => a.effect.getTiming().iterations === Infinity).length);
+  assert.equal(await running(), 6);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(await running(), 0);
+  assert.equal(await page.locator("span, .routine-run-icon").evaluateAll(nodes => nodes.every(node =>
+    node.checkVisibility({ opacityProperty: true, visibilityProperty: true }))), true);
 });
 
 test("the motion parser tells durations from delays and loops", () => {

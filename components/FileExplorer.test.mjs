@@ -4,7 +4,7 @@ import React from "react";
 import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 import * as hooks from "../hooks/__fixtures__/react-hook-shim.mjs";
 
-const { FileExplorer, firstShownFile, shownExplorerTarget, staleExplorerTree } = await jitiJsx.import("@/components/FileExplorer.tsx");
+const { FileExplorer, firstShownFile, groupTreeRows, shownExplorerTarget, staleExplorerTree } = await jitiJsx.import("@/components/FileExplorer.tsx");
 const file = new File(["a"], "a.txt");
 const flushTasks = () => new Promise(setImmediate);
 const root = "/project", directory = `${root}/src/deep`;
@@ -12,6 +12,7 @@ const treeMime = "application/x-pi-web-file-row";
 function* nodes(node) {
   if (Array.isArray(node)) for (const child of node) yield* nodes(child);
   else if (React.isValidElement(node)) { yield node; yield* nodes(node.props.children); }
+  else if (node?.containerInfo) yield* nodes(node.children); // Portaled file menu.
 }
 function event(path, types = ["Files"], items) {
   return {
@@ -20,10 +21,12 @@ function event(path, types = ["Files"], items) {
     preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; },
   };
 }
-function explorer(t, { listMode = false, check = () => ({}), upload = () => [200, { uploaded: ["a.txt"] }], search = () => [] } = {}) {
+function explorer(t, { listMode = false, check = () => ({}), upload = () => [200, { uploaded: ["a.txt"] }], search = () => [],
+  entries = [{ name: "src", isDir: true }, { name: "a.txt", isDir: false }] } = {}) {
   const clicks = [], mentions = [], busy = [], requests = [], uploads = [], listings = [], moves = [], opened = [];
   const network = { offline: false };
   globalThis.window = new EventTarget();
+  globalThis.document = Object.assign(new EventTarget(), { visibilityState: "visible", body: { nodeType: 1 } });
   for (const name of ["useState", "useRef", "useEffect", "useMemo", "useCallback"]) t.mock.method(React, name, hooks[name]);
   t.mock.method(React, "useContext", () => ({ t: (key) => key }));
   t.mock.method(React, "useImperativeHandle", (ref, create) => { ref.current = create(); });
@@ -42,7 +45,7 @@ function explorer(t, { listMode = false, check = () => ({}), upload = () => [200
     if (url.endsWith("?type=list")) {
       listings.push(url);
       if (network.offline) throw new TypeError("Failed to fetch");
-      return Response.json({ entries: [{ name: "src", isDir: true }, { name: "a.txt", isDir: false }] });
+      return Response.json({ entries });
     }
     if (url.startsWith("/api/file-index")) return Response.json({ matches: await search(new URL(url, "http://x").searchParams.get("q")) });
     if (url.endsWith("?type=upload-check")) { requests.push(url); return Response.json(await check()); }
@@ -55,7 +58,7 @@ function explorer(t, { listMode = false, check = () => ({}), upload = () => [200
   };
   const handle = { current: null };
   const view = hooks.renderHook((props) => FileExplorer.render(props, handle), props);
-  t.after(() => { view.unmount(); delete globalThis.XMLHttpRequest; delete globalThis.window; });
+  t.after(() => { view.unmount(); delete globalThis.XMLHttpRequest; delete globalThis.window; delete globalThis.document; });
   const find = (predicate) => [...nodes(view.result)].find((node) => predicate(node.props));
   const input = () => find((props) => props.type === "file").props;
   const flush = async () => { await flushTasks(); view.flush(); };
@@ -177,6 +180,94 @@ test("tree drags move only this page's rows, using the drop directory", async (t
     assert.deepEqual(f.moves, [[`/api/files${root}/a.txt?type=move`, { directory }]]);
     assert.deepEqual(f.requests, []);
   } finally { drag.onDragEnd(); }
+});
+
+test("small folders pass through; large folders pin expanded, active and revealed rows in their own groups", () => {
+  const rows = Array.from({ length: 501 }, (_, i) => ({ fullPath: `/f${i}`, isDir: i === 150 }));
+  const ctx = { expandedPaths: new Set(["/f150"]), activePath: "/f300", revealed: { path: "/f500" } };
+  assert.equal(groupTreeRows(rows.slice(0, 300), ctx), null);
+  const groups = groupTreeRows(rows, ctx);
+  assert.deepEqual(groups.map((g) => g.rows.length), [100, 100, 100, 100, 100, 1]);
+  assert.deepEqual(groups.flatMap((g) => g.rows), rows);
+  assert.deepEqual(groups.map((g) => g.pinned), [false, true, false, true, false, true]);
+});
+
+test("offscreen groups keep their height and stay mounted during drag, menu and rename", async (t) => {
+  const f = explorer(t, { entries: Array.from({ length: 301 }, (_, i) => ({ name: `f${i}`, isDir: false })) });
+  await f.flush();
+  const last = () => f.find((p) => p.count === 1);
+  const panel = {};
+  const element = { closest: (selector) => selector === ".panel-view-scroll" ? panel : null };
+  let notify;
+  globalThis.IntersectionObserver = class {
+    constructor(callback, options) {
+      assert.deepEqual(options, { root: panel, rootMargin: "800px 0px" });
+      notify = (isIntersecting) => callback([{ isIntersecting }]);
+    }
+    observe(target) { assert.equal(target, element); }
+    disconnect() {}
+  };
+  t.after(() => { delete globalThis.IntersectionObserver; });
+  const group = hooks.renderHook(() => {
+    const result = last().type(last().props);
+    result.props.ref.current = element;
+    return result;
+  });
+  t.after(group.unmount);
+  assert.equal(group.result.props.style.height, 26);
+  notify(true);
+  group.flush();
+  const row = group.result.props.children[0].props;
+  assert.equal(row.node.name, "f300");
+  group.result.props.onDragStart({ defaultPrevented: false });
+  notify(false);
+  group.flush();
+  assert.ok(group.result.props.children);
+  group.result.props.onDragEnd();
+  group.flush();
+  assert.equal(group.result.props.style.height, 26);
+  row.treeCtx.onFileMenu(row.node, 0, 0);
+  f.view.flush();
+  assert.equal(last().props.pinned, true);
+  f.click("files.rename");
+  f.view.flush();
+  assert.equal(last().props.pinned, true);
+  f.click("files.cancel");
+  f.view.flush();
+  assert.equal(last().props.pinned, false);
+});
+
+test("online events while hidden refresh just once when the document becomes visible", async (t) => {
+  const f = explorer(t);
+  await f.flush();
+  document.visibilityState = "hidden";
+  window.dispatchEvent(new Event("online"));
+  window.dispatchEvent(new Event("online"));
+  f.view.flush();
+  assert.equal(f.listings.length, 1);
+  document.visibilityState = "visible";
+  document.dispatchEvent(new Event("visibilitychange"));
+  f.view.flush();
+  document.dispatchEvent(new Event("visibilitychange"));
+  f.view.flush();
+  assert.equal(f.listings.length, 2);
+});
+
+test("online while the page is visible waits for the file panel to reopen, then refreshes once", async (t) => {
+  const f = explorer(t);
+  await f.flush();
+  f.view.rerender({ ...f.props, active: false });
+  fetch.mock.resetCalls();
+  for (let i = 0; i < 2; i++) {
+    window.dispatchEvent(new Event("online"));
+    f.view.flush();
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+  f.view.rerender({ ...f.props, active: true });
+  await f.flush();
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [url] }) => url.split("?")[0]), [
+    `/api/files${root}`, "/api/git/status",
+  ]);
 });
 
 test("a hidden tree defers project switches and refreshes, then loads the latest target once", () => {

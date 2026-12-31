@@ -46,7 +46,10 @@ export async function sendAgentCommand<T = unknown>(
     body: JSON.stringify(command),
     signal,
   });
-  const body = (await res.json().catch(() => ({}))) as {
+  const body = (await res.json().catch((error) => {
+    if (res.ok && command.type === "extension_ui_input") throw error;
+    return {};
+  })) as {
     success?: boolean;
     data?: T;
     error?: string;

@@ -32,10 +32,12 @@ export function useDragDrop(onDrop: (items: DroppedItem[]) => void) {
   }, []);
 
   const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
     counterRef.current = 0;
     setIsDragOver(false);
-    onDrop(droppedItems(e.dataTransfer));
+    const items = droppedItems(e.dataTransfer);
+    if (!items.length) return; // Let the textarea handle text insertion and undo.
+    e.preventDefault();
+    onDrop(items);
   }, [onDrop]);
 
   return { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop };

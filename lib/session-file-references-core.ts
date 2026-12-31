@@ -1,3 +1,9 @@
+import type { Nodes } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { resolveLocalFilePath } from "./file-links";
+import { normalizeLocalFileLinks } from "./markdown";
+import { hasParentDirectorySegment } from "./path-security";
 import type { SUBAGENT_CONTROL_TOOL_NAMES } from "./subagents";
 import type { SessionEntry, ToolResultMessage } from "./types";
 
@@ -7,6 +13,7 @@ const SUBAGENT_TOOL_NAMES: ReadonlyArray<typeof SUBAGENT_CONTROL_TOOL_NAMES[numb
 ];
 // Keep aligned with pi's coding tools in rpc-manager.ts.
 const CODING_TOOL_NAMES = new Set<string>(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"]);
+const TOOL_PATH_KEYS = new Set(["path", "file_path", "source", "destination"]);
 const PATH_REPORTING_TOOL_NAMES = new Set<string>([...CODING_TOOL_NAMES, ...SUBAGENT_TOOL_NAMES]);
 
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -31,43 +38,61 @@ function normalizeSlashes(value: string): string {
   return value.includes("\\") ? value.replace(/\\/g, "/") : value;
 }
 
-function isPathChar(ch: string): boolean {
-  return /[A-Za-z0-9._~+%@/\\:-]/.test(ch);
-}
-
-function hasReferenceBoundaryAfter(text: string, index: number): boolean {
-  if (index >= text.length) return true;
-  const ch = text[index];
-  if (ch === ":") return /\d/.test(text[index + 1] ?? "");
-  return !isPathChar(ch);
-}
-
-function containsExactPathReference(text: string, filePath: string): boolean {
-  const target = normalizeSlashes(filePath);
+function referenceTargets(filePath: string, home?: string): string[] {
+  const target = filePath.startsWith("/") ? filePath : normalizeSlashes(filePath);
   const targets = target.startsWith("/") ? [target, `file://${target}`, `sandbox:${target}`] : [target];
-  const decoded = safeDecode(text);
-  const haystacks = decoded === text ? [normalizeSlashes(text)] : [normalizeSlashes(text), normalizeSlashes(decoded)];
+  if (home) {
+    const prefix = normalizeSlashes(home) + "/";
+    const inHome = /^[A-Za-z]:/.test(prefix)
+      ? target.toLowerCase().startsWith(prefix.toLowerCase())
+      : target.startsWith(prefix);
+    if (inHome) targets.push("~/" + target.slice(prefix.length));
+  }
+  return targets;
+}
 
-  for (const haystack of haystacks) {
-    for (const t of targets) {
-      let index = haystack.indexOf(t);
-      while (index !== -1) {
-        const before = index === 0 ? "" : haystack[index - 1];
-        const afterIndex = index + t.length;
-        if ((index === 0 || !isPathChar(before)) && hasReferenceBoundaryAfter(haystack, afterIndex)) {
-          return true;
-        }
-        index = haystack.indexOf(t, index + 1);
-      }
+const lineSuffix = /:\d+(?::\d+)?(?:-\d+(?::\d+)?)?$/;
+
+function matchesFilePath(path: string, target: string, home?: string): boolean {
+  if (!target.startsWith("/")) path = normalizeSlashes(path);
+  return !hasParentDirectorySegment(path) && resolveLocalFilePath(path, undefined, home) === target;
+}
+
+function containsExactPathReference(text: string, targets: string[], home?: string): boolean {
+  const target = targets[0];
+  if (!target.startsWith("/")) text = normalizeSlashes(text);
+  if (!text.includes("%") && !text.includes(target.slice(target.lastIndexOf("/") + 1))) return false;
+
+  function matchesPlain(value: string): boolean {
+    const decode = !STRAY_PERCENT_RE.test(value);
+    // Spaces belong to the filename unless another explicit path starts.
+    for (const token of value.split(/[\r\n]|[ \t](?=[`"']?(?:~|file:\/\/|sandbox:|[a-zA-Z]:)?\/)/)) {
+      const part = token.replace(/^([`"'])(.*)\1$/, "$2");
+      const path = part.replace(lineSuffix, "");
+      if (targets.includes(part) || targets.includes(path)) return true;
+      if (decode && part.includes("%") && targets.includes(safeDecode(path))) return true;
     }
+    return false;
   }
 
-  return false;
+  function matchesNode(node: Nodes): boolean {
+    // Never rescan a destination as prose after decoding it.
+    if ("url" in node) {
+      const path = safeDecode(node.url.split(/[?#]/, 1)[0]).replace(lineSuffix, "");
+      return matchesFilePath(path.replace(/^(?:file:\/\/|sandbox:)(?=\/)/, ""), target, home);
+    }
+    if ("children" in node) return node.children.some(matchesNode);
+    return "value" in node && matchesPlain(node.value);
+  }
+
+  return text.includes("](") || text.includes("]:") ? matchesNode(fromMarkdown(normalizeLocalFileLinks(text))) : matchesPlain(text);
 }
 
-function collectStrings(value: unknown, out: string[]): void {
+type References = { text: string[]; paths: string[] };
+
+function collectStrings(value: unknown, out: References): void {
   if (typeof value === "string") {
-    out.push(value);
+    out.text.push(value);
     return;
   }
   if (!value || typeof value !== "object") return;
@@ -75,7 +100,11 @@ function collectStrings(value: unknown, out: string[]): void {
     for (const item of value) collectStrings(item, out);
     return;
   }
-  for (const item of Object.values(value)) collectStrings(item, out);
+  for (const [key, item] of Object.entries(value)) {
+    // Tool paths are literal filenames, not Markdown or source locations.
+    if (typeof item === "string" && TOOL_PATH_KEYS.has(key)) out.paths.push(item);
+    else collectStrings(item, out);
+  }
 }
 
 function recordField(value: unknown, key: string): unknown {
@@ -86,9 +115,9 @@ function recordField(value: unknown, key: string): unknown {
 
 // Non-coding results relay remote-controlled text. Only the output file and
 // arguments of nested coding calls (ctx.executeTool) describe local operations.
-function collectUntrustedToolResultStrings(message: ToolResultMessage, out: string[]): void {
+function collectUntrustedToolResultStrings(message: ToolResultMessage, out: References): void {
   const fullOutputPath = recordField(message.details, "fullOutputPath");
-  if (typeof fullOutputPath === "string") out.push(fullOutputPath);
+  if (typeof fullOutputPath === "string") out.paths.push(fullOutputPath);
   const nestedCalls = recordField(message.nestedCalls, "calls");
   if (!Array.isArray(nestedCalls)) return;
   for (const call of nestedCalls) {
@@ -99,7 +128,10 @@ function collectUntrustedToolResultStrings(message: ToolResultMessage, out: stri
   }
 }
 
-function collectEntryStrings(entry: SessionEntry, out: string[]): void {
+// A streaming assistant message has no session entry metadata yet.
+type ReferenceEntry = SessionEntry | { type: "message"; message: AssistantMessage };
+
+function collectEntryStrings(entry: ReferenceEntry, out: References): void {
   if (entry.type === "custom" && entry.customType === "codemode-store") return;
   if (entry.type === "context_edit") return;
   if (entry.type === "message") {
@@ -114,11 +146,13 @@ function collectEntryStrings(entry: SessionEntry, out: string[]): void {
   collectStrings(entry, out);
 }
 
-export function isFilePathReferencedByEntries(filePath: string, entries: SessionEntry[]): boolean {
+export function isFilePathReferencedByEntries(filePath: string, entries: ReferenceEntry[], home?: string): boolean {
+  const targets = referenceTargets(filePath, home);
   for (const entry of entries) {
-    const strings: string[] = [];
-    collectEntryStrings(entry, strings);
-    if (strings.some((text) => containsExactPathReference(text, filePath))) return true;
+    const refs: References = { text: [], paths: [] };
+    collectEntryStrings(entry, refs);
+    if (refs.paths.some((path) => matchesFilePath(path, targets[0], home))) return true;
+    if (refs.text.some((text) => containsExactPathReference(text, targets, home))) return true;
   }
   return false;
 }

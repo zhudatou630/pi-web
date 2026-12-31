@@ -6,6 +6,7 @@ import { homedir } from "os";
 import type { IPty } from "node-pty";
 import { getPowerShellConfig } from "@earendil-works/pi-coding-agent";
 import { samePath } from "./paths";
+import { TerminalInputOrder, type TerminalCommand } from "./terminal-input-order";
 import { sanitizeProjectCommandEnvironment } from "./project-command-env";
 
 export type TerminalEvent =
@@ -19,6 +20,7 @@ interface TerminalRecord {
   pty: IPty;
   cwd: string;
   listeners: Set<TerminalListener>;
+  writers?: Map<string, TerminalInputOrder>;
   backlog: string;
   offset: number;
   exited: boolean;
@@ -108,6 +110,17 @@ function terminalShell(powerShellConfig = getPowerShellConfig): { file: string; 
   }
 }
 
+function stopWriters(record: TerminalRecord) {
+  for (const writer of record.writers?.values() ?? []) writer.stop();
+  record.writers?.clear();
+}
+
+/** Offsets count UTF-16 code units; skip a low surrogate at either replay boundary. */
+function sliceFrom(text: string, start: number): string {
+  const code = text.charCodeAt(start);
+  return text.slice(code >= 0xdc00 && code <= 0xdfff ? start + 1 : start);
+}
+
 function emit(record: TerminalRecord, event: TerminalEvent): void {
   for (const listener of record.listeners) listener(event);
 }
@@ -188,7 +201,8 @@ export function createTerminal(
   scheduleCleanup(id, record);
 
   pty.onData((data) => {
-    record.backlog = (record.backlog + data).slice(-MAX_BACKLOG);
+    const backlog = record.backlog + data;
+    record.backlog = sliceFrom(backlog, Math.max(0, backlog.length - MAX_BACKLOG));
     record.offset += data.length;
     emit(record, { type: "output", data, offset: record.offset });
   });
@@ -196,6 +210,7 @@ export function createTerminal(
     if (record.cleanupTimer) clearTimeout(record.cleanupTimer);
     record.cleanupTimer = null;
     record.exited = true;
+    stopWriters(record);
     record.exitCode = exitCode;
     emit(record, { type: "exit", exitCode });
     scheduleCleanup(id, record);
@@ -226,7 +241,7 @@ export function subscribeTerminal(
   return {
     output: {
       type: "output",
-      data: reset ? record.backlog : record.backlog.slice(after - start),
+      data: reset ? record.backlog : sliceFrom(record.backlog, after - start),
       offset: record.offset,
       reset,
     },
@@ -239,18 +254,28 @@ export function subscribeTerminal(
   };
 }
 
-export function writeTerminal(id: string, data: string): boolean {
+/** False means a sequence gap; null means the shell is gone. */
+export async function applyTerminalCommand(
+  id: string, command: TerminalCommand, order?: { writerId: string; seq: number },
+): Promise<boolean | null> {
   const record = registry().get(id);
-  if (!record || record.exited) return false;
-  record.pty.write(data);
-  return true;
-}
-
-export function resizeTerminal(id: string, cols: number, rows: number): boolean {
-  const record = registry().get(id);
-  if (!record || record.exited) return false;
-  record.pty.resize(dimension(cols, 80), dimension(rows, 24));
-  return true;
+  if (!record || record.exited) return null;
+  const apply = () => {
+    if (command.type === "input") record.pty.write(command.data);
+    else record.pty.resize(dimension(command.cols, 80), dimension(command.rows, 24));
+  };
+  if (!order) {
+    apply();
+    return true;
+  }
+  const writers = record.writers ??= new Map<string, TerminalInputOrder>();
+  let writer = writers.get(order.writerId);
+  if (!writer) {
+    writer = new TerminalInputOrder();
+    writers.set(order.writerId, writer);
+  }
+  if (await writer.run(order.seq, apply)) return true;
+  return record.exited || registry().get(id) !== record ? null : false;
 }
 
 export function killTerminal(id: string, force = false): boolean {
@@ -258,6 +283,7 @@ export function killTerminal(id: string, force = false): boolean {
   if (!record) return false;
   if (record.cleanupTimer) clearTimeout(record.cleanupTimer);
   registry().delete(id);
+  stopWriters(record);
   if (!record.exited) {
     // Windows node-pty rejects signals, sometimes from a deferred callback.
     if (process.platform === "win32") record.pty.kill();

@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, type KeyboardEvent } from "react";
 import { setFileDraftText, type FileDraft } from "@/lib/file-drafts";
-import { detectIndentUnit, indentEdit, type TextareaEdit } from "@/lib/text-editor";
+import { detectIndentUnit, indentEdit, prepareTextareaEdit, type TextareaEdit } from "@/lib/text-editor";
 
 interface Props {
   filePath: string;
@@ -21,16 +21,20 @@ interface Props {
  * the command is refused.
  */
 function applyTextareaEdit(textarea: HTMLTextAreaElement, filePath: string, edit: TextareaEdit): void {
+  const replacement = prepareTextareaEdit(textarea.value, edit);
+  if (!replacement) return;
+  const { start, end, text, html } = replacement;
   const direction = textarea.selectionDirection;
-  textarea.setSelectionRange(edit.start, edit.end);
+  textarea.setSelectionRange(start, end);
   let inserted = false;
   try {
-    inserted = edit.text === ""
+    inserted = text === ""
       ? document.execCommand("delete")
-      : document.execCommand("insertText", false, edit.text);
+      : (html !== null && document.execCommand("insertHTML", false, html))
+        || document.execCommand("insertText", false, text);
   } catch { /* use the fallback below */ }
   if (!inserted) {
-    textarea.setRangeText(edit.text, edit.start, edit.end, "end");
+    textarea.setRangeText(text, start, end, "end");
   }
   setFileDraftText(filePath, textarea.value);
   textarea.setSelectionRange(edit.selectionStart, edit.selectionEnd, direction);

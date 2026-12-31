@@ -1,4 +1,5 @@
 import { jsonError } from "@/lib/api-route";
+import { errorCode } from "@/lib/errors";
 import { NextRequest, NextResponse } from "next/server";
 import { stat } from "fs/promises";
 import {
@@ -24,14 +25,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const candidate = getBrowseStartDirectory(requested);
-
-    let resolved: string;
-    try {
-      resolved = await resolveDirectory(candidate);
-    } catch {
-      return jsonError("Directory does not exist", 404);
-    }
+    const resolved = await resolveDirectory(getBrowseStartDirectory(requested));
 
     const directoryStat = await stat(resolved);
     if (!directoryStat.isDirectory()) return jsonError("Path is not a directory", 400);
@@ -44,6 +38,9 @@ export async function GET(request: NextRequest) {
       directories,
     });
   } catch (error) {
-    return jsonError(String(error), 500);
+    const code = errorCode(error);
+    if (code === "EACCES" || code === "EPERM") return jsonError("Permission denied", 403);
+    if (code === "ENOENT" || code === "ENOTDIR") return jsonError("Directory does not exist", 404);
+    return jsonError("Directory cannot be read", 500);
   }
 }

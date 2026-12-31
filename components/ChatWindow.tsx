@@ -8,8 +8,8 @@ import { AGY_TODO_TOOL, splitAgyTodo, type AgyTodoPlan } from "@/lib/agy-todo";
 import { encodeFilePathForApi, getFileName, joinFilePath } from "@/lib/file-paths";
 import { getImageGenerationResult, imageToolDisplayKind, IMAGE_RESULT_TYPE, type ImageConfigView, type ImageGenerationRequest, type ImageGenerationResult } from "@/lib/image-generation";
 import type { AttachedImage, Base64ImageAttachment } from "@/lib/image-attachments";
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type HTMLAttributes, type ReactNode, type SetStateAction } from "react";
-import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, ExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
+import { Component, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type HTMLAttributes, type ReactNode, type SetStateAction } from "react";
+import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, ExtensionUiRequest, SessionContext, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
 import { normalizeCustomPanelLines, stripAnsi } from "@/lib/ansi";
 import type { ThinkingLevel } from "@/lib/thinking-level";
 import type { ModelSelectorThinking } from "./ModelSelector";
@@ -61,7 +61,7 @@ import { getForkSessionName } from "@/lib/session-display-title";
 import { clearDraft, getDraft, getDraftEditTarget, setDraft, setDraftEditTarget } from "@/lib/draft-store";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { formatDuration } from "@/lib/i18n/format";
-import { useAgentSession, type AgentEndInfo, type AgentPhase, type BuiltinSlashCommandResult, type NoticeItem } from "@/hooks/useAgentSession";
+import { assistantUsageTokens, useAgentSession, type AgentEndInfo, type AgentPhase, type BuiltinSlashCommandResult, type NoticeItem, type SessionData } from "@/hooks/useAgentSession";
 import { useDragDrop } from "@/hooks/useDragDrop";
 import { dropMentionText, splitDroppedItems, uploadFiles, type DroppedItem } from "@/lib/file-upload-client";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -69,7 +69,7 @@ import type { SessionStatsInfo } from "@/lib/pi-types";
 import { AppUpdateNotice } from "./AppUpdateNotice";
 import type { ToolEntry } from "@/lib/tool-presets";
 import { findChatScrollAnchor, type ChatScrollPosition } from "@/lib/chat-scroll-position";
-import { captureReadingAnchor, restoreReadingAnchor, type ChatReadingAnchor } from "@/lib/chat-reading-anchor";
+import { captureAnswerAnchor, captureReadingAnchor, restoreReadingAnchor, type ChatReadingAnchor } from "@/lib/chat-reading-anchor";
 import { QuoteSelectionPopover } from "./QuoteSelectionPopover";
 import { formatModelTiming, turnModelTiming } from "@/lib/model-timing";
 import { claimDoneChime, SAME_COMPLETION_MS } from "@/lib/done-chime";
@@ -86,12 +86,14 @@ import {
 
 interface Props {
   session: SessionInfo | null;
+  initialHistory?: Promise<SessionData | null>;
   searchTarget?: { sessionId: string; entryId: string; blockIndex?: number } | null;
   onSearchTargetHandled?: (target: { sessionId: string; entryId: string }) => void;
   initialScrollPosition?: ChatScrollPosition | null;
   onScrollPositionChange?: (sessionId: string, position: ChatScrollPosition) => void;
   sessionRunning?: boolean;
   newSessionCwd: string | null;
+  homeDir?: string;
   newSessionDraftKey: string | null;
   onDraftChange?: (draftKey: string, value: string, imageCount: number) => void;
   /** Preserve the source tab when the user sends work or starts a fork. */
@@ -132,7 +134,6 @@ interface Props {
   onSessionStatsPanelOpen?: () => void;
   /** The stats panel is open for this pane: drives the pill's pressed state. */
   sessionStatsOpen?: boolean;
-  onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null } | null) => void;
   onOpenFile?: (filePath: string, sourceSessionId: string | null, page?: number, reveal?: FileReveal) => void;
   onOpenSession?: (sessionId: string) => void;
   /** Pi's MCP extension points to `/mcp`, whose manager is the Settings > MCP page here. */
@@ -624,6 +625,15 @@ function hasFinalAssistantAnswer(message: AgentMessage): boolean {
   return hasTrailingFinalAnswer(message as AssistantMessage);
 }
 
+/** Only rule out compaction when the reply's own usage leaves ample room in the same model's window. */
+export function endedWithContextRoom(message: AssistantMessage, contextWindow: number | undefined, activeModel: SessionContext["model"]): boolean {
+  if (!contextWindow || contextWindow <= 0) return false;
+  if (activeModel && ((message.model && message.model !== activeModel.modelId)
+    || (message.provider && message.provider !== activeModel.provider))) return false;
+  const usedTokens = assistantUsageTokens(message);
+  return usedTokens !== null && contextWindow - usedTokens > Math.max(8_192, contextWindow * 0.2);
+}
+
 function isBashStatus(message: AgentMessage | undefined): boolean {
   return message?.role === "custom" && message.customType === BASH_STATUS_TYPE;
 }
@@ -638,6 +648,19 @@ function findFinalAssistantIndex(messages: AgentMessage[], userIdx: number, endI
     if (messages[candidateIdx]?.role === "assistant") return candidateIdx;
   }
   return -1;
+}
+
+export function retryPromptId(messages: AgentMessage[], entryIds: string[], boundary: number) {
+  const last = messages.at(-1);
+  if (last?.role !== "assistant" || !getAssistantErrorMessage(last) || isAbortedAssistantError(last)) return;
+  if (messages[boundary]?.role !== "user" || !entryIds[boundary]) return;
+  // Check the whole turn, not just the error row: retrying could repeat a tool's side effects.
+  for (let i = boundary + 1; i < messages.length; i++) {
+    const message = messages[i];
+    if (message.role === "user" || message.role === "toolResult" || message.role === "bashExecution"
+      || (message.role === "assistant" && message.content?.some((block) => block.type === "toolCall"))) return;
+  }
+  return entryIds[boundary];
 }
 
 function getUserInputText(message: AgentMessage): string | null {
@@ -773,6 +796,7 @@ export function buildChatGroups({ messages, groupBoundaries, entryIds, completed
   }
 
   const groups: ChatGroup[] = [];
+  let lastAnswerIdx = -1;
   let outlineTargetIndex = -1;
   const markOutlineTarget = (slotEntryIds: Array<string | undefined>) => {
     outlineTargetIndex = nextOutlineTargetIndex(
@@ -926,6 +950,7 @@ export function buildChatGroups({ messages, groupBoundaries, entryIds, completed
     const turnReplies = finalAnswerMessage || steered ? assistantMessages(messages, processStartIdx, processEndIdx + 1) : [];
     const turnTiming = formatModelTiming(turnModelTiming(turnReplies))?.text;
     if (finalAnswerMessage) {
+      if (endIdx === messages.length) lastAnswerIdx = finalAssistantIdx;
       markOutlineTarget([entryIds[finalAssistantIdx]]);
       groups.push({ idx: finalAssistantIdx, options: {
         isTurnEnd: true,
@@ -962,7 +987,7 @@ export function buildChatGroups({ messages, groupBoundaries, entryIds, completed
     }
     idx = endIdx;
   }
-  return { groups, lastBoundaryIdx, outlineTargetIndex };
+  return { groups, lastBoundaryIdx, lastAnswerIdx, outlineTargetIndex };
 }
 
 export { liveProcessSummary, latchedLiveProcessSummary };
@@ -1048,6 +1073,50 @@ function ProcessLiveDuration({ startTime, t }: { startTime: number; t: Translate
 const EMPTY_STRINGS: string[] = [];
 const NOOP = () => {};
 
+interface TurnAnchorProps {
+  content: React.RefObject<HTMLDivElement | null>;
+  following: React.RefObject<boolean>;
+  scrollToMessage: (element: HTMLElement, offset?: number) => void;
+  boundary: number;
+  answer: number;
+  streaming: boolean;
+}
+
+const turnRow = (idx: number) => `:scope > [data-slot-index="msg-${idx}"]`;
+const openSteps = "[data-tail-process] .process-details-list";
+
+// Layout effects run after React removes the streaming row and folds the steps.
+class TurnScrollAnchor extends Component<TurnAnchorProps> {
+  getSnapshotBeforeUpdate(prev: TurnAnchorProps) {
+    const { content, following, streaming, answer } = this.props;
+    if (following.current || answer < 0 || (prev.answer === answer && !(prev.streaming && !streaming))) return null;
+    const root = content.current;
+    const container = root?.closest<HTMLElement>(".chat-scroll-fade");
+    if (!root || !container) return null;
+    const prompt = root.querySelector(turnRow(prev.boundary));
+    if (prompt && prompt.getBoundingClientRect().bottom > container.getBoundingClientRect().top) return null;
+    const reply = root.querySelector(prev.streaming ? ':scope > [data-message-role="assistant"]' : turnRow(prev.answer));
+    return captureAnswerAnchor(container, reply, root.querySelector(openSteps));
+  }
+
+  componentDidUpdate(_: TurnAnchorProps, _state: unknown, anchor: ReturnType<typeof captureAnswerAnchor>) {
+    const { content, answer, boundary, scrollToMessage } = this.props;
+    const root = content.current;
+    if (!anchor || !root) return;
+    const reply = root.querySelector<HTMLElement>(turnRow(answer));
+    if (!reply) return;
+    if (anchor.fromEnd) {
+      const blocks = reply.querySelectorAll<HTMLElement>("[data-message-text]");
+      const block = blocks[blocks.length - anchor.fromEnd];
+      if (block) scrollToMessage(block, anchor.offset);
+    } else if (!root.querySelector(openSteps)) {
+      scrollToMessage(root.querySelector<HTMLElement>(turnRow(boundary)) ?? reply);
+    }
+  }
+
+  render() { return null; }
+}
+
 function ProcessDetailsGroup({
   messageCount,
   toolCallCount,
@@ -1080,17 +1149,10 @@ function ProcessDetailsGroup({
   children: ReactNode;
   t: Translate;
 }) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [manualExpansion, setManualExpansion] = useState<boolean | null>(null);
   const scrollBoxRef = useRef<HTMLDivElement>(null);
   const userScrolledUpRef = useRef(false);
-  const userToggledRef = useRef(false);
-
-  useLayoutEffect(() => {
-    if (userToggledRef.current) return;
-    setExpanded(defaultExpanded);
-  }, [defaultExpanded]);
-
-  const isPanelOpen = expanded || reveal;
+  const isPanelOpen = (manualExpansion ?? defaultExpanded) || reveal;
   const step = plan?.current;
   // Same count as the settled Plan row; the checklist may scroll away, so the header keeps it open or not.
   const planLabel = isStreaming && !isCompacting && plan
@@ -1130,9 +1192,8 @@ function ProcessDetailsGroup({
         type="button"
         aria-expanded={isPanelOpen}
         onClick={() => {
-          userToggledRef.current = true;
           userScrolledUpRef.current = true;
-          setExpanded((v) => !v);
+          setManualExpansion(!isPanelOpen);
         }}
         className="process-details-summary"
         style={{
@@ -1312,7 +1373,7 @@ export function formatLocateError(error: unknown, t: Translate, otherBranch = fa
 /** Whether this page has already put the caret in a composer on load (#1978). */
 let composerFocusedOnPageLoad = false;
 
-export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onDraftChange, onKeepTabOpen, onNewSessionCwdChange, onWorktreesChanged, projectPaths = EMPTY_STRINGS, projectNameByRoot, worktreeInfo = null, draftPersistenceWarning = false, onAgentEnd, onToolEnd, onFilesChanged, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, isFocusedPane = false, isVisiblePane = isFocusedPane, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onOutlineViewChange, onSessionStatsChange, onSessionStatsPanelOpen, sessionStatsOpen, onContextUsageChange, onOpenFile, onOpenSession, onOpenMcpSettings, onAskInSideChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = NOOP, unlockAudio, holdAudio, onReviewTurnChanges, onOpenDiff, onTurnFilesChange }: Props) {
+export function ChatWindow({ session, initialHistory, homeDir, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onDraftChange, onKeepTabOpen, onNewSessionCwdChange, onWorktreesChanged, projectPaths = EMPTY_STRINGS, projectNameByRoot, worktreeInfo = null, draftPersistenceWarning = false, onAgentEnd, onToolEnd, onFilesChanged, onAttentionNeeded, onSessionCreated, onSessionForked, modelsRefreshKey, chatInputRef, isFocusedPane = false, isVisiblePane = isFocusedPane, onBranchDataChange, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onOutlineViewChange, onSessionStatsChange, onSessionStatsPanelOpen, sessionStatsOpen, onOpenFile, onOpenSession, onOpenMcpSettings, onAskInSideChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, playDoneSound = NOOP, unlockAudio, holdAudio, onReviewTurnChanges, onOpenDiff, onTurnFilesChange }: Props) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const completionNotificationsEnabled = session?.relation?.kind !== "subagent";
@@ -1396,7 +1457,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     agentPhase,
     isNew, editEntryId, handleEditContent, cancelEdit,
     sessionIdRef, scrollContainerRef, isNearBottomRef,
-    handleSend, handleDirectImageGeneration, abortDirectImageGeneration, handleAbort, handleFork, handleModelChange,
+    handleSend, handleRetry, handleDirectImageGeneration, abortDirectImageGeneration, handleAbort, handleFork, handleModelChange,
     retryLoadSession,
     handleCompact, handleSteer, handleFollowUp, handlePromptWithStreamingBehavior, handleAbortCompaction, dismissCompactError,
     handleRecallQueue, handleStopCommand,
@@ -1404,7 +1465,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     handleToolPresetChange, handleThinkingLevelChange, loadSlashCommands, loadArgumentCompletions,
     loadContext, isOlderPageRequested, activeLeafId, scrollToBottom, scrollToLatest, scrollToMessage, syncFollowAfterReflow,
   } = useAgentSession({
-    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onToolEnd, onAttentionNeeded: wrappedOnAttentionNeeded, onSessionCreated, onSessionForked: wrappedOnSessionForked,
+    session, initialHistory, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onToolEnd, onAttentionNeeded: wrappedOnAttentionNeeded, onSessionCreated, onSessionForked: wrappedOnSessionForked,
     modelsRefreshKey, chatInputRef: ownChatInputRef, onBranchDataChange: onBranchDataChange ? branchDataChange : undefined, onSystemPromptChange, onSystemToolsChange, onSystemInfoLoaderChange, onSessionStatsPanelOpen,
     deferInitialScroll: Boolean(pendingScrollRestore),
     isVisiblePane,
@@ -1911,7 +1972,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     if (!sentinel || !container) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries[0]?.isIntersecting) return;
+        if (!entries.at(-1)?.isIntersecting) return;
         triggerLoadEarlier();
       },
       { root: container, threshold: 0 }
@@ -1929,7 +1990,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     if (!sentinel || !container) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (!entries[0]?.isIntersecting || outlineJumpControllerRef.current) return;
+        if (!entries.at(-1)?.isIntersecting || outlineJumpControllerRef.current) return;
         pendingPrependScrollRef.current = null;
         setUnmountedNewerCount((current) => Math.max(0, current - MOUNT_WINDOW_SHIFT));
       },
@@ -1954,49 +2015,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     container.scrollTop = restoredTop;
     pendingPrependScrollRef.current = null;
   }, [historyCursor, messages.length, scrollContainerRef]);
-  // Push session stats up to AppShell for the top bar.
-  // Compare scalar fields to avoid loops from new object identity each render.
-  const statsKey = sessionStats
-    ? [
-      sessionStats.sessionId,
-      sessionStats.sessionFile ?? "",
-      sessionStats.sessionName ?? "",
-      sessionStats.userMessages,
-      sessionStats.assistantMessages,
-      sessionStats.toolCalls,
-      sessionStats.toolResults,
-      sessionStats.totalMessages,
-      sessionStats.tokens.input,
-      sessionStats.tokens.output,
-      sessionStats.tokens.cacheRead,
-      sessionStats.tokens.cacheWrite,
-      sessionStats.tokens.total,
-      sessionStats.cost ?? 0,
-      sessionStats.totalActiveMs ?? 0,
-      sessionStats.contextUsage?.percent ?? "null",
-      sessionStats.contextUsage?.contextWindow ?? "",
-      sessionStats.contextUsage?.tokens ?? "null",
-    ].join("|")
-    : null;
-  const sessionStatsRef = useRef(sessionStats);
-  sessionStatsRef.current = sessionStats;
   useEffect(() => {
-    if (loading) return;
-    onSessionStatsChange?.(sessionStatsRef.current);
-  }, [loading, statsKey, onSessionStatsChange]);
-  useEffect(() => () => { onSessionStatsChange?.(null); }, [onSessionStatsChange]);
+    if (!loading) onSessionStatsChange?.(sessionStats);
+  }, [loading, sessionStats, onSessionStatsChange]);
 
-  // Push context usage up to AppShell as well.
-  const ctxKey = contextUsage
-    ? `${contextUsage.percent ?? "null"}|${contextUsage.contextWindow}|${contextUsage.tokens ?? "null"}`
-    : null;
-  const contextUsageRef = useRef(contextUsage);
-  contextUsageRef.current = contextUsage;
-  useEffect(() => {
-    if (loading) return;
-    onContextUsageChange?.(contextUsageRef.current);
-  }, [ctxKey, loading, onContextUsageChange]);
-  useEffect(() => () => { onContextUsageChange?.(null); }, [onContextUsageChange]);
 
   // Images attach to the prompt. Other files go through the file explorer's
   // upload into the working directory, never replacing a file already there,
@@ -2020,6 +2042,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
 
   const messageCwd = session?.cwd ?? newSessionCwd ?? undefined;
+  const markdownSession = useMemo(() => ({ sessionId: session?.id ?? null, homeDir }), [session?.id, homeDir]);
   const turnFilesContext = useMemo(() => ({
     onOpenDiff: onOpenDiff ? (filePath: string) => onOpenDiff(filePath, messageCwd, session?.id ?? null) : undefined,
     onReview: onReviewTurnChanges && messageCwd ? () => onReviewTurnChanges(messageCwd) : undefined,
@@ -2067,7 +2090,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       const turnMessages = assistantMessages(messages, boundaryIdx + 1, hasAnswer ? finalAssistantIdx + 1 : endIdx);
       if (turnMessages.length) {
         const turnBlocks = turnMessages.flatMap((message) => message.content);
-        const writtenFiles = extractTurnWrittenFiles(turnBlocks, persistedToolResultsMap, messageCwd);
+        const writtenFiles = extractTurnWrittenFiles(turnBlocks, persistedToolResultsMap, messageCwd, homeDir);
         const activity = summarizeTurnActivity(turnMessages, persistedToolResultsMap);
         if (hasAnswer) {
           filesByIndex.set(finalAssistantIdx, writtenFiles);
@@ -2089,7 +2112,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       processTurnMetaByBoundary: processByBoundary,
       lastTurnFiles,
     };
-  }, [completedAssistantParts, groupBoundaries, messageCwd, messages, persistedToolResultsMap]);
+  }, [completedAssistantParts, groupBoundaries, homeDir, messageCwd, messages, persistedToolResultsMap]);
   useEffect(() => { onTurnFilesChange?.(lastTurnFiles, messageCwd ?? null); }, [lastTurnFiles, messageCwd, onTurnFilesChange]);
   const inputHistory = useMemo(() => {
     const seen = new Set<string>();
@@ -2228,6 +2251,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
     messagesRef: readonly AgentMessage[];
     toolResultsRef: ReadonlyMap<string, ToolResultMessage>;
     cwd: string | undefined;
+    homeDir: string | undefined;
     writtenFileCount: number;
     activity: TurnActivity;
   } | null>(null);
@@ -2245,6 +2269,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       && cached.messagesRef === messages
       && cached.toolResultsRef === persistedToolResultsMap
       && cached.cwd === messageCwd
+      && cached.homeDir === homeDir
       && cached.blocks.length === blocks.length
       && cached.blocks.every((block, i) => block === blocks[i])
     ) {
@@ -2259,10 +2284,12 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
       messagesRef: messages,
       toolResultsRef: persistedToolResultsMap,
       cwd: messageCwd,
+      homeDir,
       writtenFileCount: extractTurnWrittenFiles(
         turnMessages.flatMap((message) => message.content),
         persistedToolResultsMap,
         messageCwd,
+        homeDir,
       ).length,
       activity: summarizeTurnActivity(turnMessages, persistedToolResultsMap),
     };
@@ -2322,7 +2349,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const hasStreamingProcess = Boolean(streamingParts.processMessage);
   const searchEntryId = pendingSearchScroll?.entryId;
   const live = sessionBusy || streamState.isStreaming;
-  const { groups, lastBoundaryIdx, outlineTargetIndex } = useMemo(() => buildChatGroups({
+  const { groups, lastBoundaryIdx, lastAnswerIdx, outlineTargetIndex } = useMemo(() => buildChatGroups({
     messages, groupBoundaries, entryIds, completedAssistantParts, locateEntryId, live, hasStreamingProcess,
     searchEntryId, searchBlock, writtenFilesByAssistantIndex, routinesByAssistantIndex, persistedToolResultsMap,
   }), [messages, groupBoundaries, entryIds, completedAssistantParts, locateEntryId, live, hasStreamingProcess,
@@ -2441,6 +2468,17 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   const continuePrompt = session && !sessionEnded && !sessionBusy && !streamState.isStreaming && !isQueuedSubagent && lastMessage?.role === "assistant"
     ? (lastMessage.stopReason === "error" && !isAbortedAssistantError(lastMessage) ? t("chat.continuePromptError") : lastMessage.stopReason === "length" && hasAssistantAnswer(lastMessage) ? t("chat.continuePromptTruncated") : null)
     : null;
+  const retryId = continuePrompt && !isCompacting && !editEntryId && !sessionRunning && !extensionDialog
+    ? retryPromptId(messages, entryIds, lastBoundaryIdx) : undefined;
+  const onRetry = retryId ? () => {
+    keepTabOpen();
+    void handleRetry(retryId, async (message) => ({
+      value: getUserMessageText(message), images: await getUserMessageDraftImages(message),
+    }));
+  } : undefined;
+  // A split process message may no longer carry usage.
+  const truncatedWithRoom = lastMessage?.role === "assistant" && lastMessage.stopReason === "length"
+    && endedWithContextRoom(lastMessage, contextUsage?.contextWindow, displayModelValue);
   const recoverTruncation = Boolean(session && !sessionEnded && !sessionBusy && !streamState.isStreaming && !isQueuedSubagent
     && lastMessage?.role === "assistant" && lastMessage.stopReason === "length" && !hasAssistantAnswer(lastMessage));
   const handleContinue = useCallback((prompt: string) => { void handleChatSend(prompt); }, [handleChatSend]);
@@ -2613,7 +2651,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
   }
 
   return (
-    <MarkdownSessionContext.Provider value={session?.id ?? null}>
+    <MarkdownSessionContext.Provider value={markdownSession}>
     <MessageNoticeContext.Provider value={addNotice}>
     <TurnFilesContext.Provider value={turnFilesContext}>
     <div
@@ -2765,10 +2803,10 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                     turnTiming={options.turnTiming}
                     isProcess={options.isProcess}
                     steered={options.steered}
-                    // A provider error is kept on one side of a split message, but a truncation shows on both:
-                    // offer Continue once, under the answer.
-                    continuePrompt={idx === lastMessageIdx && !(options.isProcess && msg.role === "assistant" && msg.stopReason === "length" && completedAssistantParts[idx]?.answerMessage) ? continuePrompt ?? undefined : undefined}
+                    continuePrompt={idx === lastMessageIdx ? continuePrompt ?? undefined : undefined}
                     onContinue={handleContinue}
+                    onRetry={idx === lastMessageIdx && msg.role === "assistant" && getAssistantErrorMessage(msg) ? onRetry : undefined}
+                    suggestCompact={idx !== lastMessageIdx || !truncatedWithRoom}
                     onCompact={idx === lastMessageIdx && recoverTruncation ? handleCompact : undefined}
                     isCompacting={isCompacting}
                     compactError={idx === lastMessageIdx && recoverTruncation ? compactError : undefined}
@@ -2873,6 +2911,7 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                   <div
                     key={`process-group-${messageKeys[firstIdx]}`}
                     data-entry-id={streamingOnly ? undefined : entryIds[processStartIdx]}
+                    data-tail-process={endIdx === messages.length ? "" : undefined}
                   >
                     <ProcessDetailsGroup
                       messageCount={streamingOnly ? 1 : processViews.length}
@@ -2919,6 +2958,11 @@ export function ChatWindow({ session, searchTarget, onSearchTargetHandled, initi
                 </>
               );
             })()}
+            {!locateEntryId && !unmountedNewerCount && (
+              <TurnScrollAnchor key={messageKeys[lastBoundaryIdx]} content={messageContentRef} following={isNearBottomRef}
+                scrollToMessage={scrollToMessage} boundary={lastBoundaryIdx} answer={lastAnswerIdx}
+                streaming={Boolean(streamState.isStreaming && streamingParts.answerMessage)} />
+            )}
             {streamState.isStreaming && streamingParts.answerMessage && (
               <MessageView message={streamingParts.answerMessage} isStreaming toolResults={liveToolResultsMap} questionAnswers={questionState.answers} activeQuestionId={questionState.activeQuestionId} onAnswer={handleChatSend} cwd={messageCwd} onOpenFile={openFileFromSession} onOpenSession={onOpenSession} />
             )}

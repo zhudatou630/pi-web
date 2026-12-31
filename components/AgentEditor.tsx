@@ -8,7 +8,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { useConfirm } from "@/hooks/useConfirm";
 import { settingsUrls } from "@/lib/settings-cache";
 import type { ModelsData } from "@/lib/models-cache";
-import { subagentProfileSources } from "@/lib/subagent-profile-precedence";
+import { activeSubagentProfile, subagentProfileSources } from "@/lib/subagent-profile-precedence";
 import { THINKING_LEVELS as THINKING_LEVEL_VALUES, THINKING_LEVEL_LABELS } from "@/lib/thinking-levels";
 import type { SubagentProfile, SubagentScope, SubagentWritableScope } from "@/lib/subagents";
 import type { McpSettingsResponse } from "@/lib/api-types";
@@ -38,7 +38,7 @@ const THINKING_OPTIONS = ["", ...THINKING_LEVEL_VALUES] as const;
 
 export type EditableProfile = Omit<SubagentProfile, "scope" | "filePath">;
 /**
- * view: read-only (an invalid file, or an inherited definition on the Project page); edit: the agent's effective definition,
+ * view: read-only (an invalid file, or an inherited definition on the Project page); edit: the agent's configured definition,
  * where a built-in is saved as the user's global copy; create: a new global agent.
  */
 type EditorMode = "view" | "edit" | "create";
@@ -46,10 +46,10 @@ type EditorMode = "view" | "edit" | "create";
 /** What the user needs to know about where an agent comes from; storage layers stay hidden. */
 type ProfileTag = "modified" | "project" | null;
 
-export function profileTag([top, below]: readonly SubagentProfile[]): ProfileTag {
-  if (!top) return null;
-  if (top.scope === "project" || top.scope === "workspace") return "project";
-  return top.scope === "global" && !top.disableStub && below?.scope === "builtin" ? "modified" : null;
+export function profileTag(active: SubagentProfile | undefined, sources: readonly SubagentProfile[]): ProfileTag {
+  if (!active) return null;
+  if (active.scope === "project" || active.scope === "workspace") return "project";
+  return active.scope === "global" && !active.disableStub && sources.at(-1)?.scope === "builtin" ? "modified" : null;
 }
 
 /**
@@ -138,6 +138,7 @@ function Toggle({ checked, disabled, label, onChange }: { checked: boolean; disa
 export interface AgentEditorOptions {
   cwd: string;
   profiles: readonly SubagentProfile[];
+  projectResourcesLoaded: boolean;
   /** Refetch the profile list after a write. */
   refresh: () => Promise<SubagentProfile[]>;
   /** Something was written: the caller flags "reload to apply" and refreshes its sibling pages. */
@@ -153,13 +154,14 @@ export interface AgentEditorOptions {
 }
 
 /** Everything one agent's editor needs: which agent, the draft, and what Save/Delete/switch write. */
-export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, onGone }: AgentEditorOptions) {
+export function useAgentEditor({ cwd, profiles, projectResourcesLoaded, refresh, onChanged, fixedScope, onGone }: AgentEditorOptions) {
   const { t } = useI18n();
   const confirm = useConfirm();
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [draft, setDraft] = useState<EditableProfile>(EMPTY_PROFILE);
-  const [mode, setMode] = useState<EditorMode>("view");
+  const [formMode, setMode] = useState<EditorMode>("view");
   const [targetScope, setTargetScope] = useState<SubagentWritableScope>(fixedScope ?? "global");
+  const mode = targetScope === "global" || projectResourcesLoaded ? formMode : "view";
   const [baseline, setBaseline] = useState("");
   const [savedOk, setSavedOk] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -168,16 +170,18 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
   const saving = savingKey !== null;
   const toggling = togglingKey !== null;
 
-  // One agent per name. The highest-precedence file wins whole, matching pi-subagents.
+  // Show the configured file even when only the global definition is loaded.
   const sources = useMemo(
     () => selectedName ? subagentProfileSources(profiles, selectedName) : [],
     [profiles, selectedName],
   );
-  const effective = sources[0] ?? null;
+  const configured = sources[0];
+  const active = activeSubagentProfile(sources, projectResourcesLoaded);
+  const inactive = configured !== active;
   const shadowed = sources.slice(1);
-  const effectiveTag = profileTag(sources);
+  const effectiveTag = inactive ? null : profileTag(active, sources);
   /** A disable stub has no definition of its own, so show the one it hides. */
-  const shown = effective?.disableStub ? shadowed[0] ?? effective : effective;
+  const shown = configured?.disableStub ? shadowed[0] ?? configured : configured;
 
   const show = useCallback((list: readonly SubagentProfile[], name: string | null) => {
     setSelectedName(name);
@@ -239,29 +243,30 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
   const inherited = sources.length > 0 && editTarget(editOwner(sources)) === "global";
   // The Agents page can save an inherited definition as this project's own copy instead. Not while
   // this project has a stub: it must come off first, or the copy would silently replace it.
-  const projectStubbed = Boolean(effective?.disableStub && effective.scope !== "global");
-  const canPickScope = !fixedScope && (writing || (mode === "edit" && inherited && !projectStubbed));
+  const projectStubbed = Boolean(configured?.disableStub && configured.scope !== "global");
+  const canDuplicate = !fixedScope || projectResourcesLoaded;
+  const canPickScope = projectResourcesLoaded && !fixedScope && (writing || (mode === "edit" && inherited && !projectStubbed));
   const overriding = mode === "edit" && inherited && targetScope === "project";
   /** Save will write a new file (create, or a project copy of an inherited definition). */
   const pendingFile = writing || overriding;
   /** The Project page shows an inherited definition read-only until the user customizes it. */
-  const canCustomize = Boolean(fixedScope) && mode === "view" && inherited;
+  const canCustomize = projectResourcesLoaded && Boolean(fixedScope) && mode === "view" && inherited;
   const dirty = pendingFile || formSnapshot(draft) !== baseline;
   // Only a real file has a path worth showing; a built-in or a disable stub is just "the default".
   const displayedPath = pendingFile
     ? targetScope === "global"
       ? `~/.pi/agent/agents/${draft.name || "…"}.md`
       : `./.pi/agents/${draft.name || "…"}.md`
-    : effective && !effective.disableStub
-      ? displayProfilePath(effective, cwd)
+    : configured && !configured.disableStub
+      ? displayProfilePath(configured, cwd)
       : null;
-  const fullPath = pendingFile ? displayedPath : effective?.filePath ?? displayedPath;
+  const fullPath = pendingFile ? displayedPath : configured?.filePath ?? displayedPath;
   /** This project keeps its own copy of an agent that also exists globally (or as a built-in). */
-  const followsOwnCopy = !writing && effective?.scope === "project" && !effective.disableStub && shadowed.length > 0;
-  const removable = !writing && effective != null && isWritableScope(effective.scope) && !effective.disableStub
-    && (!fixedScope || effective.scope === fixedScope);
+  const followsOwnCopy = !writing && !inactive && configured?.scope === "project" && !configured.disableStub && shadowed.length > 0;
+  const removable = !writing && !inactive && configured != null && isWritableScope(configured.scope) && !configured.disableStub
+    && (!fixedScope || configured.scope === fixedScope);
   /** On the Project page the switch is availability here; with nothing of this project's own it cannot turn a globally-off agent on. */
-  const enableBlocked = Boolean(fixedScope) && effective != null && !effective.enabled && effective.scope !== "project";
+  const enableBlocked = inactive || Boolean(fixedScope && (!projectResourcesLoaded || (active && !active.enabled && active.scope !== "project")));
 
   const update = <K extends keyof EditableProfile>(key: K, value: EditableProfile[K]) => {
     setDraft((current) => ({ ...current, [key]: value }));
@@ -273,6 +278,7 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
   };
 
   const save = async () => {
+    if (!editing) return;
     if (mode === "create" && profiles.some((profile) => profile.name.toLowerCase() === draft.name.trim().toLowerCase())) {
       setError(t("agents.nameExists", { name: draft.name.trim() }));
       return;
@@ -293,18 +299,18 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
   };
 
   const remove = async () => {
-    if (!effective || !shown || !isWritableScope(effective.scope)) return;
+    if (!configured || !shown || !isWritableScope(configured.scope)) return;
     const fallback = shadowed[0];
     const message = !fallback
       ? t("agents.deleteConfirm", { name: shown.displayName })
-      : effective.scope !== "project" && fallback.scope === "builtin"
+      : configured.scope !== "project" && fallback.scope === "builtin"
         ? t("agents.restoreDefaultConfirm", { name: shown.displayName })
         : t("agents.restoreGlobalConfirm", { name: shown.displayName });
-    const confirmLabel = !fallback ? t("i18n.delete") : effective.scope !== "project" && fallback.scope === "builtin" ? t("agents.restoreDefault") : t("agents.restoreGlobal");
+    const confirmLabel = !fallback ? t("i18n.delete") : configured.scope !== "project" && fallback.scope === "builtin" ? t("agents.restoreDefault") : t("agents.restoreGlobal");
     if (!(await confirm(message, { danger: true, confirmLabel }))) return;
     await runSave(true, async () => {
-      await requestJson("/api/subagents/profiles", "DELETE", { cwd, scope: effective.scope, name: effective.name });
-      await afterChange(fallback ? effective.name : undefined);
+      await requestJson("/api/subagents/profiles", "DELETE", { cwd, scope: configured.scope, name: configured.name });
+      await afterChange(fallback ? configured.name : undefined);
       if (!fallback) onGone?.();
     });
   };
@@ -323,13 +329,13 @@ export function useAgentEditor({ cwd, profiles, refresh, onChanged, fixedScope, 
       update("enabled", enabled);
       return;
     }
-    if (effective) await setEnabled(effective.name, enabled);
+    if (configured) await setEnabled(configured.name, enabled);
   };
 
   return {
     cwd, fixedScope, mode, draft, targetScope, error, saving, savedOk, toggling,
-    effective, shadowed, shown, effectiveTag,
-    writing, editing, disabled, canPickScope, overriding, pendingFile, canCustomize, dirty,
+    configured, active, inactive, shadowed, shown, effectiveTag,
+    writing, editing, disabled, canPickScope, overriding, pendingFile, canCustomize, canDuplicate, dirty,
     displayedPath, fullPath, followsOwnCopy, removable, enableBlocked,
     setTargetScope, setError, update, open, show, beginCreate, beginDuplicate, beginCustomize,
     save, remove, setEnabled, toggleEnabled,
@@ -370,7 +376,7 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
   const models = useModelOptions(editor.cwd);
   const mcpServerNames = useMcpServerNames(editor.cwd);
   const {
-    draft, mode, effective, shadowed, shown, effectiveTag, writing, disabled, saving, toggling,
+    draft, mode, configured, active, inactive, shadowed, shown, effectiveTag, writing, disabled, saving, toggling,
     canPickScope, overriding, pendingFile, displayedPath, fullPath, followsOwnCopy, removable, fixedScope, update,
   } = editor;
   const modelSelectorOptions = useMemo(() => models.options.map((model) => ({
@@ -379,7 +385,7 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
     name: model.name,
     modelOrder: model.modelOrder,
   })), [models.options]);
-  if (!effective && mode !== "create") return <ConfigEmptyState>{t("agents.empty")}</ConfigEmptyState>;
+  if (!configured && mode !== "create") return <ConfigEmptyState>{t("agents.empty")}</ConfigEmptyState>;
 
   const selectedModelAvailable = !draft.model || models.options.some((model) => `${model.provider}/${model.id}` === draft.model);
   const selectedModel = (() => {
@@ -390,12 +396,12 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
       : { provider: draft.model.slice(0, separator), modelId: draft.model.slice(separator + 1) };
   })();
   const profileTitle = mode === "create" ? t("agents.new") : draft.displayName || draft.name;
-  const definitionScope = effective?.disableStub ? shadowed[0]?.scope : effective?.scope;
+  const definitionScope = configured?.disableStub ? shadowed[0]?.scope : configured?.scope;
   const projectDefinition = overriding || (writing ? editor.targetScope !== "global" : definitionScope === "project" || definitionScope === "workspace");
-  const projectStubbed = !writing && effective?.disableStub && effective.scope !== "global";
+  const projectStubbed = !writing && configured?.disableStub && configured.scope !== "global";
   const projectScoped = Boolean(projectDefinition || fixedScope || projectStubbed);
   const restoresDefault = shadowed[0]?.scope === "builtin";
-  const enabledChecked = pendingFile ? draft.enabled : Boolean(effective?.enabled);
+  const enabledChecked = pendingFile ? draft.enabled : Boolean(active?.enabled);
   const toolOptions = agentToolOptions(draft.tools, shown?.tools);
   const selectedServers = draft.mcpServers ?? [];
   const allServers = selectedServers.includes("*");
@@ -413,7 +419,8 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
               {effectiveTag === "modified" ? t("agents.tag.modified") : t("agents.tag.project")}
             </span>
           )}
-          {projectStubbed && <span className="settings-row-status">{t("agents.stubNote")}</span>}
+          {inactive && <span className="settings-row-status">{t("trust.resourcesNotLoaded")}</span>}
+          {projectStubbed && !inactive && <span className="settings-row-status">{t("agents.stubNote")}</span>}
           {displayedPath && <span title={fullPath ?? undefined} className="config-detail-path">{displayedPath}</span>}
         </>
       )}
@@ -438,8 +445,8 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
           projectPath={projectScoped ? editor.cwd : undefined}
           checked={enabledChecked}
           overridden={projectScoped ? Boolean(effectiveTag === "project") : undefined}
-          onReset={!pendingFile && effective?.scope === "project" && shadowed.length > 0 ? () => void editor.remove() : undefined}
-          disabled={saving || toggling || (!writing && Boolean(effective?.configurationError)) || (!pendingFile && editor.enableBlocked)}
+          onReset={!pendingFile && configured?.scope === "project" && shadowed.length > 0 ? () => void editor.remove() : undefined}
+          disabled={saving || toggling || (!writing && Boolean(configured?.configurationError)) || (!pendingFile && editor.enableBlocked)}
           onChange={(value) => void editor.toggleEnabled(value)}
         />
       </SettingsGroup>
@@ -549,7 +556,7 @@ export function AgentDetail({ editor }: { editor: AgentEditor }) {
       {shown && !writing && (
         <SettingsGroup>
           <SettingsRow label={t("agents.duplicate")}>
-            <ConfigButton size="small" onClick={editor.beginDuplicate} disabled={saving || toggling}>{t("agents.duplicate")}</ConfigButton>
+            <ConfigButton size="small" onClick={editor.beginDuplicate} disabled={!editor.canDuplicate || saving || toggling}>{t("agents.duplicate")}</ConfigButton>
           </SettingsRow>
           {removable && !followsOwnCopy && (
             <SettingsRow

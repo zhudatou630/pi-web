@@ -21,6 +21,27 @@ after(() => {
 const patch = (body) => PATCH(jsonReq("/api/skills", "PATCH", body));
 const get = (cwd) => GET(jsonReq(`/api/skills?${new URLSearchParams({ cwd })}`, "GET"));
 
+test("skill search ranks exact API counts before formatting rounded labels", async (t) => {
+  const { POST } = await jiti.import("./search/route.ts");
+  t.mock.method(globalThis, "fetch", async () => Response.json({ skills: [
+    { source: "owner/repo", name: "low", installs: 1151 },
+    { source: "owner/repo", name: "high", installs: 1249 },
+  ] }));
+  const { results } = await (await POST(jsonReq("/api/skills/search", "POST", { query: "test" }))).json();
+  assert.deepEqual(results.map((r) => [r.package, r.installs]), [["owner/repo@high", "1.2K installs"], ["owner/repo@low", "1.2K installs"]]);
+});
+
+test("skill search ranks CLI counts including commas and singular installs", async (t) => {
+  const mock = join(makeTempDir(t), "npx.mjs");
+  const stdout = ["owner/repo@one  1 install", "owner/repo@many  1.2K installs", "owner/repo@most  1,234 installs"].join("\n");
+  await writeFile(mock, `export async function runNpx() { return { stdout: ${JSON.stringify(stdout)}, stderr: "" }; }`);
+  const cli = makeJiti(import.meta.url, { tsconfigPaths: false, moduleCache: false, alias: { "@/lib/npx": mock, "@": process.cwd() } });
+  const { POST } = await cli.import("./search/route.ts");
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  const { results } = await (await POST(jsonReq("/api/skills/search", "POST", { query: "test" }))).json();
+  assert.deepEqual(results.map((r) => r.installs), ["1,234 installs", "1.2K installs", "1 install"]);
+});
+
 test("PATCH /api/skills requires cwd", async () => {
   const response = await patch({ filePath: "/tmp/SKILL.md", disableModelInvocation: true });
   assert.equal(response.status, 400);

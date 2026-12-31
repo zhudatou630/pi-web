@@ -128,7 +128,16 @@ async function* readLines(stream: AsyncIterable<string>): AsyncGenerator<string>
   if (pending) yield pending;
 }
 
-const LINE_LINK_RE = /^\{[^\n]{0,220}?"id":"([^"]+)","parentId":(?:"([^"]+)"|(null))/;
+// Only Pi's compact entry prefix: nested links and escaped ids need JSON.parse.
+const LINE_LINK_RE = /^\{"type":"([^"\\]+)","id":"([^"\\]+)","parentId":(?:"([^"\\]+)"|null)(?:,"timestamp":"[^"\\]+")?,/;
+
+function hasNoSearchableText(line: string, offset: number): boolean {
+  if (!line.endsWith("}}")) return false;
+  if (line.startsWith('"message":{"role":"toolResult"', offset)) return true;
+  // A text block may follow a tool call. Escaped keys or values are ambiguous.
+  return line.startsWith('"message":{"role":"assistant","content":[', offset)
+    && !/"type"\s*:\s*"text"/.test(line) && !line.includes("\\u");
+}
 
 function stripForkTitleEnvelope(title: string): string {
   return title.replace(/^(?:Fork: |分叉：)/, "").replace(/ · [0-9a-f]{4}$/, "");
@@ -381,9 +390,10 @@ export async function searchSessionContents(
             response.truncated = true;
             break;
           }
-          if (!ownText && !line.includes(SIDE_CHAT_TYPE)) {
-            const m = LINE_LINK_RE.exec(line);
-            if (m) trackLink(m[1], m[3] === "null" ? null : m[2]);
+          const link = LINE_LINK_RE.exec(line);
+          if (link && ((!ownText && link[1] !== "custom_message")
+            || (link[1] === "message" && hasNoSearchableText(line, link[0].length)))) {
+            trackLink(link[2], link[3] ?? null);
             continue;
           }
           let entry;

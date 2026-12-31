@@ -236,6 +236,70 @@ test("cross-site PDF navigation keeps file authorization and script-free respons
   assert.equal((await read(path.join(root, "escape", "Paper.PDF"))).status, 403);
 });
 
+test("only a live assistant can authorize a streamed file; misses fall back to the session on disk", async (t) => {
+  const sessionId = "550e8400-e29b-41d4-a716-446655440002";
+  const sessions = path.join(process.env.PI_CODING_AGENT_DIR, "sessions", "fixture");
+  fs.mkdirSync(sessions, { recursive: true });
+  t.mock.method(os, "homedir", () => "/home/alex");
+  const cwd = "/home/shared/project";
+  const sessionFile = path.join(sessions, "2026-01-01_" + sessionId + ".jsonl");
+  const header = [
+    { type: "session", version: 3, id: sessionId, timestamp: "2026-01-01T00:00:00.000Z", cwd },
+    { type: "message", id: "m1", parentId: null, message: { role: "user", content: "[notes](~/notes.md#L1C2)" } },
+  ].map(JSON.stringify).join("\n") + "\n";
+  fs.writeFileSync(sessionFile, header);
+  const live = { cwd, isAlive: () => true, streamingMessage: {
+    role: "assistant", content: [{ type: "text", text: "![shot](~/my%20shot.png) [log](sandbox:/tmp/log.txt)" }],
+  } };
+  const previous = globalThis.__piSessions;
+  globalThis.__piSessions = new Map([[sessionId, live], ["invalid", live]]);
+  t.after(() => { globalThis.__piSessions = previous; });
+  const references = (file) => isFilePathReferencedBySession(file, sessionId);
+  assert.equal(await isFilePathReferencedBySession("/tmp/log.txt", "invalid"), false);
+  assert.equal(await references("/tmp/log.txt"), true);
+  assert.equal(await references("/home/alex/my shot.png"), true);
+  assert.equal(await references("/home/shared/my shot.png"), false);
+  assert.equal(await references("/home/shared/notes.md"), false);
+  assert.equal(await references("/home/alex/notes.md"), true);
+  live.streamingMessage.role = "toolResult";
+  assert.equal(await references("/tmp/log.txt"), false);
+  live.streamingMessage.role = "assistant";
+  live.isAlive = () => false;
+  assert.equal(await references("/tmp/log.txt"), false);
+  assert.equal(await references("/home/alex/notes.md"), true);
+
+  for (const [reference, name] of [
+    ["[notes](~/Project Reports/notes.md)", "Project Reports/notes.md"],
+    ["[copy](~/./.env%20backup)", ".env backup"],
+    ["[copy](~/.env%20backup)", ".env backup"],
+    ["[copy](~/.env备份)", ".env备份"],
+    ["[copy](<~/.env backup (2)>)", ".env backup (2)"],
+    ["[copy](~/.env(old(1)))", ".env(old(1))"],
+    ["~/.env backup", ".env backup"],
+    ["~/.env备份", ".env备份"],
+    ["~/.env's backup", ".env's backup"],
+    ['"~/.env\'s backup"', ".env's backup"],
+    ['~/.env"backup', '.env"backup'],
+    [{ type: "toolCall", id: "r1", name: "read", arguments: { path: "~/.env:123" } }, ".env:123"],
+    [{
+      type: "toolCall", id: "m1", name: "agy_tool",
+      arguments: { title: "move", kind: "move", source: "~/.env:123", destination: "~/.env:123", path: "~/.env:123" },
+    }, ".env:123"],
+  ]) {
+    const block = typeof reference === "string" ? { type: "text", text: reference } : reference;
+    const message = { role: "assistant", content: [block] };
+    const entry = JSON.stringify({ type: "message", id: "m2", parentId: "m1", message });
+    for (const streaming of [true, false]) {
+      live.isAlive = () => streaming;
+      live.streamingMessage = message;
+      fs.writeFileSync(sessionFile, streaming ? header : header + entry + "\n");
+      const label = (streaming ? "live: " : "disk: ") + JSON.stringify(reference);
+      assert.equal(await references("/home/alex/.env"), false, label);
+      assert.equal(await references("/home/alex/" + name), true, label);
+    }
+  }
+});
+
 test("files and file-index refuse traversal, including the session-reference exception", async () => {
   const root = fixture();
   const outside = fs.mkdtempSync(path.join(base, "outside-"));

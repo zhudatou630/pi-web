@@ -8,7 +8,7 @@ import { jiti, jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
 // SSR assertions use markup, not the browser-only CSS module.
 const css = registerHooks({ load: (url, context, next) => url.endsWith("/ChatMinimap.module.css")
   ? { shortCircuit: true, format: "module", source: "export default {}" } : next(url, context) });
-const { buildChatGroups, getChatMountRange, beginLocate, formatLocateError, uploadChatDrop, pickedFileItems,
+const { buildChatGroups, retryPromptId, getChatMountRange, endedWithContextRoom, beginLocate, formatLocateError, uploadChatDrop, pickedFileItems,
   liveProcessSummary, latchedLiveProcessSummary, NewSessionCwdControl, NoticeShelf, noticeHoldHandlers, ChatWindow } = await jitiJsx.import("@/components/ChatWindow.tsx").finally(() => css.deregister());
 const { I18nProvider } = await jitiJsx.import("@/hooks/useI18n");
 const { partitionAssistantMessage, getMessageGroupBoundaries, isWaitingReply } = await jiti.import("@/lib/message-display.ts");
@@ -149,6 +149,29 @@ function plan(messages, { live = false, streaming = false, waiting = false, loca
   return { groups, range, outlineTargetIndex, mounted: groups.slice(range.startIndex, range.endIndex) };
 }
 
+test("auto-fold anchors the visible answer from its end, falling back only for visible steps", async () => {
+  const { captureAnswerAnchor } = await jiti.import("@/lib/chat-reading-anchor.ts");
+  const box = (top, bottom) => ({ getBoundingClientRect: () => ({ top, bottom }) });
+  const viewport = box(100, 500);
+  const reply = (...blocks) => ({ querySelectorAll: () => blocks });
+  assert.deepEqual(captureAnswerAnchor(viewport, reply(box(30, 600), box(600, 700)), null), { fromEnd: 2, offset: -70 });
+  assert.deepEqual(captureAnswerAnchor(viewport, reply(box(300, 700)), box(50, 300)), { fromEnd: 1, offset: 200 });
+  assert.deepEqual(captureAnswerAnchor(viewport, null, box(50, 350)), { steps: true });
+  assert.equal(captureAnswerAnchor(viewport, null, box(501, 700)), null);
+});
+
+test("only the last failed prompt with a saved id and no tool steps can be retried", () => {
+  const failed = { ...answer, stopReason: "error", errorMessage: "503" };
+  const call = batch(tool("write", "write"));
+  assert.equal(retryPromptId([user, call, result("write"), user, failed], ["u", "a", "r", "next"], 3), "next");
+  assert.equal(retryPromptId([user, failed], [], 0), undefined);
+  for (const tail of [[failed, user, failed], [answer], [{ ...failed, stopReason: "length" }],
+    [{ ...failed, errorMessage: "Request was aborted" }], [call, failed], [result("write"), failed],
+    [{ role: "bashExecution" }, failed]]) {
+    assert.equal(retryPromptId([user, ...tail], ["u"], 0), undefined);
+  }
+});
+
 test("hidden rows do not consume mounted slots or change the IDs of real rows", () => {
   const tail = Array.from({ length: 60 }, hidden);
   for (const [messages, expected] of [[[user, answer, ...tail], [0, 1]], [[...tail, user, ...tail], [60]]]) {
@@ -202,6 +225,24 @@ test("extension wakeups keep completion and shell outside Steps and time only th
     assert.deepEqual(groups.slice(2, fold).map(({ idx }) => stretch[idx - 2]), stretch.filter((msg) => msg !== wakeup));
     assert.deepEqual(groups[fold].processMessages.map(({ idx }) => idx), [5]);
     assert.equal(groups[fold + 1].options.turnDurationSeconds, 2);
+  }
+});
+
+test("truncation rules out compaction only with room in the reply model's window", () => {
+  const active = { provider: "p", modelId: "m" };
+  const reply = { role: "assistant", provider: "p", model: "m", stopReason: "length",
+    content: [{ type: "thinking", thinking: "reasoning" }], usage: { totalTokens: 8_192 } };
+  assert.equal(endedWithContextRoom(reply, 16_384, active), false);
+  assert.equal(endedWithContextRoom(reply, 16_385, active), true);
+  const usage = { input: 10_000, output: 10_000, cacheRead: 50_000, cacheWrite: 10_000 };
+  assert.equal(endedWithContextRoom({ ...reply, usage }, 100_000, active), false);
+  assert.equal(endedWithContextRoom({ ...reply, usage: { ...usage, totalTokens: 79_999 } }, 100_000, active), true);
+  for (const model of [{ ...active, provider: "other" }, { ...active, modelId: "other" }]) {
+    assert.equal(endedWithContextRoom(reply, 100_000, model), false);
+  }
+  for (const window of [undefined, 0, -1]) assert.equal(endedWithContextRoom(reply, window, active), false);
+  for (const usage of [undefined, { totalTokens: 0 }]) {
+    assert.equal(endedWithContextRoom({ ...reply, usage }, 100_000, active), false);
   }
 });
 

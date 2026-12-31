@@ -47,6 +47,20 @@ export interface TextareaEdit {
   selectionEnd: number;
 }
 
+/** Chrome types multi-line insertText line by line. Safari drops a final LF from insertHTML. */
+export function prepareTextareaEdit(value: string, { start, end, text }: TextareaEdit) {
+  // Leave shared empty lines outside the replacement so even long selections can use HTML.
+  while (end > start && value[end - 1] === "\n" && text.endsWith("\n")) {
+    end--;
+    text = text.slice(0, -1);
+  }
+  if (start === end && !text) return null; // A collapsed delete would erase the previous character.
+  const html = text.includes("\n") && !text.endsWith("\n")
+    ? text.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+    : null;
+  return { start, end, text, html };
+}
+
 function outdentLine(line: string, unit: string): string {
   if (line.startsWith(unit)) return line.slice(unit.length);
   if (line.startsWith("\t")) return line.slice(1);

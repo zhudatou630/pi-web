@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { jitiJsx } from "../lib/__fixtures__/test-helpers.mjs";
+import * as hooks from "../hooks/__fixtures__/react-hook-shim.mjs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -8,7 +9,7 @@ const {
   ChatInput, buildSlashCommandLayout, canRecoverNativePaste, composerKeyIntent, focusTextareaEnd, measureComposerTextarea, moveListboxIndex,
   selectPromptImageFiles, scrollTextareaCaretIntoView, ModelErrorBanner, ModelScopeWarningBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming,
   compressImageFile, filterSlashCommands, getSlashArgumentTarget, isCurrentSlashArgumentSnapshot, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages,
-  isExactSlashCommand, modelSupportsImageInput, pastedFiles, prependImageMentions, transcriptPageStep, readPromptImageFile, replaceLinksWithMarkdown, shouldCompressImageFile,
+  isExactSlashCommand, modelSupportsImageInput, pastedFiles, prependImageMentions, transcriptPageStep, readPromptImageFile, readPromptImageFiles, replaceLinksWithMarkdown, shouldCompressImageFile,
 } = await jitiJsx.import("@/components/ChatInput.tsx");
 const { BranchTreeList } = await jitiJsx.import("@/components/BranchNavigator.tsx");
 const { ModelSelector } = await jitiJsx.import("@/components/ModelSelector.tsx");
@@ -69,6 +70,43 @@ test("slash argument replies are stale after an edit, selection, draft switch, I
   assert.equal(current(textarea, "draft-a", true), false);
   controller.abort();
   assert.equal(current(), false);
+});
+
+test("bare addresses keep native paste, even when the browser normalizes the href", () => {
+  const link = (label, href, occurrence = 0) => ({ label, href, occurrence });
+  const url = "https://example.com";
+  assert.equal(replaceLinksWithMarkdown(url, [link(url, url)]), null);
+  assert.equal(replaceLinksWithMarkdown(`See ${url}`, [link(url, `${url}/`)]), null);
+  assert.equal(replaceLinksWithMarkdown("me@example.com", [link("me@example.com", "mailto:me@example.com")]), null);
+  assert.equal(
+    replaceLinksWithMarkdown(`${url} [docs] ${url}`, [
+      link(url, `${url}/`), link("[docs]", `${url}/a_(b)`), link(url, `${url}/other`, 1),
+    ]),
+    `${url} [\\[docs\\]](${url}/a_\\(b\\)) [${url}](${url}/other)`,
+  );
+});
+
+test("text drops stay native; files from the fallback list and folders are intercepted", async (t) => {
+  const { useDragDrop } = await jitiJsx.import("@/hooks/useDragDrop.ts");
+  for (const name of ["useState", "useRef", "useCallback"]) t.mock.method(React, name, hooks[name]);
+  const drops = [];
+  const view = hooks.renderHook(() => useDragDrop((items) => drops.push(items)));
+  const preventDefault = t.mock.fn();
+  const text = { kind: "string", type: "text/plain" };
+  const file = new File(["hello"], "hello.txt");
+  const entry = { isDirectory: true };
+  const folder = { kind: "file", webkitGetAsEntry: () => entry };
+  view.result.handleDragEnter({ dataTransfer: { items: [folder] }, preventDefault: noop });
+  view.flush();
+  assert.equal(view.result.isDragOver, true);
+  view.result.handleDrop({ dataTransfer: { items: [text], files: [] }, preventDefault });
+  view.flush();
+  assert.equal(view.result.isDragOver, false);
+  assert.equal(preventDefault.mock.callCount(), 0);
+  view.result.handleDrop({ dataTransfer: { items: [text], files: [file] }, preventDefault });
+  view.result.handleDrop({ dataTransfer: { items: [folder], files: [] }, preventDefault });
+  assert.equal(preventDefault.mock.callCount(), 2);
+  assert.deepEqual(drops, [[{ kind: "file", file }], [{ kind: "folder", entry }]]);
 });
 
 test("preserves pasted HTML links as Markdown without changing plain text layout", () => {
@@ -432,6 +470,28 @@ test("renders the shared field model selector as a disabled gray control", () =>
 test("caps an upward menu to the visible space above its anchor", () => {
   assert.equal(getUpwardMenuMaxHeight(343, 36), 299);
   assert.equal(getUpwardMenuMaxHeight(40, 36), 0);
+});
+
+test("failed and aborted image reads leave successful attachments in input order", async (t) => {
+  const readers = [];
+  const original = globalThis.FileReader;
+  t.after(() => { globalThis.FileReader = original; });
+  globalThis.FileReader = class { readAsDataURL() { readers.push(this); } };
+  const files = ["a.png", "b.png", "c.png", "d.png"].map((name) => new File([name], name, { type: "image/png" }));
+  const batch = readPromptImageFiles(files);
+  readers[3].result = "data:image/png;base64,ZA==";
+  readers[3].onload();
+  readers[2].onabort();
+  readers[1].onerror();
+  readers[0].result = "data:image/png;base64,YQ==";
+  readers[0].onload();
+  assert.deepEqual(await batch, {
+    images: [
+      { file: files[0], image: { data: "YQ==", mimeType: "image/png" } },
+      { file: files[3], image: { data: "ZA==", mimeType: "image/png" } },
+    ],
+    failed: ["b.png", "c.png"],
+  });
 });
 
 test("prompt attachments preserve original bytes unless they reach pi's encoded-byte ceiling", async () => {

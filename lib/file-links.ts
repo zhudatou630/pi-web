@@ -24,11 +24,17 @@ function safeDecode(value: string): string {
   }
 }
 
+function isWindowsPath(filePath?: string): boolean {
+  return !!filePath && (/^[a-zA-Z]:[\\/]/.test(filePath) || filePath.startsWith("\\\\"));
+}
+
 function normalizeFilePathSlashes(filePath: string): string {
-  if (/^[a-zA-Z]:[\\/]/.test(filePath) || filePath.startsWith("\\\\")) {
-    return filePath.replace(/\\/g, "/");
-  }
-  return filePath;
+  return isWindowsPath(filePath) ? filePath.replace(/\\/g, "/") : filePath;
+}
+
+function expandHomePath(path: string, homeDir?: string, baseDir?: string): string | null {
+  if (path !== "~" && !path.startsWith("~/") && !(path.startsWith("~\\") && isWindowsPath(homeDir || baseDir))) return path;
+  return homeDir ? homeDir + path.slice(1) : null;
 }
 
 // Shell drive notation is meaningful only with a drive-letter cwd, not a POSIX/UNC cwd.
@@ -48,7 +54,7 @@ export function lineRangeFromHref(href: string | undefined) {
   let match = lineSuffix.exec(safeDecode(href.split(/[?#]/, 1)[0].trim()));
   if (!match && href.includes("#")) {
     const fragment = href.slice(href.indexOf("#") + 1);
-    match = /^L(\d+)(?:-L?(\d+))?$/i.exec(safeDecode(fragment.trim()));
+    match = /^L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(safeDecode(fragment.trim()));
   }
   if (!match) return undefined;
   const start = Number(match[1]);
@@ -110,6 +116,7 @@ function fileUrlToPath(href: string): string | null {
 export function resolveLocalFileHref(
   href: string | undefined,
   baseDir?: string,
+  homeDir?: string,
 ): string | null {
   if (!href) return null;
 
@@ -119,7 +126,8 @@ export function resolveLocalFileHref(
   if (!cleanHref) return null;
 
   let candidate: string | null = null;
-  const decodedHref = safeDecode(cleanHref);
+  const decodedHref = expandHomePath(safeDecode(cleanHref), homeDir, baseDir);
+  if (!decodedHref) return null;
   const isBackslashUncPath = decodedHref.startsWith("\\\\");
   const normalizedHref = stripLineSuffix(normalizeShellDrivePath(normalizeFilePathSlashes(decodedHref), baseDir));
   const lowerHref = normalizedHref.toLowerCase();
@@ -167,14 +175,14 @@ export function pdfPageFromHref(href: string | undefined): number | null {
 }
 
 /** Resolve a filesystem path without applying URL or source-location syntax. */
-export function resolveLocalFilePath(filePath: string | undefined, baseDir?: string): string | null {
+export function resolveLocalFilePath(filePath: string | undefined, baseDir?: string, homeDir?: string): string | null {
   if (!filePath) return null;
 
-  const windowsStyle = /^[a-zA-Z]:[\\/]/.test(filePath) ||
-    filePath.startsWith("\\\\") ||
-    (baseDir !== undefined && (/^[a-zA-Z]:[\\/]/.test(baseDir) || baseDir.startsWith("\\\\")));
+  const expandedPath = expandHomePath(filePath, homeDir, baseDir);
+  if (!expandedPath) return null;
+  const windowsStyle = isWindowsPath(expandedPath) || isWindowsPath(baseDir);
   const normalizeSlashes = (value: string) => windowsStyle ? value.replace(/\\/g, "/") : value;
-  const normalizedPath = normalizeShellDrivePath(normalizeSlashes(filePath), baseDir);
+  const normalizedPath = normalizeShellDrivePath(normalizeSlashes(expandedPath), baseDir);
   const normalizedBase = baseDir ? normalizeSlashes(baseDir).replace(/\/+$/, "") : undefined;
 
   const isDriveAbsolute = /^[a-zA-Z]:\//.test(normalizedPath);
