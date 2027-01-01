@@ -43,7 +43,7 @@ import {
 } from "@/lib/chat-outline-jump";
 import { AgyTodoChecklist, getModelDisplayName, hasAssistantAnswer, MessageNoticeContext, MessageView } from "./MessageView";
 import { MarkdownBody, MarkdownSessionContext } from "./MarkdownBody";
-import { ChatInput, getUserMessageDraftImages, getUserMessageText, type ChatInputHandle } from "./ChatInput";
+import { ChatInput, getUserMessageDraftImages, getUserMessageText, subscribeMenuMaxHeight, type ChatInputHandle } from "./ChatInput";
 import { DirectoryPicker } from "./DirectoryPicker";
 import { isModalDialogOpen } from "./ModalDialog";
 import { MenuCheck } from "./MenuCheck";
@@ -289,6 +289,11 @@ export function NewSessionCwdControl({
   const branchTriggerRef = useRef<HTMLButtonElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const branchMenuRef = useRef<HTMLDivElement>(null);
+  const [menuMaxHeight, setMenuMaxHeight] = useState<number>();
+  useLayoutEffect(() => {
+    const menu = (menuOpen ? projectMenuRef : branchMenuRef).current;
+    if (menu) return subscribeMenuMaxHeight(menu, setMenuMaxHeight, placement);
+  }, [menuOpen, branchMenuOpen, placement]);
   const focusMenuOnOpenRef = useRef(false);
   const focusNewWorktreeRef = useRef(false);
   const closeMenus = useCallback(() => {
@@ -347,9 +352,10 @@ export function NewSessionCwdControl({
   const mainWorktree = worktrees.find((w) => w.isMain);
   const linkedWorktrees = worktrees.filter((w) => !w.isMain);
   const mainBranch = mainWorktree?.branch ?? t("sidebar.main");
-  const menuPosition: CSSProperties = placement === "above"
-    ? { bottom: "calc(100% + 6px)", right: 0 }
-    : { top: "calc(100% + 4px)", left: 0 };
+  const menuPosition: CSSProperties = {
+    maxHeight: menuMaxHeight,
+    ...(placement === "above" ? { bottom: "calc(100% + 6px)", right: 0 } : { top: "calc(100% + 4px)", left: 0 }),
+  };
   const runMenuAction = async (action: () => Promise<void>) => {
     setBusy(true);
     setMenuError(null);
@@ -429,7 +435,7 @@ export function NewSessionCwdControl({
             className="menu-surface new-session-pick-menu"
             style={menuPosition}
           >
-            <div style={{ maxHeight: 280, overflowY: "auto", scrollbarWidth: "none" }}>
+            <div className="new-session-pick-list">
               {projectPaths.map((path) => {
                 const isSelected = path === cwd || Boolean(activeWorktree?.projectRoot && path === activeWorktree.projectRoot);
                 return (
@@ -501,7 +507,7 @@ export function NewSessionCwdControl({
             >
               {/* One flat list of checkouts by branch. Every row ends in the same slot: the check, or the
                   remove action over it on hover (always on touch, except the current row). */}
-              <div style={{ maxHeight: 280, overflowY: "auto", scrollbarWidth: "none" }}>
+              <div className="new-session-pick-list">
                 {[...(mainWorktree ? [mainWorktree] : []), ...linkedWorktrees].map((wt) => {
                   const isCurrent = wt.path === currentWorktree?.path;
                   if (confirmRemove?.path === wt.path) {

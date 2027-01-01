@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const {
   ChatInput, buildSlashCommandLayout, canRecoverNativePaste, composerKeyIntent, focusTextareaEnd, measureComposerTextarea, moveListboxIndex,
   selectPromptImageFiles, scrollTextareaCaretIntoView, ModelErrorBanner, ModelScopeWarningBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming,
-  compressImageFile, filterSlashCommands, getSlashArgumentTarget, isCurrentSlashArgumentSnapshot, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages,
+  compressImageFile, filterSlashCommands, getSlashArgumentTarget, isCurrentSlashArgumentSnapshot, getAnchoredMenuMaxHeight, subscribeMenuMaxHeight, getUserMessageText, getUserMessageDraftImages,
   isExactSlashCommand, modelSupportsImageInput, pastedFiles, prependImageMentions, transcriptPageStep, readPromptImageFile, readPromptImageFiles, replaceLinksWithMarkdown, shouldCompressImageFile,
 } = await jitiJsx.import("@/components/ChatInput.tsx");
 const { BranchTreeList } = await jitiJsx.import("@/components/BranchNavigator.tsx");
@@ -467,9 +467,22 @@ test("renders the shared field model selector as a disabled gray control", () =>
   assert.match(html, /class="select-trigger-chevron"/);
 });
 
-test("caps an upward menu to the visible space above its anchor", () => {
-  assert.equal(getUpwardMenuMaxHeight(343, 36), 299);
-  assert.equal(getUpwardMenuMaxHeight(40, 36), 0);
+test("caps an anchored menu to the visible space on the side it opens", (t) => {
+  assert.equal(getAnchoredMenuMaxHeight(343, 36), 299);
+  assert.equal(getAnchoredMenuMaxHeight(40, 36), 0);
+
+  const original = globalThis.window;
+  t.after(() => { globalThis.window = original; });
+  globalThis.window = {
+    innerHeight: 722, addEventListener() {}, removeEventListener() {},
+    getComputedStyle: () => ({ overflowY: "hidden" }),
+  };
+  const parent = { parentElement: null, clientTop: 0, clientHeight: 660, getBoundingClientRect: () => ({ top: 40 }) };
+  const menu = { parentElement: parent, getBoundingClientRect: () => ({ top: 418, bottom: 500 }) };
+  const heights = [];
+  subscribeMenuMaxHeight(menu, (height) => heights.push(height), "below")();
+  subscribeMenuMaxHeight(menu, (height) => heights.push(height), "above")();
+  assert.deepEqual(heights, [274, 452]); // the clipping parent ends at 700, before the viewport
 });
 
 test("failed and aborted image reads leave successful attachments in input order", async (t) => {

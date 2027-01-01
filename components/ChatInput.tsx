@@ -170,21 +170,26 @@ const COMPOSER_MAX_HEIGHT = 200;
 const TEXT_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const ANCHORED_MENU_GAP = 8;
 
-export function getUpwardMenuMaxHeight(menuBottom: number, visibleTop: number, gap = ANCHORED_MENU_GAP): number {
-  return Math.max(0, Math.floor(menuBottom - visibleTop - gap));
+/** Room between a menu's anchored edge and the visible edge it grows toward. */
+export function getAnchoredMenuMaxHeight(bottom: number, top: number, gap = ANCHORED_MENU_GAP): number {
+  return Math.max(0, Math.floor(bottom - top - gap));
 }
 
-function getVisibleTopBoundary(element: HTMLElement): number {
-  let visibleTop = window.visualViewport?.offsetTop ?? 0;
+function getVisibleBounds(element: HTMLElement): { top: number; bottom: number } {
+  const viewport = window.visualViewport;
+  let visibleTop = viewport?.offsetTop ?? 0;
+  let visibleBottom = visibleTop + (viewport?.height ?? window.innerHeight);
 
   for (let parent = element.parentElement; parent; parent = parent.parentElement) {
     const overflowY = window.getComputedStyle(parent).overflowY;
     if (overflowY === "auto" || overflowY === "scroll" || overflowY === "hidden" || overflowY === "clip") {
-      visibleTop = Math.max(visibleTop, parent.getBoundingClientRect().top + parent.clientTop);
+      const top = parent.getBoundingClientRect().top + parent.clientTop;
+      visibleTop = Math.max(visibleTop, top);
+      visibleBottom = Math.min(visibleBottom, top + parent.clientHeight);
     }
   }
 
-  return visibleTop;
+  return { top: visibleTop, bottom: visibleBottom };
 }
 
 // Native edits scroll themselves; programmatic caret-at-end edits need an explicit reveal.
@@ -248,17 +253,19 @@ export function replaceLinksWithMarkdown(
   return replaced ? result + text.slice(searchFrom) : null;
 }
 
-function subscribeUpwardMenuMaxHeight(
+export function subscribeMenuMaxHeight(
   menu: HTMLElement,
   onChange: (height: number) => void,
+  placement: "above" | "below" = "above",
 ): () => void {
   let frameId: number | null = null;
   const update = () => {
     frameId = null;
-    onChange(getUpwardMenuMaxHeight(
-      menu.getBoundingClientRect().bottom,
-      getVisibleTopBoundary(menu),
-    ));
+    const rect = menu.getBoundingClientRect();
+    const visible = getVisibleBounds(menu);
+    onChange(placement === "above"
+      ? getAnchoredMenuMaxHeight(rect.bottom, visible.top)
+      : getAnchoredMenuMaxHeight(visible.bottom, rect.top));
   };
   const scheduleUpdate = () => {
     if (frameId !== null) cancelAnimationFrame(frameId);
@@ -535,7 +542,7 @@ function ComposerPopupShell({ id, historyTitle, maxHeight, padding = 4, title, h
   const [available, setAvailable] = useState<number | null>(null);
   const history = historyTitle !== undefined;
   useLayoutEffect(() => {
-    if (!history && menuRef.current) return subscribeUpwardMenuMaxHeight(menuRef.current, setAvailable);
+    if (!history && menuRef.current) return subscribeMenuMaxHeight(menuRef.current, setAvailable);
   }, [history, menuRef]);
   return (
     <div ref={menuRef} className="popover-surface" style={{

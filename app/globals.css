@@ -1934,7 +1934,10 @@ html[data-chat-width-resizing] .chat-scroll-fade { mask-image: none; }
 .new-session-pick svg { display: block; flex-shrink: 0; }
 .new-session-pick-chevron { color: var(--text-dim); }
 .new-session-pick-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.new-session-pick-menu { position: absolute; z-index: 50; width: max-content; min-width: 240px; max-width: min(90vw, 300px); }
+.new-session-pick-menu { position: absolute; z-index: 50; width: max-content; min-width: 240px; max-width: min(90vw, 300px); display: flex; flex-direction: column; overflow-y: auto; scrollbar-width: none; }
+/* Short on room, only the list shrinks: the actions under it stay in view. */
+.new-session-pick-menu > * { flex-shrink: 0; }
+.new-session-pick-menu > .new-session-pick-list { flex-shrink: 1; min-height: 0; max-height: 280px; overflow-y: auto; scrollbar-width: none; }
 .new-session-pick-meta { margin-left: 8px; color: var(--text-dim); font-size: 11px; white-space: nowrap; }
 .new-session-pick-error { padding: 5px 10px 8px; color: var(--danger); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
 .mobile-top-bar-title { flex: 1; min-width: 0; align-self: center; padding: 0 4px; overflow: hidden; color: var(--text); font-size: 12px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
